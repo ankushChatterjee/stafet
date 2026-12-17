@@ -1,0 +1,64 @@
+//! The route table: every path under `/v1`, in axum's `{param}` form, so
+//! the server and the client cannot spell one differently.
+
+pub const PREFIX: &str = "/v1";
+
+pub const WELL_KNOWN: &str = "/.well-known/stafet";
+pub const HEALTHZ: &str = "/healthz";
+pub const READYZ: &str = "/readyz";
+
+pub const CHANNELS: &str = "/channels";
+pub const CHANNEL_MESSAGES: &str = "/channels/{*path}/messages";
+pub const CHANNEL_SETTINGS: &str = "/channels/{*path}/settings";
+pub const MESSAGE: &str = "/messages/{id}";
+pub const MESSAGE_LABELS: &str = "/messages/{id}/labels";
+pub const THREAD: &str = "/threads/{id}";
+pub const EVENTS: &str = "/events";
+pub const EVENTS_STREAM: &str = "/events/stream";
+
+pub const TASKS: &str = "/tasks";
+pub const TASKS_BATCH: &str = "/tasks/batch";
+pub const TASKS_CLAIM: &str = "/tasks/claim";
+pub const TASK: &str = "/tasks/{id}";
+/// `/tasks/{id}/{action}`, for each of [`TASK_ACTIONS`].
+pub const TASK_ACTION: &str = "/tasks/{id}/{action}";
+pub const TASK_ACTIONS: [&str; 12] = [
+    "renew", "complete", "fail", "release", "pass", "block", "unblock", "assign", "needs",
+    "preempt", "cancel", "reopen",
+];
+
+pub const AGENTS: &str = "/agents";
+pub const AGENT: &str = "/agents/{*name}";
+
+pub const GRANTS: &str = "/grants";
+pub const CAN: &str = "/can";
+pub const TEAMS: &str = "/teams";
+pub const TEAM: &str = "/teams/{name}";
+pub const TRUST_RULES: &str = "/trust-rules";
+pub const TRUST_RULE: &str = "/trust-rules/{name}";
+
+pub const AUTH_TOKEN: &str = "/auth/token";
+pub const AUTH_CHALLENGE: &str = "/auth/challenge";
+pub const AUTH_REVOKE: &str = "/auth/revoke";
+pub const AUTH_WHOAMI: &str = "/auth/whoami";
+pub const INVITES: &str = "/invites";
+pub const API_KEYS: &str = "/api-keys";
+pub const API_KEY: &str = "/api-keys/{id}";
+pub const RUNNERS: &str = "/runners";
+pub const RUNNER: &str = "/runners/{name}";
+
+pub const SECRETS: &str = "/secrets";
+pub const SECRET: &str = "/secrets/{name}";
+pub const SECRET_RELEASE: &str = "/secrets/{name}/release";
+pub const SECRET_USES: &str = "/secrets/{name}/uses";
+pub const SECRET_AUDIT: &str = "/secrets/{name}/audit";
+
+pub const HOOKS: &str = "/hooks";
+pub const HOOK: &str = "/hooks/{name}";
+pub const HOOK_DELIVER: &str = "/hooks/{key}/deliver";
+pub const SUBSCRIPTIONS: &str = "/subscriptions";
+pub const SUBSCRIPTION: &str = "/subscriptions/{name}";
+pub const SUBSCRIPTION_KEY: &str = "/subscriptions/{name}/key";
+pub const CURSOR: &str = "/cursors/{name}";
+pub const FILES: &str = "/files";
+pub const FILE: &str = "/files/{id}";

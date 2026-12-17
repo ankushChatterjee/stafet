@@ -1,0 +1,195 @@
+//! Signing in: tokens, challenges, invites, API keys and runners.
+
+use serde::{Deserialize, Serialize};
+
+use super::Redacted;
+use crate::{Id, Labels, Principal, Timestamp};
+
+/// `POST /auth/token`, by `grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "grant", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TokenRequest {
+    /// A person's ID token from a configured identity provider.
+    IdToken {
+        id_token: Redacted,
+    },
+    /// A platform's token for a workload, matched by a trust rule.
+    Workload {
+        token: Redacted,
+    },
+    /// A signature over a nonce from `/auth/challenge`, by the principal's key.
+    Key {
+        principal: Principal,
+        nonce: String,
+        /// base64url ML-DSA-65 signature.
+        signature: String,
+    },
+    Refresh {
+        refresh_token: Redacted,
+    },
+    /// A single-use join token, and the key to register with it.
+    Invite {
+        invite: Redacted,
+        #[serde(default)]
+        public_key: Option<PublicJwk>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenResponse {
+    pub access_token: Redacted,
+    /// Seconds.
+    pub expires_in: u64,
+    #[serde(default)]
+    pub refresh_token: Option<Redacted>,
+    pub principal: Principal,
+}
+
+/// A public key in the JOSE form for ML-DSA: `{"kty": "AKP", "alg":
+/// "ML-DSA-65", "pub": base64url}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicJwk {
+    pub kty: String,
+    pub alg: String,
+    #[serde(rename = "pub")]
+    pub public: String,
+}
+
+/// `POST /auth/challenge`. With a principal, a nonce for its key to sign;
+/// without, a nonce for an identity provider to put in an ID token.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeRequest {
+    #[serde(default)]
+    pub principal: Option<Principal>,
+}
+
+/// The domain a key's sign-in signature is made in. The signed fields
+/// follow it, newline-joined: audience, principal and nonce.
+pub const AUTH_DOMAIN: &str = "stafet-auth-v1";
+
+/// Single use: 60 seconds for a key, 10 minutes for a sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    pub nonce: String,
+    pub expires_at: Timestamp,
+}
+
+/// The claim an attempt token was issued for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptInfo {
+    pub task: Id,
+    pub epoch: u64,
+}
+
+/// `GET /auth/whoami`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoAmI {
+    pub principal: Principal,
+    pub via: Option<Principal>,
+    pub attempt: Option<AttemptInfo>,
+    #[serde(default)]
+    pub teams: Vec<Principal>,
+}
+
+/// `POST /invites`. `ttl` in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InviteRequest {
+    pub principal: Principal,
+    pub ttl: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invite {
+    pub token: Redacted,
+    pub expires_at: Timestamp,
+}
+
+/// `POST /api-keys`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiKeyRequest {
+    pub principal: Principal,
+    pub ttl: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKey {
+    pub id: Id,
+    pub principal: Principal,
+    pub name: String,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
+/// The key, and its token, shown once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyCreated {
+    pub key: ApiKey,
+    pub token: Redacted,
+}
+
+/// `GET /api-keys?principal=`: that principal's keys, or without it the
+/// caller's own and those it made.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiKeysQuery {
+    #[serde(default)]
+    pub principal: Option<Principal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeys {
+    pub keys: Vec<ApiKey>,
+}
+
+/// `POST /runners`: registers a machine's key under the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerRequest {
+    pub name: String,
+    pub public_key: PublicJwk,
+    #[serde(default)]
+    pub labels: Labels,
+    #[serde(default)]
+    pub pools: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runner {
+    pub name: Principal,
+    pub owner: Principal,
+    pub public_key: PublicJwk,
+    #[serde(default)]
+    pub labels: Labels,
+    #[serde(default)]
+    pub pools: Vec<String>,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runners {
+    pub runners: Vec<Runner>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_request_by_grant() {
+        let r: TokenRequest =
+            serde_json::from_str(r#"{"grant":"refresh","refresh_token":"x"}"#).unwrap();
+        assert!(matches!(r, TokenRequest::Refresh { .. }));
+        assert!(
+            serde_json::from_str::<TokenRequest>(
+                r#"{"grant":"refresh","refresh_token":"x","y":1}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<TokenRequest>(r#"{"grant":"password"}"#).is_err());
+    }
+}

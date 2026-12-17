@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "deny"
+
+[workspace.dependencies]
+stafet-proto = { path = "crates/stafet-proto" }
+stafet-core = { path = "crates/stafet-core" }
+stafet-crypto = { path = "crates/stafet-crypto" }
+stafet-kernel = { path = "crates/stafet-kernel" }
+stafet-server = { path = "crates/stafet-server" }
+stafet-client = { path = "crates/stafet-client" }
+stafet-runner = { path = "crates/stafet-runner" }
+stafet-helper = { path = "crates/stafet-helper" }
+stafet-bridge = { path = "crates/stafet-bridge" }
+stafet-conformance = { path = "crates/stafet-conformance" }
+stafet-testkit = { path = "crates/stafet-testkit" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.18", features = ["v7", "serde"] }
+time = { version = "0.3.41", features = ["serde", "formatting", "parsing", "macros"] }
+thiserror = "2.0"
+proptest = "1.7"
+aws-lc-rs = "1.20"
+rustls = { version = "0.23.40", default-features = false, features = ["aws_lc_rs", "std"] }
+zeroize = { version = "1.8", features = ["derive"] }
+base64 = "0.22"
+
+# Server side (stafet-kernel, stafet-server, stafet-testkit)
+tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "tracing"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.7", features = ["request-id", "trace", "limit", "sensitive-headers"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "json", "uuid", "time", "derive"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+serde_urlencoded = "0.7"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+object_store = { version = "0.14", default-features = false, features = ["fs", "aws"] }
+
+# Client side (stafet-client, stafet-runner)
+rustls-native-certs = "0.8.5"
+fastrand = "2.3"
+dirs = "6"
+hyper = { version = "1.6", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1.16", features = ["tokio"] }
+http-body-util = "0.1.3"
+bytes = "1.10"
+nix = { version = "0.32", features = ["signal", "process"] }
+tokio-util = "0.7.18"
+serde_norway = "0.9.42"
+
+# Small machine, many test binaries: keep debug builds light.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+[profile.release]
+lto = "thin"
+strip = "symbols"

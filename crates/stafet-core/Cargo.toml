@@ -1,0 +1,17 @@
+[package]
+name = "stafet-core"
+description = "Stafet's rules: the task state machine, its clocks, grants and trust. Pure functions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+stafet-proto.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

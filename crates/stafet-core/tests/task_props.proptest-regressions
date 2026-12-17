@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4441b0b66bd3282374c1a4bc920274cfd7e595cee8e538a3da956c23ac6a9679 # shrinks to s = Start { to_agent: false, needs_done: false, max_attempts: 1, budget: false }, steps = [Step { cmd: 2, who: 0, dt: 0, bits: 0 }]
+cc 69e0122efe18db059843ad6f1a2791c7da626bf0dc59afb7dcf8f74d15821fc2 # shrinks to s = Start { to_agent: true, needs_done: false, max_attempts: 1, budget: false }, steps = [Step { cmd: 11, who: 3, dt: 213, bits: 0 }, Step { cmd: 0, who: 0, dt: 142, bits: 0 }, Step { cmd: 0, who: 0, dt: 385, bits: 0 }, Step { cmd: 0, who: 0, dt: 332, bits: 0 }, Step { cmd: 0, who: 0, dt: 24, bits: 0 }, Step { cmd: 0, who: 0, dt: 371, bits: 0 }, Step { cmd: 0, who: 0, dt: 56, bits: 0 }, Step { cmd: 0, who: 0, dt: 334, bits: 0 }, Step { cmd: 0, who: 0, dt: 168, bits: 0 }, Step { cmd: 0, who: 0, dt: 150, bits: 0 }, Step { cmd: 0, who: 0, dt: 83, bits: 0 }, Step { cmd: 0, who: 0, dt: 245, bits: 0 }, Step { cmd: 0, who: 0, dt: 97, bits: 0 }, Step { cmd: 0, who: 0, dt: 37, bits: 0 }, Step { cmd: 0, who: 0, dt: 257, bits: 0 }, Step { cmd: 12, who: 3, dt: 106, bits: 256 }]
+cc 544b8dce89103849b7555465701cfe5668fe9bf41b584c911487a750f92d5a9d # shrinks to s = Start { to_agent: false, needs_done: false, max_attempts: 1, budget: false }, steps = [Step { cmd: 11, who: 3, dt: 0, bits: 0 }, Step { cmd: 7, who: 2, dt: 0, bits: 0 }]
+cc 93317d20411c1386500d4041dbec82faf33a26d99c488b9b58b4afc2c4e4fc5b # shrinks to s = Start { to_agent: false, needs_done: false, max_attempts: 1, budget: false }, steps = [Step { cmd: 6, who: 3, dt: 0, bits: 0 }]
+cc ffc55329806654266981d7db1f55284ac75ab4dcb59f18d714f83c8eeb47d907 # shrinks to s = Start { to_agent: false, needs_done: true, max_attempts: 1, budget: false }, steps = [Step { cmd: 5, who: 0, dt: 0, bits: 0 }, Step { cmd: 0, who: 2, dt: 0, bits: 8 }, Step { cmd: 0, who: 0, dt: 0, bits: 0 }, Step { cmd: 0, who: 0, dt: 300, bits: 0 }]

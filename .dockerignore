@@ -1,0 +1,7 @@
+target
+.dev
+.git
+**/node_modules
+**/dist
+sdk
+docs
