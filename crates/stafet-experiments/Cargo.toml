@@ -1,0 +1,31 @@
+[package]
+name = "stafet-experiments"
+description = "Fault, load and secret-theft experiments against the built stafet binary and a real Postgres. See docs/16_testing.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+stafet-crypto.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "fs", "rt-multi-thread", "macros"] }
+reqwest = { workspace = true, features = ["stream"] }
+fastrand.workspace = true
+futures.workspace = true
+nix.workspace = true
+base64.workspace = true
+bytes.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+uuid.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+flate2 = "1"
