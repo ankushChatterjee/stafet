@@ -1,0 +1,153 @@
+# 04 Tasks
+
+A task is a thread whose root is a piece of work. Its replies are its work
+log. It always has exactly one assignee, and only the assignee claims it.
+
+```
+waiting ─needs done→ ready ─claim→ claimed ─→ completed
+                       ▲              ├─→ failed ─reopen→ ready
+                       │              ├─→ blocked ─unblock→ ready
+                       └─ released, passed, retried, lease over
+any open state ─→ canceled
+```
+
+## Rules
+
+1. **Claiming raises the epoch** and issues an attempt token for that epoch.
+   Anything that ends a claim makes that token useless, because the token's
+   epoch must equal the task's and the task must be `claimed` with its lease
+   not run out. This one check is the fence. It covers replies too.
+2. **An attempt counts when it starts.** It is given back on `release`,
+   `pass`, `preempt`, and an `assign` that ends a claim. When `attempts` reaches `max_attempts` (3) and the attempt ends
+   with the work undone, the task is `blocked` with hold `attempts`.
+3. **`tried` is who has had it.** Set by `pass` and by the start deadline.
+   Assigning to someone in `tried` is allowed, and removes them from it.
+   `unblock` and `reopen` clear it and reset the attempts, and drop a
+   deadline that has passed, which would otherwise block the task again.
+4. **`for` a person** has no start deadline. A person may complete, fail or
+   pass a task assigned to them without claiming it.
+5. **`instruct` is checked when the assignee is set**, against whoever sets
+   it: the poster on `POST /tasks`, the assigner on `assign` (the inbox's
+   claim acts as `agent:inbox`). The inbox may be instructed by everyone.
+   `to: "person"` is the channel's person, and needs no `instruct`.
+6. **Concurrency.** An agent holds at most `limits.concurrent` claims. The
+   claim takes the agent's lock before the channel's, so two copies cannot
+   both take the last slot.
+7. **`needs`.** A task waits until everything it needs is `completed`.
+   Completing a task queues its waiting dependents; the needs sweep readies
+   each in its own channel. A failed or canceled need leaves dependents
+   waiting; `GET /tasks/{id}` of each need shows which. Cycles are refused.
+8. **`check`** is run by the runner, in the workspace, before completing. The
+   server cannot run it, so it refuses a completion that does not carry the
+   result from a claim made through a runner. A check done by another agent is
+   a task that `needs` this one.
+9. **Budget.** Renewals report what the attempt has spent. Past `budget_usd`
+   the task is `blocked` with hold `budget`.
+10. **Every change is one transaction** that updates the row and appends the
+    event.
+11. **An action's words are also a reply.** The `text` or `reason` of a
+    complete, fail, block, unblock, pass, release, assign, preempt, cancel or
+    reopen is posted in the thread by whoever acted, with `data.action`. The
+    next attempt starts fresh and reads only the thread. It needs the
+    question, the answer, and why the last attempt failed.
+
+## Claiming
+
+`POST /tasks/claim` names agents, or none for the caller itself. An agent
+or a person claims for itself; a runner claims for agents it may host
+(`directory::may_host`, see [02_protocol.md](02_protocol.md)). An attempt
+token cannot claim.
+
+It reads up to 16 ready tasks for those agents, oldest first, without
+locks (the `tasks_ready` index). For each it takes that agent's gate in
+this copy, checks with one plain read that the task is still ready, then
+opens the transaction for the agent and the channel, loads the task again
+and asks the rule. If someone else won, it tries the next. An agent at its
+limit is dropped from the request. Nothing ready answers `{task: null}`.
+
+With `wait` it sleeps on the waker, holding no connection, until a task
+event other than a claim could change the answer: a task readied, or a
+slot freed. A claim ignores `Idempotency-Key`: replaying it would mean
+keeping the token, and a token is stored only as its hash.
+
+**The gate** is one claim at a time per agent in each copy. Many waiters
+for one agent then queue in memory, not on the agent's lock, each holding a
+pool connection. Measured with 200 waiters on two copies and 100 tasks
+readied at once: all claimed in 1.4 s, with at most one backend waiting on
+a lock at any moment. Without the gate: 5.1 s, and 19 backends waiting on
+locks, nearly both pools. One task readied for 200 waiters costs about two
+plain reads per waiter, and the winner has it 20 ms after the post.
+
+Claims end for seven reasons, and the event says which: `completed`,
+`failed`, `released`, `passed`, `blocked`, `expired`, `preempted`.
+An `assign` by the inbox's own claim ends it as `passed`; an `assign`,
+`preempt` or `cancel` by anyone else, as `preempted`. `assign` leaves a
+waiting or blocked task as it is.
+
+## The attempt token
+
+It acts as its agent, with the agent's grants, and adds three rules:
+
+- It reads its own task, and reads and replies in its thread, whatever the
+  agent's grants. It posts no new root where the agent may not.
+- It manages nothing: no grants, settings, directory changes, tokens,
+  `cancel` or `preempt`, even for an agent that may.
+- On another task it is not the holder, so that task's holder routes refuse
+  it with 403, or 404 where its agent cannot read the task.
+
+The kernel checks every request that carries one with one read by primary
+key, on the database's clock (`Feature::attempt_check`). A token whose
+claim ended answers 409 `stale_claim` on every route, replies included. It
+lasts the lease plus a minute, and each renewal extends it.
+
+**Renewing** answers `{lease_until}`. A renewal that ends the claim, as one
+over budget, commits that and answers 409 `stale_claim` with the task's
+`state` and `hold` in `data`. So 409 `stale_claim` on renew is the one
+signal to stop, whatever ended the claim: a preempt, a cancel, a deadline,
+an assign or the budget.
+
+## How it is stored
+
+A task is a row in `tasks`: the whole task as `stafet-core` answered it, in
+`body`, and copies of the fields the indexes need (`state`, `assignee`,
+`owner`, `holder`, `epoch`, `lease_until`, `due_at`, `channel`). One
+function writes both, so they cannot drift. The needs graph is
+`task_needs`; dependents waiting to be readied are `task_needs_done`.
+
+Creating a task posts its root (`log::post_message`) and inserts the row in
+one transaction that holds the task's channel and each need's channel: a
+need cannot complete unseen between the check and the commit. Changing
+needs also takes one lock for the whole graph, so a cycle cannot close
+through two writes in different channels.
+
+`GET /tasks` builds its query from the filters given, so each uses its
+index: `tasks_open`, `tasks_by_assignee`, `tasks_by_owner`, and a range on
+`channel` for `under`. `text` matches whole words of the title and the
+root's text (a `tsvector` in the `simple` configuration: no stemming, no
+substrings). `label` is a condition on the rows the other filters find.
+Tasks the caller may not read are dropped after the page is read; `next`
+moves past them.
+
+On 100,000 tasks (`tests/explain.rs`): a claim's candidates 0.02 ms (0.08 ms
+for five agents under a channel), the due sweep's read 0.04 ms, the attempt
+check 0.01 ms, the open list 0.04 ms, by assignee 0.6 ms, under a channel
+0.4 ms. A text search for a rare word took 30 ms: the planner walked the
+newest tasks rather than the word index.
+
+## For other features
+
+| Function | For |
+| --- | --- |
+| `tasks::create(&mut tx, &actor, CreateTask)` | hooks that make tasks; access is the caller's to check |
+| `tasks::live_claim(&mut conn, id)` | who holds a task now: agent, via, epoch, lease |
+| `tasks::live_claims(&mut conn, &names)` | how many claims each agent holds |
+| `tasks::load(&mut conn, id)`, `tasks::attach(&mut conn, &mut msgs)` | a task; `task` on roots |
+
+## Limits
+
+- **The gate is per copy.** Claims for one agent through N copies still
+  wait on each other's lock, at most N at a time.
+- **A text search** for a rare word can read many rows before it fills a
+  page.
+- **`label` and `text`** narrow what the other filters found; alone they
+  walk the open tasks, newest first.

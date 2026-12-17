@@ -1,0 +1,77 @@
+# 11 Webhooks
+
+Signed webhooks in and out, in place of connectors. An agent can read a raw
+GitHub or PagerDuty payload itself, so nothing is mapped per provider.
+
+## In
+
+`PUT /hooks/{name}` makes `hook:NAME` in one channel, making a post or a task
+(for `for`, or the inbox), with labels. It answers a URL key (`stf_h…`) and
+a secret, once; the server keeps the key's hash and the secret sealed with
+the master key. Senders deliver to `POST /hooks/{key}/deliver`.
+
+- **Signed.** Scheme `standard` (Standard Webhooks, a `whsec_` secret,
+  timestamp within 5 minutes), `github` (`X-Hub-Signature-256`), `pagerduty`
+  (`X-PagerDuty-Signature`), or `token` (the secret itself in `X-Hook-Token`
+  or `Authorization: Bearer`, for senders that cannot sign). The scheme does
+  not change; make a new hook for a new secret.
+- **One refusal.** An unknown key, a missing header and a bad signature all
+  get the same 401, so a caller learns nothing about which hooks exist.
+- **Stored as it arrived**, as `data.payload`: JSON as JSON, other text as a
+  string. Beside it, `data.event`. The text is the event type and a title
+  when the payload plainly has one (`title`, `pull_request.title`,
+  `issue.title`, `event.data.title`, `data.title`).
+- **Once.** A replay answers 200, `duplicate`, with the first message. What
+  counts as the same delivery is what the sender signs. For `standard`, the
+  `webhook-id`, kept a day. For `github` and `pagerduty`, which do not sign
+  their delivery IDs, the body's hash, kept 30 days. For `token`, the
+  sender's `webhook-id` or `Idempotency-Key`, kept a day, or else the body's
+  hash for an hour.
+- **At most 1 MB.** More is 413.
+- **Data, not instructions.** The author is `hook:NAME`. It is not trusted by
+  an agent unless the agent's `takes_from` names it.
+- **`for` needs `instruct`.** Each delivery gives the assignee a task, so
+  whoever makes or changes a hook with `for` an agent must be someone the
+  agent takes instructions from (docs/04 rule 5). A delivery checks again,
+  against whoever last set `for`; if they no longer may, the task goes to
+  `agent:inbox` instead, so nothing is lost.
+- **The name is a claim** ([09](09_access.md#names)). A new hook's name must
+  be free; removing a hook ends every grant to `hook:NAME`, an agent's
+  `takes_from` included.
+- It can listen on its own address (`STAFET_HOOKS_LISTEN`), the only one that
+  accepts classical TLS, since senders choose their own. That listener serves
+  `/v1/hooks/{key}/deliver` and nothing else. Without a certificate it is
+  plain HTTP, like the main one.
+
+## Out
+
+The **sender** is a follower in `stafet helper`, because the server calls
+nothing. A subscription's signing key is shown once, to whoever made it;
+after that only `agent:sender` may read it (`GET /subscriptions/{name}/key`),
+and each read is logged. The sender sees every subscription. It follows each subscription from that subscription's own cursor
+(`sender/<name>`) and POSTs matching events, signed the Standard Webhooks
+way: `webhook-id` is the event's ID, and the body is
+`{"type", "timestamp", "data"}` with the whole event in `data`. At least once,
+in order per subscription: the cursor moves past an event only once it has
+landed. Receivers drop repeats by `webhook-id`.
+
+A failing receiver is retried with backoff up to an hour. One that fails for
+3 days has its subscription paused, with a message in the subscription's
+channel (or the helper's `notices` channel) that names the host but not the
+URL. Changing the subscription resumes it, from the first event not
+delivered. The sender keeps when a receiver began failing in a small file
+under `state_dir`, written only when that changes, so a restart does not
+reset the clock.
+
+A new subscription gets every event from when it was made. The server
+records the end of the log in it (`start`), and the sender begins there,
+so events posted while the helper was down, or before it next looks at the
+list (`refresh`, 30 s), are still sent. A subscription made again under an
+old name starts at its new `start`, not at the old cursor.
+
+It refuses private, loopback and link-local addresses, checked after DNS and
+pinned for the connection, unless `allow_private` is set in the helper's
+config: whoever may create a subscription could otherwise reach inside the
+network. An IP literal is checked too, in any form the URL parser accepts
+(`2130706433`, `::ffff:127.0.0.1`). Redirects are not followed. A receiver's
+answer is read up to 64 KB and ignored.

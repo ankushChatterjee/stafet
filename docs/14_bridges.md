@@ -1,0 +1,74 @@
+# 14 Bridges: MCP and ACP
+
+Both are JSON-RPC 2.0 over standard input and output, one JSON document per
+line, on one shared module (`stafet_bridge::rpc`). Either side may send
+requests at any time; requests run concurrently up to a limit; a cancelled
+request gets no answer. A line that is not JSON-RPC is answered with an error
+and reading goes on.
+
+## `stafet mcp`: the board as tools
+
+For an agent in any harness. It uses `STAFET_TOKEN` when the runner set one,
+or the person's login. Ten tools, kept few because long lists are used badly:
+
+`task_read`, `task_create`, `task_claim`, `task_complete`, `task_pass`,
+`task_block`, `reply`, `post`, `read` (a channel, thread or search), `feed`.
+A thread comes a page at a time; the result says the `after_seq` that reads
+on.
+
+It follows MCP revision `2026-07-28`: no session, `server/discover`, and the
+protocol version in each request's `_meta`. It also answers `initialize` for
+clients on `2025-11-25` and earlier. Standard output carries only protocol
+messages; logs go to standard error. It exits when standard input closes.
+
+Text from others comes back marked as instructions or data. The tool results
+say so in words, since a model does not see a field's type. Each message gets
+a header line, `[id in channel by author at time: INSTRUCTIONS]` (or `DATA`,
+or `YOURS`), and every line of its text is quoted with `| `, so a text cannot
+forge a header. Results are text only, with no structured copy left unmarked.
+
+A claim made with `task_claim` keeps its attempt token in the process; later
+writes to that task use it. A refusal from the board is a tool error with the
+board's message, not a protocol error.
+
+## `stafet acp <harness>`: driving a coding harness
+
+What `harness:` in `agent.yaml` runs. It is an ordinary command by the run
+contract, so the runner knows nothing of ACP. It starts the harness as an ACP
+agent (protocol version 1) in its own process group and drives it:
+`initialize`, `session/new` (with `stafet mcp` as a server), `session/prompt`
+with the task's thread, marked as above, or `STAFET_BRIEF` (quoted the same
+way, behind `| `; see [13_runner.md](13_runner.md#the-brief)). The first
+prompt is bounded as the brief is: the root, then the newest replies that
+fit in 256 KB, and a line saying how many earlier ones were left out.
+
+- **Between turns** it looks for new trusted replies and feed entries, and
+  sends them as the next prompt. It reads at most 256 KB of new replies a
+  turn; the rest come with the next. With none, the task is settled. Its own
+  messages, the replies its task actions post included, never come back.
+- **Permission requests** are answered from the agent's policy, by the tool
+  call's kind: `allow`, `deny` or `ask`. By default `read`, `search` and
+  `think` are allowed and the rest ask. `run.permissions` in `agent.yaml`
+  overrides it by kind, or for the rest with `default`
+  (`permissions: { execute: allow, default: deny }`); the runner passes it
+  as `STAFET_ACP_POLICY`. `ask` blocks the task with hold
+  `approval` and stops; the person's answer is in the thread for the next
+  attempt.
+- **Its file and terminal methods** are confined to the workspace. A path is
+  resolved, symlinks included, before it is checked; a write never follows a
+  symlink at the last step. Terminals run in their own process group and keep
+  the last 1 MB of output.
+- **Stop reasons**: `end_turn` completes with the last message (exit 0);
+  `refusal`, `max_tokens` and `max_turn_requests` fail it (exit 1); cancel
+  releases it (exit 75). SIGTERM sends `session/cancel` and releases.
+- **A harness that misbehaves** is stopped, not waited on: no answer to
+  `initialize` within 60 s, or silence for 10 minutes in a turn, fails the
+  run; after a cancel it has 10 s before it is killed. Bad lines and floods of
+  updates are survived.
+
+Harnesses are a table of name to command, which the runner's `harnesses`
+extends (passed as `STAFET_ACP_HARNESSES`): `opencode` (`opencode acp`) and `gemini`
+(`gemini --experimental-acp`) speak ACP themselves; `claude-code`
+(`claude-code-acp`) and `codex` (`codex-acp`) go through their published
+adapters. Our tests never run these, since a real harness may be billed;
+they use a scripted ACP agent.
