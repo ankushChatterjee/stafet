@@ -1,0 +1,295 @@
+//! The secret proxy against a real TLS upstream on loopback: it adds the
+//! credential, refuses what the grant does not allow, returns redirects
+//! unfollowed, and scrubs the value from what comes back.
+
+mod common;
+
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use common::upstream::{SECRET, Seen, upstream};
+use stafet_client::proto::api::{Redacted, access::Conditions};
+use stafet_runner::proxy::{Kept, MASK, Proxy};
+
+fn limits() -> Conditions {
+    Conditions {
+        hosts: vec!["api.example.com".into()],
+        methods: vec!["GET".into()],
+        paths: vec!["/repos/acme".into()],
+        ..Default::default()
+    }
+}
+
+async fn proxy() -> (Proxy, String, Seen) {
+    log();
+    let (addr, cert, seen) = upstream();
+    let up = stafet_runner::upstream_client(&[cert], &[("api.example.com".into(), addr)]).unwrap();
+    let p = Proxy::start(
+        vec![Kept::bearer("GH", Redacted::new(SECRET), limits())],
+        up,
+    )
+    .await
+    .unwrap();
+    let env = p.env();
+    assert_eq!(env[0].0, "STAFET_PROXY_GH");
+    let base = env[0].1.clone();
+    (p, base, seen)
+}
+
+/// Plain HTTP, as an agent would talk to its proxy.
+fn agent_http() -> reqwest::Client {
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(rustls::RootCertStore::empty())
+    .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn adds_the_credential_and_scrubs_it_from_the_answer() {
+    let (p, base, seen) = proxy().await;
+    let r = agent_http()
+        .get(format!("{base}/api.example.com/repos/acme/echo?x=1"))
+        .header("authorization", "Bearer the-agents-own")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let echo = r.headers()["x-echo"].to_str().unwrap().to_owned();
+    let body = r.text().await.unwrap();
+    assert!(
+        !echo.contains(SECRET) && echo.contains("redacted"),
+        "{echo}"
+    );
+    assert!(!body.contains(SECRET), "{body}");
+    let mask = String::from_utf8_lossy(MASK);
+    assert_eq!(body, format!("start {mask} middle {mask}{mask} end"));
+
+    let heads = seen.lock().unwrap().clone();
+    assert_eq!(heads.len(), 1);
+    let h = &heads[0];
+    assert!(h.starts_with("GET /repos/acme/echo?x=1 HTTP/1.1"), "{h}");
+    assert_eq!(h.matches("authorization:").count(), 1, "{h}");
+    assert!(h.contains(&format!("authorization: Bearer {SECRET}")));
+    assert!(!h.contains("the-agents-own"));
+    assert!(h.contains("accept-encoding: identity"));
+
+    let uses = p.take_uses();
+    assert_eq!(uses[0].0, "GH");
+    let u = &uses[0].1.uses[0];
+    assert_eq!(
+        (
+            u.method.as_str(),
+            u.host.as_str(),
+            u.path.as_str(),
+            u.status
+        ),
+        ("GET", "api.example.com", "/repos/acme/echo", 200)
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_comes_back_unfollowed_and_scrubbed() {
+    let (_p, base, seen) = proxy().await;
+    let r = agent_http()
+        .get(format!("{base}/api.example.com/repos/acme/redirect"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    let loc = r.headers()["location"].to_str().unwrap();
+    assert!(
+        loc.starts_with("https://evil.example.com/") && !loc.contains(SECRET),
+        "{loc}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// Sends `raw` as is and answers the status line.
+fn raw(addr: SocketAddr, raw: &str) -> String {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let raw = raw.replacen("\r\n", "\r\nConnection: close\r\n", 1);
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut out = vec![];
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+// Many threads: the raw requests below block theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bypasses_on_the_wire_never_reach_the_upstream() {
+    let (p, base, seen) = proxy().await;
+    let addr = p.addr;
+    let pw = base.rsplit('/').next().unwrap().to_owned();
+    let host = addr.to_string();
+    let ok = format!("/{pw}/api.example.com/repos/acme/echo");
+    let cases = [
+        format!("GET http://api.example.com/repos/acme/echo HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        format!("GET http://{host}{ok} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        format!("GET {ok} HTTP/1.1\r\nHost: api.example.com\r\n\r\n"),
+        format!("GET {ok} HTTP/1.1\r\nHost: {host}\r\nHost: api.example.com\r\n\r\n"),
+        format!("GET {ok} HTTP/1.1\r\n\r\n"),
+        format!(
+            "POST {ok} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"
+        ),
+        format!(
+            "GET /{pw}/api.example.com/repos/acme%2F..%2Fother HTTP/1.1\r\nHost: {host}\r\n\r\n"
+        ),
+        format!(
+            "GET /{pw}/api.example.com/repos/acme/../../other HTTP/1.1\r\nHost: {host}\r\n\r\n"
+        ),
+        format!(
+            "GET /{pw}/user:pw@api.example.com/repos/acme/echo HTTP/1.1\r\nHost: {host}\r\n\r\n"
+        ),
+        format!(
+            "GET /{pw}/API.EXAMPLE.COM.evil.com/repos/acme/echo HTTP/1.1\r\nHost: {host}\r\n\r\n"
+        ),
+        format!("DELETE {ok} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        format!(
+            "GET /not-the-password/api.example.com/repos/acme/echo HTTP/1.1\r\nHost: {host}\r\n\r\n"
+        ),
+    ];
+    for c in &cases {
+        let status = raw(addr, c);
+        assert!(
+            status.starts_with("HTTP/1.1 4"),
+            "{c:?} answered {status:?}"
+        );
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    // The same connection setup, done right, goes through.
+    let status = raw(addr, &format!("GET {ok} HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+}
+
+#[tokio::test]
+async fn the_value_is_never_in_debug_or_the_log() {
+    let log = log();
+    let (p, base, _seen) = proxy().await;
+    let http = agent_http();
+    for path in [
+        "/api.example.com/repos/acme/echo",
+        "/api.example.com/repos/other",
+        "/nowhere.example.com/x",
+    ] {
+        let _ = http
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await;
+    }
+    assert!(!format!("{p:?}").contains(SECRET));
+    let got = stafet_runner::secrets::Got {
+        name: "GH".into(),
+        mode: Default::default(),
+        value: Redacted::new(SECRET),
+        limits: limits(),
+    };
+    assert!(!format!("{got:?}").contains(SECRET));
+    let text = String::from_utf8_lossy(&log.lock().unwrap()).into_owned();
+    assert!(
+        text.contains("proxy refused"),
+        "the log was captured: {text}"
+    );
+    assert!(!text.contains(SECRET), "{text}");
+}
+
+/// Everything this file's tests log, through one global subscriber: a
+/// scoped one misses events whose callsite another test thread saw first.
+fn log() -> Arc<Mutex<Vec<u8>>> {
+    static LOG: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = log.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || Writer(sink.clone()))
+            .init();
+        log
+    })
+    .clone()
+}
+
+struct Writer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Writer {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A compressed answer would carry the value in a form the scrubber cannot
+/// see, so it is refused, even when the upstream ignores `identity`.
+#[tokio::test]
+async fn a_compressed_answer_is_refused() {
+    let (_p, base, seen) = proxy().await;
+    let r = agent_http()
+        .get(format!("{base}/api.example.com/repos/acme/gzip"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 502);
+    assert!(!r.text().await.unwrap().contains(SECRET));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// hyper reads a request with both a length and chunked encoding by its
+/// chunks and drops the length, so the proxy's own check never sees both
+/// (E6 found the case above passing only because POST was not granted).
+/// What matters holds: the proxy frames what it sends, so nothing written
+/// after the chunks reaches the upstream as a request of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_length_beside_chunked_smuggles_nothing() {
+    let (addr, cert, seen) = upstream();
+    let up = stafet_runner::upstream_client(&[cert], &[("api.example.com".into(), addr)]).unwrap();
+    let any_method = Conditions {
+        methods: vec![],
+        ..limits()
+    };
+    let p = Proxy::start(
+        vec![Kept::bearer("GH", Redacted::new(SECRET), any_method)],
+        up,
+    )
+    .await
+    .unwrap();
+    let pw = p.env()[0].1.rsplit('/').next().unwrap().to_owned();
+    let host = p.addr.to_string();
+    let hidden =
+        format!("GET /{pw}/api.example.com/repos/acme/smuggled HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let req = format!(
+        "POST /{pw}/api.example.com/repos/acme/echo HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n{hidden}",
+        5 + hidden.len()
+    );
+    let status = raw(p.addr, &req);
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    let heads = seen.lock().unwrap().clone();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+    assert!(heads[0].starts_with("POST /repos/acme/echo"), "{heads:?}");
+}

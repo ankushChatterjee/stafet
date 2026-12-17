@@ -1,0 +1,42 @@
+[package]
+name = "stafet-runner"
+description = "Stafet's runner: claims tasks for the agents it hosts and runs each as a supervised process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+stafet-proto.workspace = true
+stafet-crypto.workspace = true
+stafet-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+time.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+fastrand.workspace = true
+tracing.workspace = true
+nix.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "fs"] }
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+stafet-testkit.workspace = true
+stafet-client = { workspace = true, features = ["fake"] }
+tokio = { workspace = true, features = ["process", "io-util", "fs", "rt-multi-thread", "macros"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
+tracing-subscriber.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
