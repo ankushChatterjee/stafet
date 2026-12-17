@@ -1,0 +1,174 @@
+//! Our side of a session, as the harness calls it: its updates, its
+//! permission requests, and its file and terminal methods.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use futures::future::BoxFuture;
+use serde_json::Value;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    fs::Workspace,
+    policy::{Decision, Policy, cancelled},
+    terminal::Terminals,
+};
+use crate::rpc::{Handler, Peer, RpcError};
+
+/// The most of the agent's last message kept.
+const MAX_MESSAGE: usize = 64 << 10;
+
+/// What the session has seen, read by the driver between turns.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// The agent's last message, so far.
+    pub message: String,
+    message_id: Option<String>,
+    /// A tool call came after the text, so the next text starts a message.
+    fresh: bool,
+    /// What a person was asked to approve, once the policy said `ask`.
+    pub asked: Option<String>,
+}
+
+impl Seen {
+    fn chunk(&mut self, id: Option<&str>, text: &str) {
+        if self.fresh || id.is_some_and(|i| self.message_id.as_deref() != Some(i)) {
+            self.message.clear();
+            self.fresh = false;
+        }
+        self.message_id = id.map(str::to_owned);
+        self.message.push_str(text);
+        if self.message.len() > MAX_MESSAGE {
+            let mut cut = self.message.len() - MAX_MESSAGE;
+            while !self.message.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.message.drain(..cut);
+        }
+    }
+
+    /// A new turn's text replaces the last turn's.
+    pub fn new_turn(&mut self) {
+        self.fresh = true;
+    }
+}
+
+pub struct Session {
+    pub ws: Workspace,
+    pub policy: Policy,
+    pub terminals: Terminals,
+    pub seen: Mutex<Seen>,
+    /// When the harness last said anything.
+    pub active: Mutex<Instant>,
+    /// Woken when the policy says `ask`.
+    pub asked: Notify,
+}
+
+impl Session {
+    pub fn new(ws: Workspace, policy: Policy) -> Arc<Self> {
+        Arc::new(Self {
+            ws,
+            policy,
+            terminals: Terminals::default(),
+            seen: Mutex::default(),
+            active: Mutex::new(Instant::now()),
+            asked: Notify::new(),
+        })
+    }
+
+    fn touch(&self) {
+        *lock(&self.active) = Instant::now();
+    }
+
+    pub fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        lock(&self.seen)
+    }
+
+    fn permission(&self, params: &Value) -> Value {
+        match self.policy.decide(params) {
+            Decision::Answer(v) => v,
+            Decision::Ask { title } => {
+                self.seen().asked.get_or_insert(title);
+                self.asked.notify_one();
+                cancelled()
+            }
+        }
+    }
+}
+
+pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The handler is the session, shared with the driver.
+pub struct Calls(pub Arc<Session>);
+
+impl Handler for Calls {
+    fn request(
+        &self,
+        _peer: &Peer,
+        method: &str,
+        params: Value,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<Value, RpcError>> {
+        let s = self.0.clone();
+        s.touch();
+        let ready = match method {
+            "session/request_permission" => Ok(s.permission(&params)),
+            "fs/read_text_file" => s.ws.read(params),
+            "fs/write_text_file" => s.ws.write(params),
+            "terminal/create" => s.terminals.create(&s.ws, params),
+            "terminal/output" => s.terminals.output(params),
+            "terminal/kill" => s.terminals.kill(params),
+            "terminal/release" => s.terminals.release(params),
+            "terminal/wait_for_exit" => {
+                return Box::pin(async move { s.terminals.wait_for_exit(params).await });
+            }
+            m => Err(RpcError::method_not_found(m)),
+        };
+        Box::pin(async move { ready })
+    }
+
+    fn notification(&self, _peer: &Peer, method: &str, params: Value) {
+        self.0.touch();
+        if method != "session/update" {
+            return;
+        }
+        let u = &params["update"];
+        let mut seen = self.0.seen();
+        match u["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => {
+                if let Some(t) = u["content"]["text"].as_str() {
+                    seen.chunk(u["messageId"].as_str(), t);
+                }
+            }
+            Some("tool_call" | "tool_call_update") => seen.fresh = true,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_message_is_the_text_after_the_last_tool_call() {
+        let mut s = Seen::default();
+        s.chunk(None, "Looking");
+        s.chunk(None, " around.");
+        assert_eq!(s.message, "Looking around.");
+        s.fresh = true;
+        s.chunk(None, "Fixed it.");
+        assert_eq!(s.message, "Fixed it.");
+        s.chunk(Some("m2"), "New message");
+        assert_eq!(s.message, "New message");
+        s.chunk(Some("m2"), "!");
+        assert_eq!(s.message, "New message!");
+        s.chunk(None, &"é".repeat(MAX_MESSAGE));
+        assert!(s.message.len() <= MAX_MESSAGE);
+    }
+}

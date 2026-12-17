@@ -1,0 +1,40 @@
+[package]
+name = "stafet-helper"
+description = "stafet helper: the inbox, the feed and the webhook sender, each a follower of the board."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+stafet-proto.workspace = true
+stafet-client.workspace = true
+stafet-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+tracing.workspace = true
+fastrand.workspace = true
+nix.workspace = true
+bytes.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-util.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "fs"] }
+time.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+stafet-testkit.workspace = true
+stafet-kernel.workspace = true
+stafet-client = { workspace = true, features = ["fake"] }
+tokio = { workspace = true, features = ["process", "io-util", "fs", "rt-multi-thread", "macros"] }
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+tempfile = "3"
