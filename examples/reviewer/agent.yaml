@@ -1,0 +1,24 @@
+# A scripted agent that works in the thread: it replies with the
+# `stafet` command, as its attempt (STAFET_TOKEN), then completes. A task
+# whose text has "unclear" in it is blocked with a question instead.
+name: reviewer
+owner: team:demo
+card:
+  description: Reviews a change and says what it found. Scripted.
+  skills: []
+takes_from: [team:demo, agent:inbox]
+limits: { concurrent: 1, attempt: 5m }
+run:
+  command:
+    - sh
+    - -c
+    - |
+      brief=$(cat)
+      case "$brief" in
+        *unclear*)
+          stafet task block "$STAFET_TASK" --text "which change do you mean?" >/dev/null
+          exit 0 ;;
+      esac
+      stafet reply "$STAFET_TASK" "looked at it: $(printf '%s\n' "$brief" | sed -n 's/^| //p' | head -n 1)" >/dev/null
+      echo "reviewed, nothing blocking"
+  runs_on: { pool: demo }

@@ -1,0 +1,53 @@
+# stafet helper start --config examples/helper/helper.yaml
+#
+# The demo's helper (scripts/demo.sh): the inbox routes by rules and the
+# feed links with a scripted decider, so no model runs. Unknown fields are
+# refused. Relative paths are from this file's folder.
+
+# The board. Left out, STAFET_URL is used.
+# url: http://127.0.0.1:7171
+
+# Where the sender keeps when each receiver began failing. Left out, a
+# restart begins the 3-day clock again.
+state_dir: state
+
+# Where a follower records an event it gave up on.
+notices: helper
+
+# agent:inbox claims tasks posted with no `for` and assigns each an owner.
+# Its agent needs `read` on the channels it routes.
+inbox:
+  enabled: true
+  # The token of agent:inbox: `file: path` or `env: NAME`.
+  credential: { env: STAFET_INBOX_TOKEN }
+  # `rules: file`, or `command: [...]` for a model (see the feed).
+  decider: { rules: rules.yaml }
+  batch: 40        # cards judged in one call, then the winners against each other
+  concurrent: 2    # tasks worked at once
+
+# agent:feed links a root post to the agents whose open tasks it changes,
+# in feed/<agent>. Its agent needs `read` on what it scores, and `read` and
+# `post` on channel:feed and on `notices`.
+feed:
+  enabled: true
+  credential: { env: STAFET_FEED_TOKEN }
+  decider:
+    # One JSON document in on standard input, one out. The environment is
+    # empty but for PATH, HOME, LANG, TMPDIR and what `env` lists.
+    command: [../deciders/link-all.sh]
+    timeout: 120       # seconds a call may take
+    max_output: 1048576
+    concurrency: 2     # calls at once
+    env: []
+  window_ms: 2000      # a batch gathers for 2 s or 20 posts
+  max_posts: 20
+  backfill: 200        # posts scored for a task when it is claimed
+  # under: web         # only posts in this channel and below
+
+# agent:sender posts subscribed events to webhooks.
+sender:
+  enabled: false
+  credential: { env: STAFET_SENDER_TOKEN }
+  allow_private: false # true lets webhooks reach private and loopback addresses
+  timeout: 10          # seconds a receiver has to answer
+  refresh: 30          # seconds between looks at the subscriptions

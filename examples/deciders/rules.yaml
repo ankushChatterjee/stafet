@@ -1,0 +1,15 @@
+# Rules for the inbox when no model is configured:
+#   inbox:
+#     decider: { rules: examples/deciders/rules.yaml }
+# The first rule whose channel (and below) and labels match names the owner.
+# A rule naming an agent the inbox may not instruct, or one in the task's
+# `tried`, is skipped. Anything left goes to the channel's person.
+rules:
+  - channel: web
+    labels: { kind: bug }
+    assign: agent:web/fixer
+  - channel: web
+    labels: { kind: review }
+    assign: agent:web/reviewer
+  - channel: ops
+    assign: agent:ops/oncall

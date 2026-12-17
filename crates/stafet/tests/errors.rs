@@ -1,0 +1,269 @@
+//! Each kind of failure: its exit code, its one line on stderr, its ways
+//! out, and the same as one JSON document with `--json`. And the shapes
+//! `--json` gives programs.
+
+mod common;
+
+use common::*;
+use serde_json::Value;
+use stafet_testkit::TestServer;
+
+const MISSING: &str = "msg_0193b2c0f0a07000800000000000000a";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn not_signed_in_is_misuse_with_a_way_out() {
+    let m = Machine::new();
+    let o = m.run(&["task", "list"]).await;
+    assert_eq!(o.code, 2);
+    assert_eq!(o.stdout, "");
+    assert!(
+        o.stderr
+            .starts_with("error: not signed in\n\n  stafet login"),
+        "{}",
+        o.stderr
+    );
+    let j = m.run(&["--json", "task", "list"]).await;
+    assert_eq!(j.code, 2);
+    let e = j.err_json();
+    assert_eq!(e["error"]["reason"], "not_signed_in");
+    assert_eq!(e["error"]["ways"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_arguments_are_misuse() {
+    let m = Machine::new()
+        .with("STAFET_URL", "http://127.0.0.1:9")
+        .with("STAFET_TOKEN", "t");
+    for args in [
+        &["task", "show", "not-an-id"][..],
+        &["post", "Bad Channel!", "x"],
+        &["task", "frobnicate"],
+        &["task", "new", "web", "x", "--deadline", "soon"],
+    ] {
+        let o = m.run(args).await;
+        assert_eq!(o.code, 2, "{args:?}: {}", o.all());
+        assert!(o.stderr.starts_with("error: "), "{args:?}: {}", o.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_boards_refusals_are_errors_said_as_what_failed() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let o = p.run(&["task", "show", MISSING]).await;
+    assert_eq!(o.code, 1);
+    assert!(
+        o.stderr.starts_with("error: cannot show the task: "),
+        "{}",
+        o.stderr
+    );
+    let e = p.run(&["--json", "task", "show", MISSING]).await.err_json();
+    assert_eq!(e["error"]["reason"], "not_found");
+
+    let agent = agent_machine(&p, &s, "echo").await;
+    let o = agent
+        .run(&["--json", "team", "demo", "--member", "user:eve"])
+        .await;
+    assert_eq!(o.code, 1);
+    assert_eq!(o.err_json()["error"]["reason"], "forbidden");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_that_ended_says_so_and_is_forgotten() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let agent = agent_machine(&p, &s, "echo").await;
+    let id = id_of(
+        &p.run(&[
+            "--json",
+            "task",
+            "new",
+            "demo",
+            "x",
+            "--for",
+            "agent:demo/echo",
+        ])
+        .await
+        .ok(),
+    );
+    agent.run(&["task", "claim"]).await.ok();
+    p.run(&["task", "preempt", &id, "--reason", "wrong agent"])
+        .await
+        .ok();
+    let o = agent.run(&["--json", "task", "done", &id, "late"]).await;
+    assert_eq!(o.code, 1);
+    assert_eq!(
+        o.err_json()["error"]["reason"],
+        "stale_claim",
+        "{}",
+        o.stderr
+    );
+    assert!(
+        !agent
+            .state()
+            .join("claims")
+            .join(format!("{id}.json"))
+            .exists()
+    );
+    // With no claim here and no STAFET_TOKEN, holder commands say how to
+    // get one.
+    let o = p.run(&["task", "renew", &id]).await;
+    assert_eq!(o.code, 2, "{}", o.all());
+    assert!(
+        o.stderr.contains(&format!("no claim on {id} here")),
+        "{}",
+        o.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_server_is_an_error_with_a_way_out() {
+    let m = Machine::new()
+        .with("STAFET_URL", "http://127.0.0.1:9")
+        .with("STAFET_TOKEN", "stf_a_x");
+    let o = m.run(&["--json", "channels"]).await;
+    assert_eq!(o.code, 1);
+    let e = o.err_json();
+    assert_eq!(e["error"]["reason"], "unreachable");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot list channels: ")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_says_completed_failed_and_timed_out_apart() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let new = |text: &'static str| {
+        let p = &p;
+        async move {
+            id_of(
+                &p.run(&["--json", "task", "new", "w", text, "--for", "user:admin"])
+                    .await
+                    .ok(),
+            )
+        }
+    };
+    let (a, b, c) = (new("a").await, new("b").await, new("c").await);
+    p.run(&["task", "done", &a, "fine"]).await.ok();
+    p.run(&["task", "fail", &b, "no"]).await.ok();
+    assert_eq!(p.run(&["task", "wait", &a]).await.code, 0);
+    let failed = p.run(&["task", "wait", &b]).await;
+    assert_eq!(failed.code, 1);
+    assert!(
+        failed.stderr.starts_with(&format!("error: {b} failed: no")),
+        "{}",
+        failed.stderr
+    );
+    let waited = std::time::Instant::now();
+    let late = p.run(&["task", "wait", &c, "--timeout", "2s"]).await;
+    assert_eq!(late.code, 124, "{}", late.all());
+    assert!(waited.elapsed().as_secs_f64() >= 1.9);
+
+    // A change while waiting ends the wait at once.
+    let p2 = Machine {
+        home: tempfile::tempdir().unwrap(),
+        env: p.env.clone(),
+    };
+    let waiter = tokio::spawn({
+        let c = c.clone();
+        async move { p2.run(&["task", "wait", &c, "--timeout", "30s"]).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    p.run(&["task", "done", &c, "now"]).await.ok();
+    let w = waiter.await.unwrap();
+    assert_eq!(w.code, 0, "{}", w.all());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tail_streams_a_line_per_event_until_interrupted() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let mut child = p
+        .command(&["--json", "tail", "feed"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    p.run(&["post", "feed", "one"]).await.ok();
+    p.run(&["post", "feed", "two"]).await.ok();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let pid = child.id().to_string();
+    std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .unwrap();
+    let out = tokio::task::spawn_blocking(move || {
+        let _ = child.wait();
+        let mut s = String::new();
+        use std::io::Read;
+        child.stdout.take().unwrap().read_to_string(&mut s).unwrap();
+        (child.wait().unwrap().code(), s)
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.0, Some(130));
+    let lines: Vec<Value> = out
+        .1
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{}", out.1);
+    assert!(
+        lines
+            .iter()
+            .all(|e| e["kind"] == "message.posted" && e["channel"] == "feed")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn json_is_one_document_keyed_by_what_it_holds() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let posted = p.run(&["--json", "post", "web", "hi"]).await.ok().json();
+    assert!(posted["id"].as_str().unwrap().starts_with("msg_"));
+    assert_eq!(posted["channel"], "web");
+    let tasks = p.run(&["--json", "task", "list"]).await.ok().json();
+    assert!(tasks["tasks"].is_array());
+    let chans = p.run(&["--json", "channels"]).await.ok().json();
+    assert_eq!(chans["channels"][0]["channel"], "web");
+    let me = p.run(&["--json", "whoami"]).await.ok().json();
+    assert_eq!(me["principal"], "user:admin");
+    let none = p.run(&["--json", "task", "claim"]).await.ok().json();
+    assert_eq!(none, serde_json::json!({ "task": null }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_dev_needs_a_database_and_loopback() {
+    let m = Machine::new();
+    let o = m.run(&["serve", "--dev"]).await;
+    assert_eq!(o.code, 2);
+    assert!(
+        o.stderr
+            .starts_with("error: STAFET_DATABASE_URL is not set\n"),
+        "{}",
+        o.stderr
+    );
+    assert!(o.stderr.contains("scripts/db.sh start"));
+    let m = m.with("STAFET_DATABASE_URL", &stafet_testkit::admin_url());
+    let o = m.run(&["serve", "--dev", "--listen", "0.0.0.0:7171"]).await;
+    assert_eq!(o.code, 2);
+    assert!(
+        o.stderr
+            .starts_with("error: --dev listens on loopback only"),
+        "{}",
+        o.stderr
+    );
+    let ok = m.run(&["serve", "--check"]).await.ok();
+    assert!(ok.stdout.contains("reachable"), "{}", ok.stdout);
+    let bad = m
+        .with("STAFET_DATABASE_URL", "postgres://nobody@127.0.0.1:9/x")
+        .run(&["--json", "serve", "--check"])
+        .await;
+    assert_eq!(bad.code, 1);
+    assert_eq!(bad.json()["ok"], false);
+}
