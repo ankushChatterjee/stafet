@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stafet, live</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <strong class="brand">Stafet</strong>
+  <nav aria-label="Views">
+    <a href="#live" data-view="live">Live</a>
+    <a href="#tasks" data-view="tasks">Tasks</a>
+    <a href="#trends" data-view="trends">Trends</a>
+  </nav>
+  <p id="health" role="status"></p>
+</header>
+<dl id="figures"></dl>
+<main id="view" tabindex="-1"></main>
+<aside id="thread" aria-label="Thread" hidden></aside>
+<noscript>This page needs JavaScript.</noscript>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

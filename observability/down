@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Takes back what `up` gave: the observer's keys and its grant, on the
+# server, and the state here. After it, this folder can be deleted.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+state="$here/.state"
+who="user:observability"
+export STAFET_URL="${STAFET_URL:-$(cat "$state/url" 2>/dev/null || echo http://127.0.0.1:7171)}"
+stafet="$(command -v stafet || echo "$here/../target/debug/stafet")"
+
+keys="$("$stafet" --url "$STAFET_URL" --json api-key list)"
+for id in $(printf %s "$keys" | node -e '
+  const { keys } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  console.log(keys.filter((k) => k.principal === process.argv[1]).map((k) => k.id).join("\n"));' "$who"); do
+  "$stafet" --url "$STAFET_URL" api-key remove "$id"
+done
+"$stafet" --url "$STAFET_URL" revoke "$who" read 'channel:*'
+rm -rf "$state"
+echo "removed    .state"

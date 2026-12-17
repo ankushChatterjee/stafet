@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Starts the observability page. The first run makes a principal that can
+# only read, and a key for it; `down` takes both away again.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+state="$here/.state"
+who="user:observability"
+export STAFET_URL="${STAFET_URL:-http://127.0.0.1:7171}"
+umask 077
+
+command -v node >/dev/null || { echo "error: Node 22 or later is needed" >&2; exit 1; }
+stafet="$(command -v stafet || echo "$here/../target/debug/stafet")"
+
+mkdir -p "$state"
+[ -s "$state/page.key" ] || node -e 'process.stdout.write(require("crypto").randomBytes(24).toString("base64url"))' >"$state/page.key"
+
+# A key for another server, or one that ended, is replaced. It is given to
+# curl on standard input, so it is in no process's arguments.
+works() {
+  [ -s "$state/token" ] && [ "$(cat "$state/url" 2>/dev/null)" = "$STAFET_URL" ] &&
+    printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/token")" |
+      curl -sf -o /dev/null -K - "$STAFET_URL/v1/auth/whoami"
+}
+if ! works; then
+  [ -x "$stafet" ] || { echo "error: no stafet program; run: cargo build -p stafet" >&2; exit 1; }
+  rm -f "$state/token"
+  "$stafet" --url "$STAFET_URL" grant "$who" read 'channel:*'
+  "$stafet" --url "$STAFET_URL" api-key new "$who" --name observability --ttl 30d --out "$state/token" >/dev/null
+  printf %s "$STAFET_URL" >"$state/url"
+  echo "key        for $who, read only, ends in 30 days"
+fi
+exec node "$here/main.js"
