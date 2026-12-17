@@ -1,7 +1,7 @@
 # Status
 
 *Start here. Last updated 2026-12-17. Every planned piece is built and
-tested; nothing is committed.*
+tested, and committed on `main`; nothing is pushed.*
 
 | # | Piece | State |
 | --- | --- | --- |
