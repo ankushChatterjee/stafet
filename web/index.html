@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Stafet</title>
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<header id="top" hidden>
+  <a class="brand" href="#/">Stafet</a>
+  <nav id="nav" aria-label="Sections">
+    <a href="#/" data-nav="needs">Needs me <span id="needs-count" class="count" hidden></span></a>
+    <a href="#/tasks" data-nav="tasks">Tasks</a>
+    <a href="#/channels" data-nav="channels">Channels</a>
+    <a href="#/agents" data-nav="agents">Agents</a>
+  </nav>
+  <div class="who">
+    <span id="live" class="live" role="status" title="Event stream"></span>
+    <span id="me" class="me"></span>
+    <button id="signout" type="button" class="quiet">Sign out</button>
+  </div>
+</header>
+<main id="view" tabindex="-1">
+  <p class="muted">Loading</p>
+</main>
+<noscript><p class="notice">This page needs JavaScript.</p></noscript>
+</body>
+</html>

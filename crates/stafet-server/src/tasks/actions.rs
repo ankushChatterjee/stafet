@@ -1,0 +1,261 @@
+//! `POST /tasks/{id}/{action}`: every change to one task. Each is the
+//! same: find the task, lock its channel, load it again, ask
+//! `stafet_core::apply`, store what it answers and append its events.
+
+use std::collections::BTreeSet;
+
+use axum::{
+    Extension,
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use stafet_core::{self as core, Command};
+use stafet_kernel::{Caller, Ctx, Error, Path, Result, Write, locks};
+use stafet_proto::{
+    ApiError, ErrorCode, Hold, Id, IdKind, Resource, Task, TaskState, Verb,
+    api::{
+        Reason,
+        tasks::{
+            AssignRequest, AssignTo, BlockRequest, CompleteRequest, FailRequest, NeedsRequest,
+            PassRequest, PreemptRequest, RenewRequest, RenewResponse, UnblockRequest,
+        },
+    },
+};
+
+use super::{Shared, store};
+use crate::{
+    access::tokens,
+    log::store::{NewMessage, post_message},
+};
+
+/// Seconds an attempt token outlives its lease, so a renewal sent just
+/// before the lease ends still gets through to the fence.
+pub(super) const TOKEN_GRACE: u64 = 60;
+
+/// Who may see a task at all: readers of its channel, its own attempt,
+/// and the person it is assigned to.
+pub(super) fn visible(caller: &Caller, t: &Task) -> bool {
+    caller.can_on_channel(Verb::Read, &t.channel)
+        || caller.attempt.as_ref().is_some_and(|a| a.task == t.id)
+        || (caller.principal.is_user() && caller.principal == t.assignee)
+}
+
+/// The caller as the rules see it. An attempt token counts as the holder
+/// only for its own task, and manages nothing.
+fn actor(caller: &Caller, t: &Task) -> core::Actor {
+    let attempt = caller
+        .attempt
+        .as_ref()
+        .filter(|a| a.task == t.id)
+        .map(|a| a.epoch);
+    let manages = caller.attempt.is_none()
+        && (caller.principal == t.owner
+            || caller.teams().contains(&t.owner)
+            || caller.can_on_channel(Verb::Manage, &t.channel));
+    core::Actor {
+        principal: caller.principal.clone(),
+        via: caller.via.clone(),
+        attempt,
+        manages,
+    }
+}
+
+fn body<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| Error::invalid(format!("the body is not valid: {e}")))
+}
+
+/// What was said with an action: its `text`, or its `reason`. It is also
+/// posted in the thread, because the thread is all the next attempt reads:
+/// a question, its answer, why the last attempt failed or was passed on.
+fn words(body: &Value) -> Option<String> {
+    let s = body.get("text").or_else(|| body.get("reason"))?.as_str()?;
+    (!s.trim().is_empty()).then(|| s.to_owned())
+}
+
+/// The action's command, from its body.
+fn command(action: &str, v: Value) -> Result<Command> {
+    Ok(match action {
+        "renew" => {
+            let r: RenewRequest = body(v)?;
+            Command::Renew {
+                spent_usd: r.spent_usd,
+            }
+        }
+        "complete" => {
+            let r: CompleteRequest = body(v)?;
+            Command::Complete {
+                text: r.text,
+                data: r.data,
+                check: r.check,
+            }
+        }
+        "fail" => {
+            let r: FailRequest = body(v)?;
+            Command::Fail {
+                text: r.text,
+                retry: r.retry,
+                kind: r.kind,
+            }
+        }
+        "release" => Command::Release {
+            reason: body::<Reason>(v)?.reason,
+        },
+        "pass" => Command::Pass {
+            reason: body::<PassRequest>(v)?.reason,
+        },
+        "block" => {
+            let r: BlockRequest = body(v)?;
+            Command::Block {
+                hold: Hold {
+                    kind: r.kind,
+                    text: r.text,
+                },
+            }
+        }
+        "unblock" => Command::Unblock {
+            text: body::<UnblockRequest>(v)?.text,
+        },
+        "assign" => {
+            let r: AssignRequest = body(v)?;
+            Command::Assign {
+                to: r.to,
+                reason: r.reason,
+            }
+        }
+        "needs" => {
+            let mut needs = body::<NeedsRequest>(v)?.needs;
+            needs.sort();
+            needs.dedup();
+            Command::SetNeeds { needs }
+        }
+        "preempt" => Command::Preempt {
+            reason: body::<PreemptRequest>(v)?.reason,
+        },
+        "cancel" => Command::Cancel {
+            reason: body::<Reason>(v)?.reason,
+        },
+        "reopen" => Command::Reopen {
+            reason: body::<Reason>(v)?.reason,
+        },
+        _ => return Err(Error::not_found("no such route")),
+    })
+}
+
+pub(super) async fn act(
+    State(ctx): State<Ctx>,
+    Extension(shared): Extension<std::sync::Arc<Shared>>,
+    caller: Caller,
+    Path((id, action)): Path<(String, String)>,
+    w: Write<Value>,
+) -> Result<Response> {
+    let id = Id::parse_as(IdKind::Message, &id)?;
+    let words = words(&w.body);
+    let cmd = command(&action, w.body)?;
+    let hidden = || Error::not_found(format!("no task {id}"));
+    let new_needs = match &cmd {
+        Command::SetNeeds { needs } => Some(needs.clone()),
+        _ => None,
+    };
+    // Unlocked, to learn what to lock. The channel never changes.
+    let mut chans = BTreeSet::new();
+    {
+        let mut conn = ctx.conn().await?;
+        let t = store::load(&mut conn, id).await?.ok_or_else(hidden)?;
+        if !visible(&caller, &t) {
+            return Err(hidden());
+        }
+        chans.insert(t.channel);
+        for (n, c) in store::channels_of(&mut conn, new_needs.as_deref().unwrap_or(&[])).await? {
+            if !caller.can_on_channel(Verb::Read, &c) {
+                return Err(Error::not_found(format!("no task {n}")));
+            }
+            chans.insert(c);
+        }
+    }
+    let mut tx = ctx.begin(&chans).await?;
+    if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
+        return Ok(r);
+    }
+    if let Some(needs) = &new_needs {
+        // Cycles can close through tasks in channels this write does not
+        // lock; one lock for every change to the graph keeps the check true.
+        sqlx::query("select pg_advisory_xact_lock($1, $2)")
+            .bind(locks::KERNEL)
+            .bind(locks::TASK_NEEDS)
+            .execute(&mut *tx)
+            .await?;
+        let graph = store::needs_graph(&mut tx, needs).await?;
+        let edges = |x: &Id| graph.get(x).cloned().unwrap_or_default();
+        if core::creates_cycle(&id, needs, edges) {
+            return Err(Error::invalid("these needs would make a cycle"));
+        }
+    }
+    let before = store::load(&mut tx, id).await?.ok_or_else(hidden)?;
+    let c = store::rule_ctx(
+        &mut tx,
+        &before,
+        Some(actor(&caller, &before)),
+        shared.settings.lease_secs,
+        new_needs.as_deref(),
+    )
+    .await?;
+    if let Command::Assign { to, .. } = &cmd {
+        let to = match to {
+            AssignTo::Principal(p) => Some(p),
+            AssignTo::Person => c.channel.person.as_ref(),
+        };
+        if let Some(a) = to.filter(|a| a.is_agent())
+            && !caller.can(Verb::Instruct, &Resource::agent(a)?)
+        {
+            return Err(
+                Error::forbidden(format!("{} may not instruct {a}", caller.principal))
+                    .with_hint(format!("{a}'s takes_from decides who may give it tasks")),
+            );
+        }
+    }
+    let renew = matches!(cmd, Command::Renew { .. });
+    let tr = core::apply(&before, cmd, &c).map_err(store::refused)?;
+    let t = tr.task;
+    store::save(&mut tx, &t).await?;
+    if let Some(needs) = &new_needs {
+        store::set_needs(&mut tx, id, needs).await?;
+    }
+    store::append(&mut tx, &caller.actor(), &t, &tr.events).await?;
+    if let Some(text) = words {
+        let m = NewMessage {
+            text,
+            data: Some(json!({ "action": action })),
+            thread: Some(id),
+            ..Default::default()
+        };
+        post_message(&mut tx, &caller.actor(), &t.channel, m).await?;
+    }
+    store::after(&mut tx, &before, &t, c.now).await?;
+    if !renew {
+        return tx.commit_with(StatusCode::OK, &t).await;
+    }
+    // A renewal that ended the claim (over budget) is answered like any
+    // refused renewal: 409 `stale_claim` is the one signal to stop.
+    match t.holder.as_ref().filter(|_| t.state == TaskState::Claimed) {
+        Some(h) => {
+            let lease_until = h.lease_until;
+            let secs = shared.settings.lease_secs + TOKEN_GRACE;
+            tokens::extend(&mut tx, caller.token_id, secs).await?;
+            tx.commit_with(StatusCode::OK, &RenewResponse { lease_until })
+                .await
+        }
+        None => {
+            let e = ApiError::new(ErrorCode::StaleClaim, "this renewal ended the claim")
+                .with_hint("stop work on the task")
+                .with_data(json!({ "state": t.state, "hold": t.hold }));
+            let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT);
+            let r = tx
+                .commit_with(status, &stafet_proto::ErrorBody::from(e))
+                .await?;
+            Ok(r.into_response())
+        }
+    }
+}

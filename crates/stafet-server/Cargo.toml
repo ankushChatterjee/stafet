@@ -1,0 +1,41 @@
+[package]
+name = "stafet-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+stafet-proto.workspace = true
+stafet-kernel.workspace = true
+stafet-core.workspace = true
+stafet-crypto.workspace = true
+axum.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+sqlx.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+base64.workspace = true
+bytes.workspace = true
+object_store.workspace = true
+# The one outbound call: identity providers' signing keys, over HTTPS.
+reqwest = { workspace = true, features = ["rustls"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+stafet-testkit.workspace = true
+stafet-conformance.workspace = true
+stafet-client.workspace = true
+aws-lc-rs.workspace = true
+tracing-subscriber.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
