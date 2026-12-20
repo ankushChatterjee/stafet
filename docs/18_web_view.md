@@ -27,7 +27,8 @@ no request to any other origin.
 
 ## What a person can do
 
-Answer and unblock (the server posts the answer in the thread),
+Answer and unblock (the server posts the answer in the thread), Approve
+  on an `approval` hold with a request,
 assign (a principal, or `person`), cancel, reopen, reply in a thread, and post
 to a channel. The server decides each. A refusal shows its own code, message
 and hint.

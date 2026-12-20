@@ -63,8 +63,14 @@ fit in 256 KB, and a line saying how many earlier ones were left out.
   overrides it by kind, or for the rest with `default`
   (`permissions: { execute: allow, default: deny }`); the runner passes it
   as `STAFET_ACP_POLICY`. `ask` blocks the task with hold
-  `approval` and stops; the person's answer is in the thread for the next
-  attempt.
+  `approval`, carrying the request (the tool kind, its title, and its
+  `rawInput` and `locations`), and stops. A person answers with `approve`
+  or `unblock` ([04](04_tasks.md#rules)). The next run reads the task's
+  approvals and answers `allow_once` to a request that equals one of them,
+  each at most once a run; anything else asks again. A harness that words
+  the same work differently the second time therefore asks again. No real
+  harness has been tried. To be told of a request, subscribe a webhook to
+  it ([11](11_webhooks.md#approvals)).
 - **Its file and terminal methods** are confined to the workspace. A path is
   resolved, symlinks included, before it is checked; a write never follows a
   symlink at the last step. Terminals run in their own process group and keep

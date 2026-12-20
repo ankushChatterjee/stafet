@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, path::PathBuf, process::Stdio, sync::Arc, time:
 
 use serde_json::{Value, json};
 use stafet_client::Client;
-use stafet_proto::{HoldKind, Id, Message, Principal, api::tasks::BlockRequest};
+use stafet_proto::{ApprovalRequest, HoldKind, Id, Message, Principal, api::tasks::BlockRequest};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -137,7 +137,7 @@ impl Outcome {
 /// How one prompt turn ended.
 enum Turn {
     Stop(String),
-    Asked(String),
+    Asked(ApprovalRequest),
     Stopped,
     Hung,
     Broken(String),
@@ -168,7 +168,7 @@ pub async fn run(cfg: AcpConfig, stop: CancellationToken) -> Outcome {
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
         return Outcome::fail("the harness has no pipes");
     };
-    let session = Session::new(ws, cfg.policy.clone());
+    let session = Session::new(ws, cfg.policy.clone(), approvals(cfg.board.as_ref()).await);
     let conn = rpc::connect(
         output,
         input,
@@ -270,7 +270,7 @@ async fn turns(
                 return Outcome::released("the harness cancelled the turn");
             }
             Turn::Stop(r) => return Outcome::fail(format!("the harness stopped: {r}")),
-            Turn::Asked(title) => return block(cfg.board.as_ref(), &title).await,
+            Turn::Asked(request) => return block(cfg.board.as_ref(), request).await,
             Turn::Stopped => return Outcome::released("stopped"),
             Turn::Hung => return Outcome::fail("the harness stopped answering"),
             Turn::Broken(why) => return Outcome::fail(why),
@@ -372,7 +372,10 @@ async fn prompt(
             }
             () = stop.cancelled(), if ending.is_none() => Turn::Stopped,
             () = s.asked.notified(), if ending.is_none() => {
-                Turn::Asked(s.seen().asked.clone().unwrap_or_default())
+                match s.seen().asked.clone() {
+                    Some(r) => Turn::Asked(r),
+                    None => Turn::Broken("asked for approval of nothing".into()),
+                }
             }
             _ = tick.tick() => {
                 if let Some((_, by)) = &ending {
@@ -394,13 +397,28 @@ async fn prompt(
     }
 }
 
-async fn block(board: Option<&BoardSide>, title: &str) -> Outcome {
+/// What people approved on the task. A board that does not answer grants
+/// nothing: the harness then asks again.
+async fn approvals(board: Option<&BoardSide>) -> Vec<ApprovalRequest> {
+    let Some(b) = board else { return vec![] };
+    match b.client.tasks().get(&b.task).await {
+        Ok(t) => t.approvals.into_iter().map(|a| a.request).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "reading the task's approvals");
+            vec![]
+        }
+    }
+}
+
+async fn block(board: Option<&BoardSide>, request: ApprovalRequest) -> Outcome {
+    let title = request.title.clone();
     let Some(b) = board else {
         return Outcome::fail(format!("needs approval, and there is no board: {title}"));
     };
     let req = BlockRequest {
         kind: HoldKind::Approval,
         text: format!("{} asks to: {title}", b.agent),
+        request: Some(request),
     };
     match b.client.tasks().block(&b.task, &req).await {
         Ok(_) => Outcome {

@@ -145,6 +145,7 @@ fn action_path(a: &str) -> &'static str {
         "pass" => "/tasks/{id}/pass",
         "block" => "/tasks/{id}/block",
         "unblock" => "/tasks/{id}/unblock",
+        "approve" => "/tasks/{id}/approve",
         "assign" => "/tasks/{id}/assign",
         "needs" => "/tasks/{id}/needs",
         "preempt" => "/tasks/{id}/preempt",

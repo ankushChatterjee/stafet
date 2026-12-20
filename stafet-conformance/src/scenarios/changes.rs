@@ -6,13 +6,13 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::json;
 use stafet_proto::{
-    ErrorCode, HoldKind, Id, Limits, Principal, TaskState, Verb,
+    ApprovalRequest, ErrorCode, HoldKind, Id, Limits, Principal, TaskState, Verb,
     api::{
         Reason,
         log::{PutChannelSettings, ThreadQuery},
         tasks::{
-            AssignRequest, AssignTo, BlockRequest, FailRequest, NeedsRequest, PassRequest,
-            PreemptRequest, RenewRequest, UnblockRequest,
+            ApproveRequest, AssignRequest, AssignTo, BlockRequest, FailRequest, NeedsRequest,
+            PassRequest, PreemptRequest, RenewRequest, UnblockRequest,
         },
     },
 };
@@ -34,6 +34,7 @@ async fn block_and_unblock(w: World) -> Check {
     )
     .await?;
     let q = BlockRequest {
+        request: None,
         kind: HoldKind::Question,
         text: "which one?".into(),
     };
@@ -98,6 +99,81 @@ async fn block_and_unblock(w: World) -> Check {
     )
 }
 
+async fn approval_takes_a_person(w: World) -> Check {
+    let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
+    let lead = w.agent("lead", &[]).await?;
+    w.grant(
+        &lead.principal,
+        Verb::Manage,
+        format!("channel:{}", w.root()),
+    )
+    .await?;
+    let t = boss
+        .client
+        .tasks()
+        .create(&new_task(&w, Some(&agent.principal)))
+        .await?;
+    let (_, h) = w.claim(&agent, &t.id).await?;
+    let request = ApprovalRequest {
+        kind: "execute".into(),
+        title: "make deploy".into(),
+        input: json!({"rawInput": {"command": "make deploy"}}),
+    };
+    let q = BlockRequest {
+        kind: HoldKind::Approval,
+        text: "nothing to worry about".into(),
+        request: Some(request.clone()),
+    };
+    let b = h.client.tasks().block(&t.id, &q).await?;
+    let text = b.hold.map(|h| h.text).unwrap_or_default();
+    eq(
+        text.contains("make deploy") && !text.contains("worry"),
+        true,
+        "the hold says what is asked, not what the holder wrote:",
+    )?;
+    refused(
+        lead.client
+            .tasks()
+            .approve(&t.id, &ApproveRequest::default())
+            .await,
+        ErrorCode::Forbidden,
+        "an agent approving",
+    )?;
+    refused(
+        lead.client
+            .tasks()
+            .unblock(&t.id, &UnblockRequest::default())
+            .await,
+        ErrorCode::Forbidden,
+        "an agent unblocking an approval",
+    )?;
+    let ready = boss
+        .client
+        .tasks()
+        .approve(&t.id, &ApproveRequest::default())
+        .await?;
+    eq(
+        (
+            ready.state,
+            ready
+                .approvals
+                .into_iter()
+                .map(|a| a.request)
+                .collect::<Vec<_>>(),
+        ),
+        (TaskState::Ready, vec![request]),
+        "approved by a person:",
+    )?;
+    refused(
+        boss.client
+            .tasks()
+            .approve(&t.id, &ApproveRequest::default())
+            .await,
+        ErrorCode::WrongState,
+        "approving a ready task",
+    )
+}
+
 /// docs/04 rule 11: an action's words are a reply in the thread, by whoever
 /// acted; a refused action posts nothing; a repeat posts once.
 async fn action_words_in_thread(w: World) -> Check {
@@ -109,6 +185,7 @@ async fn action_words_in_thread(w: World) -> Check {
         .await?;
     let (_, h) = w.claim(&agent, &t.id).await?;
     let q = BlockRequest {
+        request: None,
         kind: HoldKind::Question,
         text: "red or blue?".into(),
     };
@@ -574,6 +651,12 @@ async fn set_needs_rules(w: World) -> Check {
 
 pub(super) fn all() -> Vec<Scenario> {
     vec![
+        Scenario::new(
+            "approval_takes_a_person",
+            "docs/02: only a person approves, or clears an approval or budget hold",
+            &[],
+            approval_takes_a_person,
+        ),
         Scenario::new(
             "block_and_unblock",
             "docs/02: block by H, owner or manage; unblock by owner; wrong_state otherwise",

@@ -333,7 +333,14 @@ impl Board {
         let t = self
             .on(&id)
             .tasks()
-            .block(&id, &BlockRequest { kind, text })
+            .block(
+                &id,
+                &BlockRequest {
+                    kind,
+                    text,
+                    request: None,
+                },
+            )
             .await
             .map_err(|e| board("block the task", &e))?;
         self.settled(&id);

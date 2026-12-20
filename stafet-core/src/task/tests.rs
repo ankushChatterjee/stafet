@@ -620,3 +620,24 @@ fn the_holder_and_the_one_that_finished_write_in_the_thread() {
     assert!(may_write_in_thread(&finished, &fixer, t0()));
     assert!(!may_write_in_thread(&finished, &other, t0()));
 }
+
+#[test]
+fn approval_and_budget_holds_take_a_person() {
+    for kind in [HoldKind::Approval, HoldKind::Budget] {
+        let t = claimed("agent:web/fixer");
+        let block = Command::Block {
+            hold: stafet_proto::Hold {
+                request: None,
+                kind,
+                text: "may I?".into(),
+            },
+        };
+        let by = ctx(t0(), actor("agent:web/fixer", Some(1), false));
+        let t = apply(&t, block, &by).unwrap().task;
+        let agent = ctx(t0(), actor("agent:web/boss", None, true));
+        let refused = apply(&t, Command::Unblock { text: None }, &agent).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{kind:?}");
+        let person = ctx(t0(), actor("user:ada", None, true));
+        apply(&t, Command::Unblock { text: None }, &person).unwrap();
+    }
+}

@@ -19,9 +19,9 @@ use stafet_proto::{
     api::{
         Reason,
         tasks::{
-            AmendRequest, AssignRequest, AssignTo, BlockRequest, CompleteRequest, Completed,
-            FailRequest, NeedsRequest, PassRequest, PreemptRequest, RenewRequest, RenewResponse,
-            UnblockRequest,
+            AmendRequest, ApproveRequest, AssignRequest, AssignTo, BlockRequest, CompleteRequest,
+            Completed, FailRequest, NeedsRequest, PassRequest, PreemptRequest, RenewRequest,
+            RenewResponse, UnblockRequest,
         },
     },
 };
@@ -115,12 +115,17 @@ fn command(action: &str, v: Value) -> Result<Command> {
                 hold: Hold {
                     kind: r.kind,
                     text: r.text,
+                    request: r.request,
                 },
             }
         }
         "unblock" => Command::Unblock {
             text: body::<UnblockRequest>(v)?.text,
         },
+        "approve" => {
+            body::<ApproveRequest>(v)?;
+            Command::Approve
+        }
         "assign" => {
             let r: AssignRequest = body(v)?;
             Command::Assign {

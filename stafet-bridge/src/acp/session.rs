@@ -8,13 +8,14 @@ use std::{
 
 use futures::future::BoxFuture;
 use serde_json::Value;
+use stafet_proto::ApprovalRequest;
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     fs::Workspace,
     model::current,
-    policy::{Decision, Policy, cancelled},
+    policy::{Decision, Policy, cancelled, select},
     terminal::Terminals,
 };
 use crate::rpc::{Handler, Peer, RpcError};
@@ -30,8 +31,8 @@ pub struct Seen {
     message_id: Option<String>,
     /// A tool call came after the text, so the next text starts a message.
     fresh: bool,
-    /// What a person was asked to approve, once the policy said `ask`.
-    pub asked: Option<String>,
+    /// What a person has to approve, once the policy said `ask`.
+    pub asked: Option<ApprovalRequest>,
 }
 
 impl Seen {
@@ -68,10 +69,12 @@ pub struct Session {
     pub asked: Notify,
     /// The model the harness last said it runs.
     pub model: watch::Sender<Option<String>>,
+    /// What people approved on the task, each good once in this run.
+    approved: Mutex<Vec<ApprovalRequest>>,
 }
 
 impl Session {
-    pub fn new(ws: Workspace, policy: Policy) -> Arc<Self> {
+    pub fn new(ws: Workspace, policy: Policy, approved: Vec<ApprovalRequest>) -> Arc<Self> {
         Arc::new(Self {
             ws,
             policy,
@@ -80,6 +83,7 @@ impl Session {
             active: Mutex::new(Instant::now()),
             asked: Notify::new(),
             model: watch::Sender::new(None),
+            approved: Mutex::new(approved),
         })
     }
 
@@ -105,8 +109,15 @@ impl Session {
     fn permission(&self, params: &Value) -> Value {
         match self.policy.decide(params) {
             Decision::Answer(v) => v,
-            Decision::Ask { title } => {
-                self.seen().asked.get_or_insert(title);
+            Decision::Ask(request) => {
+                let mut approved = lock(&self.approved);
+                if let Some(i) = approved.iter().position(|a| *a == request) {
+                    approved.remove(i);
+                    // Never `allow_always`: the approval was for this once.
+                    return select(params, &["allow_once"]);
+                }
+                drop(approved);
+                self.seen().asked.get_or_insert(request);
                 self.asked.notify_one();
                 cancelled()
             }

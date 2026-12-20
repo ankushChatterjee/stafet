@@ -335,3 +335,39 @@ async fn a_harness_that_names_no_model_is_not_spoken_for() {
     assert_eq!(run(cfg).await.code, EXIT_COMPLETE);
     assert_eq!(told(&r), [Value::Null]);
 }
+
+/// The task, with what a person approved on it.
+fn approved(title: &str) -> Value {
+    let mut t = task("claimed");
+    t["approvals"] = json!([{"request": {"kind": "delete", "title": title},
+                             "by": "user:ada", "at": "2026-12-17T08:00:00Z"}]);
+    t
+}
+
+#[tokio::test]
+async fn an_approved_request_is_allowed_and_no_other() {
+    let r = setup().await;
+    r._board.on("GET", &format!("/tasks/{TASK}"), |_| {
+        Reply::ok(&approved("rm -rf build"))
+    });
+    let out = run(config(&r, "permit")).await;
+    assert_eq!(out.output, "permission: y", "{out:?}");
+
+    let r = setup().await;
+    r._board.on("GET", &format!("/tasks/{TASK}"), |_| {
+        Reply::ok(&approved("rm -rf dist"))
+    });
+    r._board.on("POST", &format!("/tasks/{TASK}/block"), |_| {
+        Reply::ok(&task("blocked"))
+    });
+    let out = run(config(&r, "ask")).await;
+    assert_eq!(out.code, EXIT_COMPLETE, "{out:?}");
+    let sent = r
+        ._board
+        .requests_to("POST", &format!("/tasks/{TASK}/block"));
+    let body: Value = sent[0].json();
+    assert_eq!(
+        body["request"],
+        json!({"kind": "delete", "title": "rm -rf build"})
+    );
+}

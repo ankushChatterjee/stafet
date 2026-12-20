@@ -103,6 +103,7 @@ pub(super) fn fire_into(
             if t.attempts >= t.max_attempts {
                 t.state = TaskState::Blocked;
                 t.hold = Some(Hold {
+                    request: None,
                     kind: HoldKind::Attempts,
                     text: "the last attempt ran out of time, and attempts ran out".into(),
                 });
@@ -116,6 +117,7 @@ pub(super) fn fire_into(
             let ended = end_claim(t, ClaimEnd::Expired);
             t.state = TaskState::Blocked;
             t.hold = Some(Hold {
+                request: None,
                 kind: HoldKind::Deadline,
                 text: "the deadline passed".into(),
             });

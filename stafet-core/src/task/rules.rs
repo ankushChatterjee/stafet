@@ -2,8 +2,8 @@
 //! recomputes the clock and the time afterwards.
 
 use stafet_proto::{
-    ClaimEnd, Due, DueKind, ErrorCode, EventKind, Hold, HoldKind, Holder, Outcome, Principal, Ran,
-    Task, TaskState,
+    Approval, ApprovalRequest, ClaimEnd, Due, DueKind, ErrorCode, EventKind, Hold, HoldKind,
+    Holder, Outcome, Principal, Ran, Task, TaskState,
     api::tasks::{AssignTo, CheckResult},
     serde_json::Value,
 };
@@ -40,6 +40,7 @@ pub(super) fn run(
             } else if t.attempts >= t.max_attempts {
                 t.state = TaskState::Blocked;
                 t.hold = Some(Hold {
+                    request: None,
                     kind: HoldKind::Attempts,
                     text: format!("attempts ran out; the last said: {text}"),
                 });
@@ -58,7 +59,7 @@ pub(super) fn run(
             Ok(())
         }
         C::Pass { reason } => pass(t, reason, ctx, ev),
-        C::Block { hold } => {
+        C::Block { mut hold } => {
             let by = actor(ctx)?;
             if by.attempt.is_none() && !by.manages {
                 return Err(Refusal::forbidden(
@@ -70,6 +71,15 @@ pub(super) fn run(
                 TaskState::Waiting | TaskState::Ready | TaskState::Claimed
             ) {
                 return Err(Refusal::state(t, "block"));
+            }
+            if let Some(request) = &hold.request {
+                if hold.kind != HoldKind::Approval {
+                    return Err(Refusal::new(
+                        ErrorCode::Invalid,
+                        "only an approval hold carries a request",
+                    ));
+                }
+                hold.text = asked(&by.principal, request)?;
             }
             let ended = end_claim(t, ClaimEnd::Blocked);
             t.state = TaskState::Blocked;
@@ -87,10 +97,20 @@ pub(super) fn run(
             if t.state != TaskState::Blocked {
                 return Err(Refusal::state(t, "unblock"));
             }
+            let for_a_person = t
+                .hold
+                .as_ref()
+                .is_some_and(|h| matches!(h.kind, HoldKind::Approval | HoldKind::Budget));
+            if for_a_person && !by.principal.is_user() {
+                return Err(Refusal::forbidden(
+                    "only a person may clear an approval or budget hold",
+                ));
+            }
             start_over(t, ctx);
             push(ev, t, EventKind::TaskUnblocked, text, None);
             Ok(())
         }
+        C::Approve => approve(t, ctx, ev),
         C::Assign { to, reason } => assign(t, to, reason, ctx, ev),
         C::SetNeeds { needs } => {
             managers_only(ctx, "set what a task needs")?;
@@ -139,6 +159,7 @@ pub(super) fn run(
             if !t.state.is_terminal() {
                 return Err(Refusal::state(t, "reopen"));
             }
+            t.approvals.clear();
             start_over(t, ctx);
             push(ev, t, EventKind::TaskReopened, reason, None);
             Ok(())
@@ -321,6 +342,7 @@ fn renew(
         let ended = end_claim(t, ClaimEnd::Blocked);
         t.state = TaskState::Blocked;
         t.hold = Some(Hold {
+            request: None,
             kind: HoldKind::Budget,
             text: format!("spent ${:.2} of a ${budget:.2} budget", t.spent_usd),
         });
@@ -452,6 +474,62 @@ fn assign(
     Ok(())
 }
 
+/// Longest request, as JSON, a person is asked to read.
+const MAX_REQUEST: usize = 64 << 10;
+
+/// The text of a hold that carries `request`.
+fn asked(who: &Principal, request: &ApprovalRequest) -> Result<String, Refusal> {
+    let invalid = |m: &str| Refusal::new(ErrorCode::Invalid, m);
+    if request.kind.is_empty() || request.title.is_empty() {
+        return Err(invalid("a request has a kind and a title"));
+    }
+    let input = match &request.input {
+        Value::Null => String::new(),
+        v => format!("\n{v}"),
+    };
+    if request.kind.len() + request.title.len() + input.len() > MAX_REQUEST {
+        return Err(invalid("the request is too long to be approved"));
+    }
+    Ok(format!(
+        "{who} asks to {}: {}{input}",
+        request.kind, request.title
+    ))
+}
+
+fn approve(t: &mut Task, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Result<(), Refusal> {
+    let by = actor(ctx)?;
+    if !(by.principal.is_user() && (by.manages || is_assigned_person(t, by))) {
+        return Err(Refusal::forbidden(
+            "approving takes a person who owns the task, is assigned it, or has manage on its channel",
+        ));
+    }
+    let hold = t
+        .hold
+        .as_ref()
+        .filter(|h| t.state == TaskState::Blocked && h.kind == HoldKind::Approval);
+    let Some(hold) = hold else {
+        return Err(Refusal::state(t, "approve"));
+    };
+    if let Some(request) = hold.request.clone()
+        && !t.approvals.iter().any(|a| a.request == request)
+    {
+        t.approvals.push(Approval {
+            request,
+            by: by.principal.clone(),
+            at: ctx.now,
+        });
+    }
+    start_over(t, ctx);
+    push(
+        ev,
+        t,
+        EventKind::TaskUnblocked,
+        Some("approved".into()),
+        None,
+    );
+    Ok(())
+}
+
 /// Blocks the task with a `returned` hold: its author decides what next
 /// (unblock to offer it again, assign it to someone, or cancel it). It is
 /// open again when it comes back, so the board offers it.
@@ -459,6 +537,7 @@ pub(super) fn return_to_author(t: &mut Task, why: &str) {
     t.state = TaskState::Blocked;
     t.assignee = Principal::open();
     t.hold = Some(Hold {
+        request: None,
         kind: HoldKind::Returned,
         text: why.to_owned(),
     });

@@ -137,6 +137,7 @@ fn command(t: &Task, n: u8, bits: u16) -> Command {
         5 => Command::Pass { reason: text() },
         6 => Command::Block {
             hold: Hold {
+                request: None,
                 kind: HoldKind::Question,
                 text: text(),
             },

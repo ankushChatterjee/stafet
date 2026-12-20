@@ -24,9 +24,9 @@ pub const TASKS_CLAIM: &str = "/tasks/claim";
 pub const TASK: &str = "/tasks/{id}";
 /// `/tasks/{id}/{action}`, for each of [`TASK_ACTIONS`].
 pub const TASK_ACTION: &str = "/tasks/{id}/{action}";
-pub const TASK_ACTIONS: [&str; 13] = [
-    "renew", "complete", "fail", "release", "pass", "block", "unblock", "assign", "needs",
-    "preempt", "cancel", "reopen", "amend",
+pub const TASK_ACTIONS: [&str; 14] = [
+    "renew", "complete", "fail", "release", "pass", "block", "unblock", "approve", "assign",
+    "needs", "preempt", "cancel", "reopen", "amend",
 ];
 
 pub const ROUTE_TASK: &str = "/route/tasks/{id}";

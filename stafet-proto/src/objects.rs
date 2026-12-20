@@ -155,11 +155,35 @@ pub enum HoldKind {
     Returned,
 }
 
+/// One thing a harness asked permission to do. An approval grants exactly
+/// this: every field must match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRequest {
+    /// The ACP tool kind, such as `execute`.
+    pub kind: String,
+    pub title: String,
+    /// What the tool was called with, as the harness said.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub input: Value,
+}
+
+/// A request a person approved, kept on its task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Approval {
+    pub request: ApprovalRequest,
+    pub by: Principal,
+    pub at: Timestamp,
+}
+
 /// Why a blocked task waits for a person.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hold {
     pub kind: HoldKind,
     pub text: String,
+    /// On an `approval` hold from a harness: what is asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ApprovalRequest>,
 }
 
 /// How a task ended, or the last time it did.
@@ -210,6 +234,9 @@ pub struct Task {
     #[serde(default)]
     pub spent_usd: f64,
     pub hold: Option<Hold>,
+    /// What people approved on this task. Cleared by `reopen`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<Approval>,
     pub outcome: Option<Outcome>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

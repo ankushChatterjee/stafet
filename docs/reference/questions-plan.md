@@ -150,7 +150,7 @@ Each ends with `scripts/check.sh` passing and is worth keeping alone.
 
 | | Stage | Passes when |
 | --- | --- | --- |
-| 1 | **Approvals need a person.** | an agent owner's key gets 403 on `approval` and `budget`; a person gets 200; the test fails on today's code |
+| 1 | **Approvals need a person.** Built. | an agent owner's key gets 403 on `approval` and `budget`; a person gets 200; the test fails on today's code |
 | 2 | **A subtask knows its parent.** `parent`, `key`, subtasks in the brief, cancel goes down | the orchestrator that dies 3 times leaves 2 subtasks, not 6 |
 | 3 | **The parent may answer.** `asks`, the table, `answers`, the clock, `task wait` | a running orchestrator answers and the worker completes; the fourth question asks a person, and so does one left past the clock or whose parent blocked |
 | 4 | **Wait and wake.** | an orchestrator at `concurrent: 1` waits, wakes for a question, answers, waits, and completes, with no claim held between |

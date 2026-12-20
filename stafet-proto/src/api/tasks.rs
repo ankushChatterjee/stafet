@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Agent, ChannelPath, Check, HoldKind, Id, Invalid, Labels, Principal, Task, TaskState, Timestamp,
+    Agent, ApprovalRequest, ChannelPath, Check, HoldKind, Id, Invalid, Labels, Principal, Task,
+    TaskState, Timestamp,
 };
 
 /// Most tasks in one `POST /tasks/batch`.
@@ -331,17 +332,29 @@ pub struct PassRequest {
 }
 
 /// `POST /tasks/{id}/block`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockRequest {
     pub kind: HoldKind,
     pub text: String,
+    /// With `approval`: what is asked for. The hold's text is then made
+    /// from it, so a person reads what they would grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ApprovalRequest>,
 }
 
 /// `POST /tasks/{id}/unblock`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnblockRequest {
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// `POST /tasks/{id}/approve`, by a person.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveRequest {
     #[serde(default)]
     pub text: Option<String>,
 }

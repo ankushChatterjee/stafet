@@ -10,9 +10,9 @@ use stafet_proto::{
     api::{
         Reason,
         tasks::{
-            AssignRequest, AssignTo, BlockRequest, ClaimRequest, CompleteRequest, CreateTask,
-            FailKind, FailRequest, NeedsRequest, PassRequest, PreemptRequest, RenewRequest,
-            StateFilter, TasksQuery, UnblockRequest,
+            ApproveRequest, AssignRequest, AssignTo, BlockRequest, ClaimRequest, CompleteRequest,
+            CreateTask, FailKind, FailRequest, NeedsRequest, PassRequest, PreemptRequest,
+            RenewRequest, StateFilter, TasksQuery, UnblockRequest,
         },
     },
 };
@@ -140,6 +140,13 @@ pub enum TaskCmd {
         after_help = "example:\n  stafet task unblock msg_0193b2c0f0a07000800000000000000a --text \"use main\""
     )]
     Unblock {
+        id: Id,
+        #[command(flatten)]
+        words: Words,
+    },
+    /// Grant what an approval hold asks. For a person, not an agent.
+    #[command(after_help = "example:\n  stafet task approve msg_0193b2c0f0a07000800000000000000a")]
+    Approve {
         id: Id,
         #[command(flatten)]
         words: Words,
@@ -446,7 +453,17 @@ pub async fn run(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Block { id, words, kind } => {
             let text = input::text(words.get(), "question")?;
             let c = ctx.holder_or_self(&id)?;
-            let r = c.tasks().block(&id, &BlockRequest { kind, text }).await;
+            let r = c
+                .tasks()
+                .block(
+                    &id,
+                    &BlockRequest {
+                        kind,
+                        text,
+                        request: None,
+                    },
+                )
+                .await;
             settle(ctx, &id, "blocked", r, "block the task")
         }
         TaskCmd::Unblock { id, words } => {
@@ -457,6 +474,15 @@ pub async fn run(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 .unblock(&id, &UnblockRequest { text })
                 .await;
             settle(ctx, &id, "unblocked", r, "unblock the task")
+        }
+        TaskCmd::Approve { id, words } => {
+            let text = words.get();
+            let r = ctx
+                .client()?
+                .tasks()
+                .approve(&id, &ApproveRequest { text })
+                .await;
+            settle(ctx, &id, "approved", r, "approve the request")
         }
         TaskCmd::Assign { id, to, reason } => {
             let c = ctx.holder_or_self(&id)?;

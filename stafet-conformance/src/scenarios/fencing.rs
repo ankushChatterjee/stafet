@@ -55,6 +55,7 @@ async fn holder_route(c: &Client, id: &Id, route: &str) -> Result<(), stafet_cli
             .block(
                 id,
                 &BlockRequest {
+                    request: None,
                     kind: HoldKind::Question,
                     text: "x".into(),
                 },

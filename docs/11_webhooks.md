@@ -75,3 +75,13 @@ config: whoever may create a subscription could otherwise reach inside the
 network. An IP literal is checked too, in any form the URL parser accepts
 (`2130706433`, `::ffff:127.0.0.1`). Redirects are not followed. A receiver's
 answer is read up to 64 KB and ignored.
+
+## Approvals
+
+The webhook for approvals is an ordinary subscription to `task.blocked`,
+sent by the helper's sender. Keep the events whose `data.data.hold.kind` is
+`approval`; `hold.request` says what is asked and the event's subject is the
+task. The receiver only tells people. The answer comes back as
+`POST /tasks/{id}/approve` or `unblock` with a user's own credential, so a
+chat or mail bot must act as the person who pressed the button, not as
+itself ([09](09_access.md)).

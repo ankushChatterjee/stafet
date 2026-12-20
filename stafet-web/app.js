@@ -504,8 +504,13 @@ function taskActions(t, id) {
 
   if (t.state === 'blocked') {
     const area = h('textarea', { id: 'answer', name: 'text', placeholder: t.hold ? t.hold.text : '' });
+    const approve = act('approve', () => ({ text: area.value.trim() || undefined }));
     const form = h('form', { class: 'stack' }, h('label', { for: 'answer' }, 'Answer and unblock'), area,
-      h('div', { class: 'buttons' }, h('button', { class: 'primary', type: 'submit' }, 'Unblock')));
+      h('div', { class: 'buttons' },
+        t.hold?.kind === 'approval' && t.hold.request
+          ? h('button', { class: 'primary', type: 'button', onclick: () => approve().catch((e) => out.replaceChildren(e.message)) }, 'Approve')
+          : null,
+        h('button', { class: 'primary', type: 'submit' }, t.hold?.kind === 'approval' ? 'Unblock without approving' : 'Unblock')));
     submitting(form, out, async (f) => {
       const text = f.get('text').trim();
       await api('POST', `/tasks/${encodeURIComponent(id)}/unblock`, text ? { text } : {});

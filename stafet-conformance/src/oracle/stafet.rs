@@ -232,6 +232,7 @@ impl Adapter for Stafet {
                         .block(
                             &id,
                             &BlockRequest {
+                                request: None,
                                 kind: HoldKind::Question,
                                 text: "which?".into(),
                             },
@@ -247,6 +248,7 @@ impl Adapter for Stafet {
                     .block(
                         &id,
                         &BlockRequest {
+                            request: None,
                             kind: HoldKind::Question,
                             text: "which?".into(),
                         },

@@ -118,6 +118,8 @@ pub enum Command {
     Unblock {
         text: Option<String>,
     },
+    /// A person grants what an `approval` hold asks, and unblocks.
+    Approve,
     Assign {
         to: AssignTo,
         reason: Option<String>,
@@ -341,6 +343,7 @@ pub fn create(new: NewTask, ctx: &Ctx) -> Result<Transition, Refusal> {
         budget_usd: new.budget_usd,
         spent_usd: 0.0,
         hold: None,
+        approvals: Vec::new(),
         outcome: None,
         created_at: ctx.now,
         updated_at: ctx.now,

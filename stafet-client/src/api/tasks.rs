@@ -4,7 +4,7 @@ use stafet_proto::{
     api::{
         Reason, routes,
         tasks::{
-            AmendRequest, AssignRequest, BlockRequest, ClaimRequest, ClaimResponse,
+            AmendRequest, ApproveRequest, AssignRequest, BlockRequest, ClaimRequest, ClaimResponse,
             CompleteRequest, Completed, CreateBatch, CreateTask, FailRequest, NeedsRequest,
             PassRequest, PreemptRequest, RenewRequest, RenewResponse, Tasks as TaskPage,
             TasksQuery, UnblockRequest,
@@ -80,6 +80,11 @@ impl Tasks<'_> {
 
     pub async fn block(&self, id: &Id, r: &BlockRequest) -> Result<Task> {
         self.action(id, "block", r).await
+    }
+
+    /// A person grants what an `approval` hold asks.
+    pub async fn approve(&self, id: &Id, r: &ApproveRequest) -> Result<Task> {
+        self.action(id, "approve", r).await
     }
 
     pub async fn unblock(&self, id: &Id, r: &UnblockRequest) -> Result<Task> {

@@ -224,6 +224,7 @@ async fn random_operations_agree_with_the_model() {
                             json!({"kind": "approval", "text": "wait"}),
                             Command::Block {
                                 hold: stafet_proto::Hold {
+                                    request: None,
                                     kind: stafet_proto::HoldKind::Approval,
                                     text: "wait".into(),
                                 },

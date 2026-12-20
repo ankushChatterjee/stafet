@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stafet_proto::ApprovalRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,8 +61,9 @@ impl Policy {
 pub enum Decision {
     /// Answer with this result.
     Answer(Value),
-    /// A person must approve `title`: block the task and stop.
-    Ask { title: String },
+    /// A person must approve this: block the task and stop, unless one
+    /// already has.
+    Ask(ApprovalRequest),
 }
 
 impl Policy {
@@ -73,26 +75,43 @@ impl Policy {
             Rule::Allow => &["allow_once", "allow_always"],
             Rule::Deny => &["reject_once", "reject_always"],
             Rule::Ask => {
-                let title = call["title"].as_str().unwrap_or(kind);
-                return Decision::Ask {
-                    title: title.chars().take(200).collect(),
-                };
+                // The call's ID differs every time, so it is no part of
+                // what is approved.
+                let input: serde_json::Map<String, Value> = ["rawInput", "locations"]
+                    .into_iter()
+                    .filter(|k| !call[*k].is_null())
+                    .map(|k| (k.to_owned(), call[k].clone()))
+                    .collect();
+                return Decision::Ask(ApprovalRequest {
+                    kind: kind.to_owned(),
+                    title: call["title"].as_str().unwrap_or(kind).to_owned(),
+                    input: if input.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Object(input)
+                    },
+                });
             }
         };
-        let options = params["options"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let pick = wanted.iter().find_map(|w| {
-            options
-                .iter()
-                .find(|o| o["kind"] == *w)
-                .and_then(|o| o["optionId"].as_str())
-        });
-        Decision::Answer(match pick {
-            Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
-            None => cancelled(),
-        })
+        Decision::Answer(select(params, wanted))
+    }
+}
+
+/// The first of the harness's options whose kind is wanted, in that order.
+pub fn select(params: &Value, wanted: &[&str]) -> Value {
+    let options = params["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let pick = wanted.iter().find_map(|w| {
+        options
+            .iter()
+            .find(|o| o["kind"] == *w)
+            .and_then(|o| o["optionId"].as_str())
+    });
+    match pick {
+        Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
+        None => cancelled(),
     }
 }
 
@@ -119,9 +138,11 @@ mod tests {
         );
         assert_eq!(
             p.decide(&req("delete")),
-            Decision::Ask {
-                title: "rm build".into()
-            }
+            Decision::Ask(ApprovalRequest {
+                kind: "delete".into(),
+                title: "rm build".into(),
+                input: Value::Null,
+            })
         );
         let deny = Policy {
             default: Rule::Deny,
