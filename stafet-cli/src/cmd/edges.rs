@@ -64,12 +64,13 @@ pub enum Scheme {
 pub enum SubscriptionCmd {
     /// Send events to a URL; a new one shows its signing secret once.
     #[command(
-        after_help = "example:\n  stafet subscription set deploys --url https://ci.example.com/stafet --kinds task.completed --under web"
+        after_help = "example:\n  stafet subscription set deploys --to https://ci.example.com/stafet --kinds task.completed --under web"
     )]
     Set {
         name: String,
-        #[arg(long)]
-        url: String,
+        /// Where to send. Not `--url`, which names the server.
+        #[arg(long = "to", value_name = "URL")]
+        receiver: String,
         /// Event kinds, comma-separated.
         #[arg(long)]
         kinds: String,
@@ -163,7 +164,7 @@ pub async fn subscription(ctx: &Ctx, cmd: SubscriptionCmd) -> Result<()> {
     match cmd {
         SubscriptionCmd::Set {
             name,
-            url,
+            receiver: url,
             kinds,
             under,
         } => {

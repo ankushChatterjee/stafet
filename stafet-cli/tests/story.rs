@@ -317,3 +317,31 @@ async fn feed_wait_returns_when_something_arrives_and_says_nothing_came() {
     assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
     assert!(o.ok().stdout.contains("use 7500, not 5000"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_is_set_from_the_command_line() {
+    // A subscription's signing key is kept sealed.
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("master.key");
+    stafet_server::generate_master_key(&key).unwrap();
+    let s = TestServer::start_with(move |c| c.master_key_file = Some(key)).await;
+    let person = admin(&s).await;
+    person
+        .run(&[
+            "subscription",
+            "set",
+            "deploys",
+            "--to",
+            "https://ci.example.com/stafet",
+            "--kinds",
+            "task.blocked",
+        ])
+        .await
+        .ok();
+    let listed = person.run(&["subscription", "list"]).await.ok();
+    assert!(
+        listed.stdout.contains("https://ci.example.com/stafet"),
+        "{}",
+        listed.stdout
+    );
+}
