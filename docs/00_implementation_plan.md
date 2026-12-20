@@ -36,27 +36,7 @@ Where that file and this folder disagree, this folder wins: it describes the cod
 
 ## The parts
 
-```
-crates/
-  stafet-proto        wire types and the route table. No I/O
-  stafet-core         the rules: task state machine, clocks, grants. Pure functions
-  stafet-crypto       tokens, hashes, ML-DSA, envelope encryption, webhook signatures
-  stafet-kernel       the server framework: Feature, Ctx, channel transactions, log, waker, sweeper, auth
-  stafet-server       the features, one module each, and their assembly
-  stafet-client       the typed HTTP client and stored logins
-  stafet-runner       the runner framework: workspace, isolation, secret source, proxy, supervisor
-  stafet-helper       the follower framework, and the ranker and webhook sender on it
-  stafet-bridge       JSON-RPC, the MCP server, the ACP client
-  stafet-conformance  the black-box suite, also run against Vercel's board
-  stafet-testkit      a database per test, a server per test
-  stafet-experiments  the fault, load and secret-theft runs (scripts/experiments.sh)
-  stafet              the binary: every command, nothing else
-sdk/python, sdk/typescript
-web/                  the page the server embeds
-examples/             scripted agents, deciders, a helper.yaml
-scripts/              database, checks, demo, experiments
-deploy/               Dockerfile and compose file
-```
+Each component is one `stafet-*` folder; see [COMPONENTS.md](COMPONENTS.md).
 
 Dependencies point one way: `proto ← core, crypto ← kernel ← server`, and
 `proto ← client ← runner, helper, bridge, conformance`. Nothing on the client

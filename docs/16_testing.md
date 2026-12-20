@@ -2,7 +2,7 @@
 
 How Stafet is tested beyond its unit and integration tests, and what each
 run showed. The faults, load and secret-theft experiments are
-`crates/stafet-experiments`; `scripts/experiments.sh` runs them. Each
+`research/stafet-experiments`; `scripts/experiments.sh` runs them. Each
 hypothesis, its measure and its pass line were written here before the
 run, and were not changed after it.
 
@@ -13,7 +13,7 @@ network.
 
 ## Conformance
 
-`crates/stafet-conformance` checks the promises of 02, 03, 04, 05 and 09
+`stafet-conformance` checks the promises of 02, 03, 04, 05 and 09
 from outside: through `stafet-client`, and raw HTTP where malformed input
 is the point. It needs a URL and an admin credential, nothing else: no
 database, no process of the server's.
@@ -433,7 +433,7 @@ its own, behind the harness's relay, and drives it over its HTTP API:
 | `board-sqlite` | Vercel's board on `local()`, what `vb serve` runs |
 
 The board is `BOARD_DIST`'s build. It is served by
-`crates/stafet-experiments/board/serve.mjs` with a verifier that compares
+`research/stafet-experiments/board/serve.mjs` with a verifier that compares
 one token, so it pays nothing for checking signatures. Stafet looks its API
 keys up in Postgres on each request, as it always does. Both use their
 default pools: 20 connections a process for Stafet, 10 for the board.

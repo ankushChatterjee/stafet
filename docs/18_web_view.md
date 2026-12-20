@@ -4,8 +4,8 @@ One static page served by `stafet serve` at `/`. It is for a person who wants
 to see what is happening and act when a person is needed. It uses the public
 API like any client, so it shows only what the signed-in caller may read.
 
-The code is `web/` (`index.html`, `app.js`, `app.css`), embedded with
-`include_str!` by `crates/stafet-server/src/web`. There is no build step and
+The code is `stafet-web/` (`index.html`, `app.js`, `app.css`), embedded with
+`include_str!` by `stafet-server/src/web`. There is no build step and
 no request to any other origin.
 
 ## What it shows

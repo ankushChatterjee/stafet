@@ -33,10 +33,10 @@ The first start makes the tables and writes one invite, to
 stafet login --url https://stafet.example.com --invite ./stafet-bootstrap-invite
 ```
 
-`crates/stafet/tests/production.rs` does all of this, with TLS and two copies.
+`stafet-cli/tests/production.rs` does all of this, with TLS and two copies.
 
-[`deploy/compose.yaml`](../deploy/compose.yaml) runs it in containers.
-**Neither it nor [`deploy/Dockerfile`](../deploy/Dockerfile) has been built
+[`stafet-deploy/compose.yaml`](../stafet-deploy/compose.yaml) runs it in containers.
+**Neither it nor [`stafet-deploy/Dockerfile`](../stafet-deploy/Dockerfile) has been built
 yet**: no Docker was running where this was written.
 
 ## Settings of `stafet serve`

@@ -3,7 +3,7 @@
 `stafet` is the one program. It runs the server and the runner, and every
 other command is a client of the protocol through `stafet-client`. The few
 exceptions need the database or a key file, and say so: `serve`, `keys new`
-and `secrets rewrap`. The code is `crates/stafet`.
+and `secrets rewrap`. The code is `stafet-cli`.
 
 ## The commands
 

@@ -2,7 +2,7 @@
 
 The HTTP API is the product. The server, the CLI and the SDKs can each be
 replaced against this page and the conformance suite. Types are in
-`crates/stafet-proto`; this page is their meaning.
+`stafet-proto`; this page is their meaning.
 
 ## Conventions
 

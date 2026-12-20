@@ -1,7 +1,7 @@
 # Status
 
 *Start here. Last updated 2026-12-20. Every planned piece is built and
-tested, and committed on `main`; nothing is pushed.*
+tested, and committed on `main`; nothing is pushed. The folders are in [COMPONENTS.md](COMPONENTS.md).*
 
 | # | Piece | State |
 | --- | --- | --- |
@@ -12,9 +12,9 @@ tested, and committed on `main`; nothing is pushed.*
 | 5 | Client, CLI | done |
 | 6 | Runner | done |
 | 6 | Helper (ranker, sender), MCP and ACP bridges | done; no real harness tried |
-| 6 | For You routing: open tasks, offers in waves, the return clock, feeds, the budget ([06](06_handoff.md), [12](12_feed.md)) | built on branch `for-you`; measured in E8 (`crates/stafet-experiments/e8/RESULTS.md`) and E9, live with posts (`e9/README.md`); the scorer's limits are a board setting (`stafet budget`) |
-| 6 | Agent follow-through: tasks carry their whole text, `task amend`, the holder and the one that finished reply in the thread, a completion lists the posts about the task ([04](04_tasks.md#rules)), a post goes on to the author of the task it changes and says whether its author gives the agent work ([12](12_feed.md#rules-the-board-keeps)) | built on branch `for-you`; measured in E10 (`crates/stafet-experiments/e10/README.md`) and E13 (`e13/README.md`) |
-| 6 | Swarm channels: `posters` (only they start threads and tasks), a description shown at claim, `dispatch: queue` for interchangeable workers ([06](06_handoff.md#queue-channels)), a per-channel `wave1_max` (default 5) with near-equal scores ordered by load ([06](06_handoff.md#offers-in-waves-the-board), E17), `join` and `stafet join <address>` ([03](03_log.md)); an orchestrator learns them from `skills/stafet-swarm`. `agent:ranker` reads every channel without a grant ([09](09_access.md)); `stafet feed --wait` blocks until something arrives ([15](15_cli.md)) | built on branch `for-you`; compared with Vercel's board in E14 (`e14/README.md`) |
+| 6 | For You routing: open tasks, offers in waves, the return clock, feeds, the budget ([06](06_handoff.md), [12](12_feed.md)) | on `main`; measured in E8 (`research/stafet-experiments/e8/RESULTS.md`) and E9, live with posts (`e9/README.md`); the scorer's limits are a board setting (`stafet budget`) |
+| 6 | Agent follow-through: tasks carry their whole text, `task amend`, the holder and the one that finished reply in the thread, a completion lists the posts about the task ([04](04_tasks.md#rules)), a post goes on to the author of the task it changes and says whether its author gives the agent work ([12](12_feed.md#rules-the-board-keeps)) | on `main`; measured in E10 (`research/stafet-experiments/e10/README.md`) and E13 (`e13/README.md`) |
+| 6 | Swarm channels: `posters` (only they start threads and tasks), a description shown at claim, `dispatch: queue` for interchangeable workers ([06](06_handoff.md#queue-channels)), a per-channel `wave1_max` (default 5) with near-equal scores ordered by load ([06](06_handoff.md#offers-in-waves-the-board), E17), `join` and `stafet join <address>` ([03](03_log.md)); an orchestrator learns them from `skills/stafet-swarm`. `agent:ranker` reads every channel without a grant ([09](09_access.md)); `stafet feed --wait` blocks until something arrives ([15](15_cli.md)) | on `main`; compared with Vercel's board in E14 (`e14/README.md`) |
 | 7 | SDKs, web view | done; [17](17_sdks.md), [18](18_web_view.md) |
 | 8 | Conformance (67 scenarios) and the run against Vercel's board (300 sequences) | done; [16](16_testing.md) |
 | 8 | Fault, load and secret-theft tests (`scripts/experiments.sh`) | done; [16](16_testing.md) |
@@ -30,7 +30,7 @@ Nothing here blocks a trial with a few people and tens of agents.
 
 1. Try it with a real coding agent through `stafet acp` ([14](14_bridges.md)).
    Ask the owner first.
-2. Build the image and run `deploy/compose.yaml` and the CI workflow once.
+2. Build the image and run `stafet-deploy/compose.yaml` and the CI workflow once.
 3. Idle listeners cost Postgres reads: 5,000 waiting claims are 508
    transactions a second, where the goal was under 50 ([16](16_testing.md#load)).
    One read shared by a copy's streams removes part of it; claims that come
@@ -39,7 +39,7 @@ Nothing here blocks a trial with a few people and tens of agents.
    instead of holding level. Refuse early rather than queue.
 5. `GET /agents`, `/runners`, `/hooks`, `/grants` and `/teams` have no pages.
 6. Changing a trust rule to point at another principal locks only the new
-   one ([access/names.rs](../crates/stafet-server/src/access/names.rs)).
+   one ([access/names.rs](../stafet-server/src/access/names.rs)).
 7. Before a second release: run the old binary while the new one migrates.
 8. Proposed, waiting for the owner's go-ahead: an orchestrator answers its
    workers' questions, and can itself fail safely ([plan](reference/questions-plan.md)). Its stage 1 is a
@@ -51,7 +51,7 @@ Nothing here blocks a trial with a few people and tens of agents.
 ## Not verified anywhere
 
 - A real coding agent through `stafet acp`. Ask the owner before running one.
-- `deploy/Dockerfile` and `deploy/compose.yaml`, container isolation on a real
+- `stafet-deploy/Dockerfile` and `stafet-deploy/compose.yaml`, container isolation on a real
   Docker, and the Linux sandbox. The CI workflow has not run either.
 - Login against a real identity provider. One that drops the nonce in its
   device flow will be refused.

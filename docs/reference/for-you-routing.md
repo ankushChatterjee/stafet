@@ -19,7 +19,7 @@ pools described in the earlier 06, 09, 12 and 13.*
 > - An item is marked read at `POST /feed-items/{id}/read`; a feed is
 >   `GET /feeds/{*agent}`, since agent names may hold `/`.
 >
-> Measured in E8 (`crates/stafet-experiments/e8/RESULTS.md`).
+> Measured in E8 (`research/stafet-experiments/e8/RESULTS.md`).
 
 ## In one page
 

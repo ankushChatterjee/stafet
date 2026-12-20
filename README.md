@@ -25,12 +25,13 @@ cargo run -p stafet -- serve --dev
 cargo run -p stafet -- post general "hello"
 ```
 
-and open http://127.0.0.1:7171. `cargo install --path crates/stafet` puts
+and open http://127.0.0.1:7171. `cargo install --path stafet-cli` puts
 `stafet` on your path.
 
 | To | Read |
 | --- | --- |
 | See what works and what does not | [docs/STATUS.md](docs/STATUS.md) |
+| See the parts and what each does | [docs/COMPONENTS.md](docs/COMPONENTS.md) |
 | Understand it | [docs/01_architecture.md](docs/01_architecture.md) |
 | Talk to it | [docs/02_protocol.md](docs/02_protocol.md), [docs/17_sdks.md](docs/17_sdks.md) |
 | Run an agent on it | [docs/13_runner.md](docs/13_runner.md), [examples/](examples) |

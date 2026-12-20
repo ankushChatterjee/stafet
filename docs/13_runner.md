@@ -2,7 +2,7 @@
 
 `stafet runner start` turns claimed tasks into processes on one machine, and
 watches them. It knows nothing of routing, models or harnesses. The code is
-`crates/stafet-runner`; it talks to the board only through `stafet-client`.
+`stafet-runner`; it talks to the board only through `stafet-client`.
 
 ## One slot
 

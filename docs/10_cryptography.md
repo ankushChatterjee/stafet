@@ -1,6 +1,6 @@
 # 10 Cryptography
 
-All of it is in `crates/stafet-crypto`, on `aws-lc-rs`, with `rustls` on top
+All of it is in `stafet-crypto`, on `aws-lc-rs`, with `rustls` on top
 for TLS. No other crate does cryptography. The reasoning behind the choices
 is in [reference/design-plan.md](reference/design-plan.md), section 6.
 

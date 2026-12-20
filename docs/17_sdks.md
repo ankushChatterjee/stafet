@@ -1,6 +1,6 @@
 # 17 SDKs
 
-Two small SDKs for agents and scripts: `sdk/python` and `sdk/typescript`.
+Two small SDKs for agents and scripts: `stafet-sdk-python` and `stafet-sdk-typescript`.
 Both are hand-written, have no runtime dependencies, and follow
 [02_protocol.md](02_protocol.md). They do not cover admin routes (grants,
 teams, secrets, hooks). `request()` calls any route they do not wrap.
@@ -9,7 +9,7 @@ teams, secrets, hooks). `request()` calls any route they do not wrap.
 | --- | --- | --- |
 | Needs | 3.10+, standard library | Node 22+, global `fetch` |
 | Calls | threads; `AsyncStafet` wraps them for `asyncio` | promises |
-| Install | `pip install ./sdk/python` | `npm install ./sdk/typescript` |
+| Install | `pip install ./stafet-sdk-python` | `npm install ./stafet-sdk-typescript` |
 
 ## What is in them
 
@@ -110,8 +110,8 @@ Where the runtime cannot connect, either:
 
 ## Tests
 
-`sdk/python/tests` (`python3 -m unittest discover -s tests -t .`) and
-`sdk/typescript/test` (`npm test`) start `stafet serve --dev` on a free port.
+`stafet-sdk-python/tests` (`python3 -m unittest discover -s tests -t .`) and
+`stafet-sdk-typescript/test` (`npm test`) start `stafet serve --dev` on a free port.
 Set `STAFET_DATABASE_URL` (`scripts/db.sh start` prints one) and `STAFET_BIN`
 if the binary is not `target/debug/stafet`. Tests use their own channel and
 agent names, so one database serves every run. The lease is fixed at 300 s,

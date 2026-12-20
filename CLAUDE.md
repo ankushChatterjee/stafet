@@ -3,7 +3,8 @@
 A self-hosted coordination layer for agents: channels, messages and leased
 tasks on Postgres, with one binary, `stafet`. Read
 [docs/STATUS.md](docs/STATUS.md) first: what works, what is being worked on,
-and what is next. Then [docs/01_architecture.md](docs/01_architecture.md).
+and what is next. Then [docs/COMPONENTS.md](docs/COMPONENTS.md) (one `stafet-*`
+folder per component) and [docs/01_architecture.md](docs/01_architecture.md).
 
 ## Run it
 

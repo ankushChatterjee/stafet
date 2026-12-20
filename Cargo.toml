@@ -1,6 +1,20 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = [
+    "stafet-proto",
+    "stafet-core",
+    "stafet-crypto",
+    "stafet-kernel",
+    "stafet-server",
+    "stafet-client",
+    "stafet-runner",
+    "stafet-helper",
+    "stafet-bridge",
+    "stafet-cli",
+    "stafet-conformance",
+    "stafet-testkit",
+    "research/stafet-experiments",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,17 +31,17 @@ all = { level = "warn", priority = -1 }
 await_holding_lock = "deny"
 
 [workspace.dependencies]
-stafet-proto = { path = "crates/stafet-proto" }
-stafet-core = { path = "crates/stafet-core" }
-stafet-crypto = { path = "crates/stafet-crypto" }
-stafet-kernel = { path = "crates/stafet-kernel" }
-stafet-server = { path = "crates/stafet-server" }
-stafet-client = { path = "crates/stafet-client" }
-stafet-runner = { path = "crates/stafet-runner" }
-stafet-helper = { path = "crates/stafet-helper" }
-stafet-bridge = { path = "crates/stafet-bridge" }
-stafet-conformance = { path = "crates/stafet-conformance" }
-stafet-testkit = { path = "crates/stafet-testkit" }
+stafet-proto = { path = "stafet-proto" }
+stafet-core = { path = "stafet-core" }
+stafet-crypto = { path = "stafet-crypto" }
+stafet-kernel = { path = "stafet-kernel" }
+stafet-server = { path = "stafet-server" }
+stafet-client = { path = "stafet-client" }
+stafet-runner = { path = "stafet-runner" }
+stafet-helper = { path = "stafet-helper" }
+stafet-bridge = { path = "stafet-bridge" }
+stafet-conformance = { path = "stafet-conformance" }
+stafet-testkit = { path = "stafet-testkit" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v7", "serde"] }
