@@ -302,3 +302,37 @@ async fn a_post_says_whether_its_author_gives_the_agent_work_and_who_made_the_ta
     assert_eq!(bo_shown["assigns"], false);
     assert_eq!(bo_shown["about_owner"], "user:ada");
 }
+
+#[tokio::test]
+async fn a_notice_to_an_author_says_what_happened_to_its_task() {
+    // The setup makes the channel.
+    let (s, _ada, _id) = setup().await;
+    agent(&s, "web-lead", &["user:ada"], 1).await;
+    agent(&s, "web-worker", &["agent:web-lead"], 1).await;
+    s.grant("agent:web-lead", Verb::Post, "channel:web").await;
+    s.grant("agent:web-lead", Verb::Read, "channel:web").await;
+    s.grant("agent:web-worker", Verb::Read, "channel:web").await;
+    let lead = s.caller("agent:web-lead").await;
+    let worker = s.caller("agent:web-worker").await;
+    let r = lead
+        .post(
+            "/tasks",
+            &json!({"channel": "web", "text": "Do it.", "for": "agent:web-worker"}),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let id = r.body["id"].as_str().unwrap().to_owned();
+    let (_, attempt) = claim(&s, &worker, json!({})).await.unwrap();
+    let r = act(&attempt, &id, "complete", json!({"text": "done"})).await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    let feed = lead.get("/feeds/agent:web-lead").await;
+    let said: Vec<_> = feed.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "notice")
+        .map(|i| i["happened"].as_str().unwrap_or("nothing").to_owned())
+        .collect();
+    // A later notice takes the place of the one before.
+    assert_eq!(said, ["completed"], "{:?}", feed.body);
+}

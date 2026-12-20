@@ -292,6 +292,7 @@ async fn offers(conn: &mut PgConnection, agent: &Principal) -> Result<Vec<FeedIt
             why: Why::Direct,
             state: ItemState::Unread,
             at: Timestamp::new(r.get::<OffsetDateTime, _>("at")),
+            happened: None,
             about: None,
             about_owner: None,
             assigns: true,
@@ -304,7 +305,7 @@ async fn offers(conn: &mut PgConnection, agent: &Principal) -> Result<Vec<FeedIt
 async fn items(conn: &mut PgConnection, agent: &Principal, q: &FeedQuery) -> Result<Vec<FeedItem>> {
     let rows = sqlx::query(
         "select f.id, f.item, f.rev, f.kind, f.urgency, f.score, f.why, f.state, f.created_at,
-                f.about, m.channel, m.author, m.text
+                f.about, f.note, m.channel, m.author, m.text
          from feed_items f join messages m on m.id = f.item
          where f.agent = $1 and f.id > $2
            and (f.state = 'unread' or ($3 and f.state = 'read'))
@@ -340,9 +341,15 @@ async fn items(conn: &mut PgConnection, agent: &Principal, q: &FeedQuery) -> Res
 /// A stored item's row as the feed shows it.
 fn stored_item(r: &sqlx::postgres::PgRow, channel: ChannelPath) -> Result<FeedItem> {
     let about: Option<uuid::Uuid> = r.get("about");
+    let kind = parse(r.get("kind"))?;
+    // A notice's note is `what:revision:epoch`.
+    let happened = (kind == ItemKind::Notice)
+        .then(|| r.get::<String, _>("note"))
+        .and_then(|n| n.split(':').next().map(str::to_owned));
     Ok(FeedItem {
         id: r.get("id"),
-        kind: parse(r.get("kind"))?,
+        kind,
+        happened,
         urgency: parse(r.get("urgency"))?,
         item: Id::from_uuid(IdKind::Message, r.get("item"))
             .map_err(|e| Error::internal(e.to_string()))?,
@@ -408,7 +415,7 @@ pub async fn about_task(
 ) -> Result<Vec<FeedItem>> {
     let rows = sqlx::query(
         "select f.id, f.item, f.rev, f.kind, f.urgency, f.score, f.why, f.state, f.created_at,
-                f.about, m.channel, m.author, m.text
+                f.about, f.note, m.channel, m.author, m.text
          from feed_items f join messages m on m.id = f.item
          where f.agent = $1 and f.about = $2 and f.created_at >= $3
            and f.kind in ('post', 'reply', 'mention') and f.state <> 'dropped'

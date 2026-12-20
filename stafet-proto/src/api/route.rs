@@ -240,6 +240,10 @@ pub struct FeedItem {
     pub why: Why,
     pub state: ItemState,
     pub at: Timestamp,
+    /// On a `notice`: what happened to the task, `claimed`, `completed`,
+    /// `failed`, `returned` or `blocked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub happened: Option<String>,
     /// The task the item was routed for, as [`NewItem::about`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<Id>,

@@ -118,9 +118,13 @@ pub fn feed_text(items: &[FeedItem]) -> String {
             i.channel,
             i.author,
         ));
-        let text = if i.text.is_empty() { &i.line } else { &i.text };
-        for l in text.lines() {
-            s.push_str(&format!("    {l}\n"));
+        if let Some(what) = &i.happened {
+            s.push_str(&format!("    your task was {what}: {}\n", i.line));
+        } else {
+            let text = if i.text.is_empty() { &i.line } else { &i.text };
+            for l in text.lines() {
+                s.push_str(&format!("    {l}\n"));
+            }
         }
         if let Some(n) = i.standing() {
             s.push_str(&format!("  note: {n}\n"));

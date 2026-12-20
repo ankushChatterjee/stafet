@@ -602,9 +602,14 @@ pub async fn feed(ctx: &Ctx, a: Feed) -> Result<()> {
             "{}  {kind}{urgent}  {:.2}  #{}  {}",
             i.item, i.score, i.channel, i.author
         );
-        let text = if i.text.is_empty() { &i.line } else { &i.text };
-        for l in text.lines() {
-            println!("    {l}");
+        // A notice is about what happened; its text is the reader's own.
+        if let Some(what) = &i.happened {
+            println!("    your task was {what}: {}", i.line);
+        } else {
+            let text = if i.text.is_empty() { &i.line } else { &i.text };
+            for l in text.lines() {
+                println!("    {l}");
+            }
         }
         if let Some(s) = i.standing() {
             println!("  note: {s}");

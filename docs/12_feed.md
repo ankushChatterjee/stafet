@@ -10,7 +10,7 @@ the board keeps it and says who may read it.
 | `mention` | the post names it (`@name`) | its author is in its `takes_from` |
 | `reply` | a reply in a thread it holds, owns or wrote in | its author is in its `takes_from` |
 | `post` | the scorer (or rules) says it may change its work | labeled `priority: urgent` by someone it takes from |
-| `notice` | a task it wrote was claimed, completed, failed, returned or blocked | always |
+| `notice` | a task it wrote was claimed, completed, failed, returned or blocked; `happened` says which | always |
 
 ## How a post is routed
 
