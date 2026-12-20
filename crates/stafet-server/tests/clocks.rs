@@ -42,29 +42,26 @@ async fn the_start_clock_waits_for_a_busy_agent_and_moves_on_from_an_absent_one(
     let ada = poster(&s, "user:ada", "w").await;
     start_deadline(&ada, "w/busy", None).await;
     start_deadline(&ada, "w/absent", Some("user:ada")).await;
-    start_deadline(&ada, "w/nobody", None).await;
 
     let first = create(&ada, "w/busy", "agent:busy").await;
     let busy = s.caller("agent:busy").await;
     claim(&s, &busy, json!({"id": first})).await.unwrap();
     let waiting = create(&ada, "w/busy", "agent:busy").await;
     let absent = create(&ada, "w/absent", "agent:lazy").await;
-    let no_person = create(&ada, "w/nobody", "agent:inbox").await;
 
-    // An absent agent: to the inbox; the inbox absent too: to the person.
-    let t = until(&ada, &absent, 5, |t| t["assignee"] == "agent:inbox").await;
-    assert_eq!(t["tried"], json!(["agent:lazy"]));
-    let t = until(&ada, &absent, 5, |t| t["assignee"] == "user:ada").await;
+    // An absent agent: back to its author, open, the agent tried.
+    let t = until(&ada, &absent, 5, |t| t["state"] == "blocked").await;
     assert_eq!(
-        (t["state"].as_str(), t["tried"].clone()),
-        (Some("ready"), json!(["agent:lazy", "agent:inbox"]))
+        (
+            t["hold"]["kind"].as_str(),
+            t["assignee"].as_str(),
+            t["tried"].clone()
+        ),
+        (Some("returned"), Some("agent:open"), json!(["agent:lazy"]))
     );
-    assert_eq!(t["due"], json!(null), "a person has no start clock");
-    // An absent inbox and no person: a question for whoever looks.
-    let t = until(&ada, &no_person, 5, |t| t["state"] == "blocked").await;
-    assert_eq!(t["hold"]["kind"], "question");
+    assert_eq!(t["due"], json!(null), "a returned task has no start clock");
     assert_eq!(
-        expired(&ada, &no_person).await,
+        expired(&ada, &absent).await,
         [("start".into(), "not started in time".into())]
     );
     // The busy agent kept its task through all of that.

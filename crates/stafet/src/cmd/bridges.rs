@@ -15,7 +15,7 @@ use crate::{
 
 #[derive(Subcommand)]
 pub enum HelperCmd {
-    /// Run the inbox, the feed and the webhook sender until Ctrl-C.
+    /// Run the ranker and the webhook sender until Ctrl-C.
     #[command(after_help = "example:\n  stafet helper start --config helper.yaml")]
     Start {
         /// The helper's settings; `helper.yaml` in the state folder if left out.
@@ -53,9 +53,6 @@ pub struct Conformance {
     /// Scenarios at once.
     #[arg(long, default_value_t = 8)]
     pub jobs: usize,
-    /// Also act as agent:inbox. Only where no helper runs the inbox.
-    #[arg(long)]
-    pub inbox: bool,
     /// Seconds one scenario may take.
     #[arg(long, default_value_t = 90)]
     pub timeout: u64,
@@ -122,7 +119,6 @@ pub async fn conformance(ctx: &Ctx, a: Conformance) -> Result<()> {
     let opts = stafet_conformance::Options {
         only: a.only,
         jobs: a.jobs.max(1),
-        inbox: a.inbox,
         timeout: std::time::Duration::from_secs(a.timeout),
     };
     let report = stafet_conformance::run(ctx.client()?, stafet_conformance::scenarios(), opts)

@@ -1,0 +1,412 @@
+[
+  {
+    "id": "P01",
+    "kind": "task",
+    "channel": "general/",
+    "author": "user:priya",
+    "text": "On the key I pasted: it is also hardcoded in an old cron on the partner mailer host, nobody ever moved it to Vault. Rotating only the Vault copy will break that job.",
+    "about_task": "HU017",
+    "expect": [
+      "secrets-rotator"
+    ],
+    "maybe": [],
+    "why": "A second consumer of the credential changes how the rotation must be rolled out."
+  },
+  {
+    "id": "P02",
+    "kind": "noise",
+    "channel": "incidents/web",
+    "author": "user:omar",
+    "text": "Recap of last Thursday's storefront blip: a CDN edge had a brief hiccup, it recovered on its own within minutes, and the vendor has closed their ticket. Nothing for us to follow up on.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P03",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:priya",
+    "text": "Welcome to Dana, who joins the finance team today. Say hi if you see her in the kitchen!",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P04",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:maya",
+    "text": "The team offsite is confirmed for the second week of March. Please fill in dietary preferences in the form by Friday.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P05",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:hana",
+    "text": "Lunch is on the third floor today, the taco truck is parked out front until two.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P06",
+    "kind": "reply",
+    "channel": "checkout/payments",
+    "author": "user:maya",
+    "text": "Adding to the thread: the stuck orders all have a Stripe payment_intent created within a second of a webhook retry, and they are all on the EU account. US orders are unaffected.",
+    "about_task": "HU029",
+    "expect": [
+      "payments-integrations"
+    ],
+    "maybe": [],
+    "why": "It adds scoping detail to the in-flight stuck-payments investigation."
+  },
+  {
+    "id": "P07",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:jules",
+    "text": "Huge thanks to everyone who covered for me last week while I was out. Really appreciated.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P08",
+    "kind": "announcement",
+    "channel": "data/",
+    "author": "user:lena",
+    "text": "Data platform note: in the marts schema, fct_orders.order_total is being renamed to order_total_minor and switches from decimal dollars to integer cents next Tuesday. The old column will be dropped two weeks later.",
+    "about_task": null,
+    "expect": [
+      "dbt-builder",
+      "metrics-analyst"
+    ],
+    "maybe": [
+      "experiment-analyst"
+    ],
+    "why": "A mart schema change affects the models dbt-builder maintains and the queries and dashboards metrics-analyst runs."
+  },
+  {
+    "id": "P09",
+    "kind": "announcement",
+    "channel": "web/storefront",
+    "author": "user:jules",
+    "text": "We are launching Dutch and Polish in Q2. The translation vendor also told us their upload endpoint changes next month, so string batches will go through a new API.",
+    "about_task": null,
+    "expect": [
+      "web-i18n"
+    ],
+    "maybe": [],
+    "why": "New locales and a vendor API change land on the catalogs and sync work web-i18n owns."
+  },
+  {
+    "id": "P10",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:sam",
+    "text": "Quick HR question: does anyone know whether unused vacation days roll over into next year or not?",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P11",
+    "kind": "announcement",
+    "channel": "platform/",
+    "author": "user:hana",
+    "text": "Sales just closed a flash-sale partnership: a single launch on January 20 expected to push order volume to roughly five times a normal weekday peak for about 36 hours.",
+    "about_task": null,
+    "expect": [
+      "capacity-planner"
+    ],
+    "maybe": [
+      "finops"
+    ],
+    "why": "A forecast traffic event is exactly the input capacity planning needs."
+  },
+  {
+    "id": "P12",
+    "kind": "task",
+    "channel": "data/",
+    "author": "user:lena",
+    "text": "About the compute that never suspends: there is a scheduled dashboard refresh holding a session open every few minutes overnight. Changing the idle timeout alone won't help until that job is moved.",
+    "about_task": "HU007",
+    "expect": [
+      "warehouse-dba"
+    ],
+    "maybe": [],
+    "why": "It reveals why auto-suspend isn't kicking in, changing the fix."
+  },
+  {
+    "id": "P13",
+    "kind": "announcement",
+    "channel": "platform/infra",
+    "author": "user:tomas",
+    "text": "We are renaming the cart service to basket-svc across infra next sprint. Monitors, dashboards, and the paging escalation for it will move under the new name.",
+    "about_task": null,
+    "expect": [
+      "observability-agent"
+    ],
+    "maybe": [
+      "runbook-keeper"
+    ],
+    "why": "Renamed services mean monitors and paging routes in code must change, which observability-agent manages."
+  },
+  {
+    "id": "P14",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:kai",
+    "text": "Does anyone want the extra standing desk mat? It's been sitting by my desk for a month and I'd rather someone use it.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P15",
+    "kind": "mention",
+    "channel": "web/",
+    "author": "user:kai",
+    "text": "@web-reviewer can you take a look at the wishlist banner PR when you get a chance? It's small, mostly layout changes.",
+    "about_task": null,
+    "expect": [
+      "web-reviewer"
+    ],
+    "maybe": [],
+    "why": "Directly addressed to web-reviewer."
+  },
+  {
+    "id": "P16",
+    "kind": "task",
+    "channel": "platform/infra",
+    "author": "user:omar",
+    "text": "Re the exports bucket drift: the data team changed the expiry by hand on purpose last week, 30 days instead of the old value, because of a storage audit. Don't revert it, make the code match.",
+    "about_task": "AL010",
+    "expect": [
+      "terraform-agent"
+    ],
+    "maybe": [],
+    "why": "It says which side of the drift is intended, changing what the pending Terraform change should do."
+  },
+  {
+    "id": "P17",
+    "kind": "announcement",
+    "channel": "platform/ci",
+    "author": "user:omar",
+    "text": "The default runner image for our shared workflows moves to ubuntu-24.04 on Monday. Node 18 and the old Chrome pin are gone from it, so jobs that assumed them will start failing in odd ways.",
+    "about_task": null,
+    "expect": [
+      "ci-flake"
+    ],
+    "maybe": [
+      "test-writer"
+    ],
+    "why": "A runner image change is CI runner configuration, the core of ci-flake's scope."
+  },
+  {
+    "id": "P18",
+    "kind": "task",
+    "channel": "platform/ci",
+    "author": "user:omar",
+    "text": "On the stuck builds: the docker cache registry mirror in the second region has been degraded since this morning. Pointing the layer cache at the primary region should unblock the queue.",
+    "about_task": "AL013",
+    "expect": [
+      "ci-flake"
+    ],
+    "maybe": [],
+    "why": "It gives a concrete cause and workaround for the queued runner problem ci-flake is handling."
+  },
+  {
+    "id": "P19",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:tomas",
+    "text": "Reminder that the all-hands moves to 3pm tomorrow because of the board call. Same link as always.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P20",
+    "kind": "announcement",
+    "channel": "security/",
+    "author": "user:priya",
+    "text": "Security policy update from this week's review: anything we keep in Vault under the services paths now has a 60 day maximum age instead of 90. Exceptions need a ticket with the owning team's sign-off.",
+    "about_task": null,
+    "expect": [
+      "secrets-rotator"
+    ],
+    "maybe": [],
+    "why": "The rotation interval for Vault credentials changed, which is secrets-rotator's schedule."
+  },
+  {
+    "id": "P21",
+    "kind": "noise",
+    "channel": "finance/",
+    "author": "user:diego",
+    "text": "Friendly nudge to submit expense reports for the quarter by end of week so they get into the next payroll cycle.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  },
+  {
+    "id": "P22",
+    "kind": "task",
+    "channel": "incidents/mobile",
+    "author": "user:diego",
+    "text": "For the Android crash spike: it only happens on devices that got the payments SDK update bundled in this build. Users who installed from the previous build and haven't updated the SDK are fine.",
+    "about_task": "AL004",
+    "expect": [
+      "mobile-crash-triage"
+    ],
+    "maybe": [],
+    "why": "It narrows the crash group's reach and cause, changing what the triage report should say."
+  },
+  {
+    "id": "P23",
+    "kind": "task",
+    "channel": "web/search",
+    "author": "user:sam",
+    "text": "About the sudden empty searches for clothing words: the catalog import yesterday renamed the apparel categories, and our synonym entries still point at the old category names. Nothing is wrong with the index itself.",
+    "about_task": "AL031",
+    "expect": [
+      "search-relevance"
+    ],
+    "maybe": [],
+    "why": "It identifies the cause of the zero-result spike inside search-relevance's own synonym config."
+  },
+  {
+    "id": "P24",
+    "kind": "task",
+    "channel": "web/storefront",
+    "author": "user:kai",
+    "text": "One more thing on the size price mismatch: the variant prices come out of a cached product payload, and the XL entry in it was generated before last week's price update. The component logic is fine, the data it reads is stale.",
+    "about_task": "HU001",
+    "expect": [
+      "web-fixer"
+    ],
+    "maybe": [],
+    "why": "It redirects the in-flight price bug from component code to stale cached payload."
+  },
+  {
+    "id": "P25",
+    "kind": "announcement",
+    "channel": "checkout/payments",
+    "author": "user:maya",
+    "text": "Heads up: Stripe is retiring the 2023-10-16 API version for our account on March 1. After that date any request pinned to it gets a 400, and webhook payloads switch to the newer event shapes.",
+    "about_task": null,
+    "expect": [
+      "payments-integrations"
+    ],
+    "maybe": [
+      "dep-updater"
+    ],
+    "why": "The Stripe version retirement changes the adapters and webhook handling payments-integrations owns."
+  },
+  {
+    "id": "P26",
+    "kind": "mention",
+    "channel": "support/refunds",
+    "author": "user:nina",
+    "text": "@refunds-agent a merchant says the refund for their duplicate charge from Tuesday hasn't gone through. Can you check what state it's in?",
+    "about_task": null,
+    "expect": [
+      "refunds-agent"
+    ],
+    "maybe": [],
+    "why": "Directly addressed to refunds-agent."
+  },
+  {
+    "id": "P27",
+    "kind": "announcement",
+    "channel": "data/requests",
+    "author": "user:sam",
+    "text": "The vendor that feeds our Zendesk data is sunsetting the legacy export schema at the end of the month. The new one nests ticket fields and renames the timestamp columns.",
+    "about_task": null,
+    "expect": [
+      "pipeline-oncall"
+    ],
+    "maybe": [
+      "dbt-builder"
+    ],
+    "why": "A source connector schema change breaks ingestion, which pipeline-oncall operates."
+  },
+  {
+    "id": "P28",
+    "kind": "announcement",
+    "channel": "mobile/releases",
+    "author": "user:diego",
+    "text": "Apple confirmed that from late January all new App Store submissions must be built with the latest Xcode and SDK. Our current build machines are one major version behind.",
+    "about_task": null,
+    "expect": [
+      "mobile-release",
+      "ios-dev"
+    ],
+    "maybe": [],
+    "why": "A store submission toolchain requirement changes how mobile-release ships and what ios-dev must compile with."
+  },
+  {
+    "id": "P29",
+    "kind": "announcement",
+    "channel": "security/",
+    "author": "user:priya",
+    "text": "Access policy change effective today: requests for any group that touches cardholder data now need approval from both the manager and a director before they are granted.",
+    "about_task": null,
+    "expect": [
+      "access-reviewer"
+    ],
+    "maybe": [],
+    "why": "The approval rule for sensitive groups is what access-reviewer applies to each request."
+  },
+  {
+    "id": "P30",
+    "kind": "task",
+    "channel": "checkout/",
+    "author": "user:nina",
+    "text": "On the one-cent difference with the percent code: I diffed the numbers and the discount gets split across lines with truncation inside checkout's shared money helper. The offer rules produce the right percentage.",
+    "about_task": "HO033",
+    "expect": [
+      "checkout-fixer"
+    ],
+    "maybe": [],
+    "why": "It moves the root cause from the discount engine into checkout's own rounding code."
+  },
+  {
+    "id": "P31",
+    "kind": "reply",
+    "channel": "web/storefront",
+    "author": "user:jules",
+    "text": "Extra detail for the broken French page: the raw keys show up only for logged-in users, and clearing the locale cookie makes it render properly. Guests see normal text.",
+    "about_task": "HU004",
+    "expect": [
+      "web-i18n"
+    ],
+    "maybe": [],
+    "why": "It narrows the in-flight missing-translation bug to logged-in users and the locale cookie."
+  },
+  {
+    "id": "P32",
+    "kind": "noise",
+    "channel": "general/",
+    "author": "user:lena",
+    "text": "The office will be closed on the 26th and there's no on-call change planned for it.",
+    "about_task": null,
+    "expect": [],
+    "maybe": [],
+    "why": "Social, scheduling, or already resolved chatter that no agent should act on."
+  }
+]

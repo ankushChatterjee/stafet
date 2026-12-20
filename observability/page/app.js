@@ -26,7 +26,7 @@ const state = {
 // Words
 
 const VERBS = {
-  'task.created': 'created', 'task.ready': 'readied', 'task.claimed': 'took', 'task.released': 'gave back', 'task.passed': 'passed on',
+  'task.created': 'created', 'task.ready': 'readied', 'task.claimed': 'took', 'task.running': 'runs', 'task.released': 'gave back', 'task.passed': 'passed on',
   'task.assigned': 'assigned', 'task.blocked': 'blocked', 'task.unblocked': 'unblocked', 'task.completed': 'completed', 'task.failed': 'failed',
   'task.reopened': 'reopened', 'task.canceled': 'canceled', 'task.needs_set': 'changed what it waits for', 'task.expired': 'ran out of time on',
   'agent.applied': 'registered', 'agent.removed': 'removed', 'label.set': 'labelled', 'label.removed': 'unlabelled',
@@ -52,6 +52,9 @@ const who = (p) => {
   return el('span', {}, el('span', { class: 'dim' }, `${kind} `), el('strong', {}, name));
 };
 
+/** What ran an attempt: `claude-code, sonnet`. A model that is only declared says so. */
+const ranBy = (r) => r && [r.harness, r.model ? `${r.model}${r.reported ? '' : ' (declared)'}` : 'model not said'].filter(Boolean).join(', ');
+
 // The feed
 
 function wanted(e) {
@@ -63,7 +66,7 @@ function wanted(e) {
   if (state.show === 'problems' && !PROBLEMS.has(e.kind)) return false;
   if (!state.find) return true;
   const m = state.messages.get(e.subject);
-  return [e.actor, e.via, e.channel, e.kind, m?.text, state.tasks.get(e.subject)?.title].some((s) => s?.toLowerCase().includes(state.find));
+  return [e.actor, e.via, e.channel, e.kind, m?.text, ranBy(e.data?.ran), state.tasks.get(e.subject)?.title].some((s) => s?.toLowerCase().includes(state.find));
 }
 
 function entry(e) {
@@ -86,6 +89,7 @@ function body(e) {
     const task = e.kind.startsWith('task.');
     head = [el('i', { class: `dot ${TONE[e.kind] ?? ''}` }), who(e.actor), verb(e.kind), el('span', {}, task ? titleOf(e.subject) : e.subject), where, via,
       task && e.data?.assignee && ['task.created', 'task.assigned', 'task.passed'].includes(e.kind) && el('span', { class: 'dim' }, `for ${e.data.assignee}`),
+      e.data?.ran && el('span', { class: 'dim' }, `with ${ranBy(e.data.ran)}`),
       reason && el('span', { class: 'dim' }, reason)];
   }
   const inside = [time(e.at), el('span', { class: 'head' }, head), text].filter(Boolean);
@@ -180,7 +184,7 @@ const byState = (...s) => [...state.tasks.values()].filter((t) => s.includes(t.s
 
 function item(t) {
   const lines = { blocked: `for ${since(t.changed)}`, ready: `for ${since(t.changed)}`, waiting: `for ${t.needs?.length ?? 'other'} tasks` };
-  const held = t.holder && [el('span', {}, t.holder.agent), el('span', { class: 'num' }, since(t.holder.since))];
+  const held = t.holder && [el('span', {}, t.holder.agent), el('span', { class: 'num' }, since(t.holder.since)), t.ran && el('span', {}, ranBy(t.ran))];
   const late = t.lease && t.state === 'claimed' && Date.parse(t.lease) < Date.now();
   return el('li', {}, el('button', { class: 'item', onclick: () => open(t.id) },
     el('span', { class: 'title' }, t.title ?? t.id),
@@ -198,7 +202,7 @@ function agents() {
   return el('section', { class: 'panel' }, el('h2', {}, 'Agents', el('span', { class: 'dim num' }, `${online} online`)),
     state.agents.length ? el('ul', {}, state.agents.map((a) => el('li', { class: 'agent', title: a.about },
       el('i', { class: `dot ${a.online ? 'good' : ''}` }),
-      el('span', {}, a.name.replace('agent:', ''), el('span', { class: 'dim' }, a.online ? '' : a.online === null ? ', not registered' : ', offline')),
+      el('span', {}, a.name.replace('agent:', ''), el('span', { class: 'dim' }, a.online ? '' : a.online === null ? ', not registered' : ', offline'), a.ran && el('span', { class: 'ran dim' }, ranBy(a.ran))),
       el('span', { class: 'dim num' }, a.claimed ? `${a.claimed}${a.limit ? ` of ${a.limit}` : ''} tasks` : a.last ? `${since(a.last.at)} ago` : 'never seen')))) : el('p', { class: 'empty' }, 'None registered.'));
 }
 
@@ -218,16 +222,18 @@ function tasks() {
 
 function trends() {
   const boxes = Array.from({ length: 4 }, () => el('section', { class: 'panel chart' }));
+  const table = el('section', { class: 'panel chart' });
   let drawn = [];
   $('view').replaceChildren(
     el('div', { class: 'tools' }, select('Time range', state.hours, { 1: 'Last hour', 6: 'Last 6 hours', 24: 'Last 24 hours' }, (v) => { state.hours = Number(v); load(true); })),
-    el('div', { class: 'trends' }, boxes));
+    el('div', { class: 'trends' }, boxes, table));
   const load = async (force) => {
     if (!boxes[0].isConnected && drawn.length) return;
     if (!force && drawn.some((c) => c.busy())) return; // someone is reading one
     const r = await api(`/api/trends?hours=${state.hours}`).catch(() => null);
     if (!r?.ok) return;
-    const { step, bins } = await r.json();
+    const { step, bins, models } = await r.json();
+    table.replaceChildren(...modelTable(models));
     const each = step === 60_000 ? 'minute' : `${step / 60_000} minutes`;
     drawn = [
       chart(boxes[0], { title: 'Tasks', about: `Counted each ${each}.`, bins, series: [{ name: 'created', value: (b) => b.created }, { name: 'failed', value: (b) => b.failed }, { name: 'completed', value: (b) => b.completed }] }),
@@ -238,6 +244,15 @@ function trends() {
   };
   load(true);
   draw.slow = load;
+}
+
+function modelTable(rows) {
+  const cells = (tag, list) => el('tr', {}, list.map((v) => el(tag, tag === 'th' ? { scope: 'col' } : {}, v)));
+  const about = 'Attempts that ended in this time. Declared means the agent names the model, and nothing confirmed that it ran.';
+  return [el('h2', {}, 'Harnesses and models'), el('p', {}, about), rows.length
+    ? el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, cells('th', ['Ran on', 'Attempts', 'Completed', 'Failed', 'Gave back or asked', 'Half done within'])),
+      el('tbody', {}, rows.map((r) => cells('td', [ranBy(r), r.attempts, r.completed, r.failed, r.other, r.run === null ? '–' : span(r.run)].map(String))))))
+    : el('p', {}, 'No attempt ended yet.')];
 }
 
 // A thread
@@ -272,6 +287,7 @@ async function open(id) {
     const root = posts[0], t = root?.task;
     const facts = t && [['State', t.state], ['Channel', t.channel], ['Owner', t.owner], ['Assignee', t.assignee],
       t.holder && ['Held by', `${t.holder.agent}${t.holder.via ? ` on ${t.holder.via}` : ''}`], t.holder && ['Lease until', new Date(t.holder.lease_until).toLocaleTimeString()],
+      ranBy(t.holder ? t.holder.ran : t.outcome?.ran) && ['Ran on', ranBy(t.holder ? t.holder.ran : t.outcome.ran)],
       ['Attempts', `${t.attempts} of ${t.max_attempts}`], t.needs.length && ['Waits for', t.needs.map(titleOf).join(', ')],
       t.deadline && ['Deadline', new Date(t.deadline).toLocaleString()], t.spent_usd > 0 && ['Spent', `$${t.spent_usd.toFixed(2)}`], t.hold && [t.hold.kind, t.hold.text]].filter(Boolean);
     const keep = box.scrollTop, focused = box.contains(document.activeElement);
@@ -280,7 +296,7 @@ async function open(id) {
       el('p', {}, el('a', { href: `${state.url}/#/tasks/${id}`, target: '_blank', rel: 'noopener noreferrer' }, 'Open in Stafet'), el('span', { class: 'dim' }, ' to answer or change it')),
       ...(hist.length ? [el('h3', {}, 'What happened'), el('ol', { class: 'steps' }, hist.map((h, i) => el('li', {}, time(h.at),
         el('span', { class: 'dim num' }, i ? `+${span(Date.parse(h.at) - Date.parse(hist[i - 1].at))}` : ''),
-        el('span', {}, el('i', { class: `dot ${TONE[h.kind] ?? ''}` }), ' ', who(h.actor), ` ${verb(h.kind)}`, h.kind === 'task.claimed' ? ` it, claim ${h.epoch}` : '', h.reason ? el('span', { class: 'dim' }, ` ${h.reason}`) : ''))))] : []),
+        el('span', {}, el('i', { class: `dot ${TONE[h.kind] ?? ''}` }), ' ', who(h.actor), ` ${verb(h.kind)}`, h.kind === 'task.claimed' ? ` it, claim ${h.epoch}` : '', h.ran ? el('span', { class: 'dim' }, ` with ${ranBy(h.ran)}`) : '', h.reason ? el('span', { class: 'dim' }, ` ${h.reason}`) : ''))))] : []),
       el('h3', {}, 'Messages'),
       ...posts.map((m) => el('article', { class: 'post' }, el('div', {}, who(m.author), ' ', time(m.at), m.via && el('span', { class: 'dim' }, ` on ${m.via}`)),
         el('p', { class: 'body' }, m.text || '(no text)'), m.data && !(m.data.action && Object.keys(m.data).length === 1) && el('pre', {}, JSON.stringify(m.data, null, 2)), m.files.length > 0 && el('p', { class: 'dim' }, `${m.files.length} files`))),

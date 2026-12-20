@@ -28,6 +28,8 @@ def work(
     under: str | None = None,
     labels: dict | None = None,
     wait: int = 5,
+    harness: str | None = None,
+    model: str | None = None,
     stop: threading.Event | None = None,
     limit: int | None = None,
     retry_on_error: bool = True,
@@ -40,7 +42,8 @@ def work(
     ``renew_every`` seconds). The handler's result completes the task; an
     exception fails it, with a retry unless ``retry_on_error`` is false, or
     releases it if the loop was stopped. Returns when ``stop`` is set (within
-    ``wait`` seconds) or ``limit`` claims have been taken."""
+    ``wait`` seconds) or ``limit`` claims have been taken. ``harness`` and
+    ``model`` are recorded with each task."""
     stop = stop or threading.Event()
     slots = threading.Semaphore(max(1, concurrency))
     backoff, failures, started = Retry(), 0, 0
@@ -50,7 +53,8 @@ def work(
             if not slots.acquire(timeout=0.2):
                 continue
             try:
-                claim = client.claim(agents=[principal(a) for a in agents], under=under, labels=labels, wait=wait)
+                claim = client.claim(agents=[principal(a) for a in agents], under=under, labels=labels, wait=wait,
+                                     harness=harness, model=model)
                 failures = 0
             except StafetError as e:
                 slots.release()

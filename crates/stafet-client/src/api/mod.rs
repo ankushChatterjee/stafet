@@ -7,6 +7,7 @@ mod edges;
 mod identity;
 mod log;
 mod meta;
+mod route;
 mod secrets;
 mod tasks;
 
@@ -16,6 +17,7 @@ pub use edges::{Cursors, Files, Hooks, Subscriptions};
 pub use identity::{ApiKeys, Auth, Invites, Runners};
 pub use log::{Events, Log, ThreadTail};
 pub use meta::Meta;
+pub use route::Route;
 pub use secrets::Secrets;
 pub use tasks::Tasks;
 
@@ -66,5 +68,8 @@ impl Client {
     }
     pub fn files(&self) -> Files<'_> {
         Files(self)
+    }
+    pub fn route(&self) -> Route<'_> {
+        Route(self)
     }
 }

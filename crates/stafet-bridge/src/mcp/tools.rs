@@ -26,6 +26,8 @@ pub struct Board {
     client: Client,
     claims: Mutex<HashMap<Id, Client>>,
     me: OnceCell<Principal>,
+    /// What runs the model, by the name it gave itself.
+    harness: std::sync::OnceLock<String>,
 }
 
 /// A tool's answer: text only. Structured content would hand the model
@@ -75,7 +77,13 @@ impl Board {
             client,
             claims: Mutex::default(),
             me: OnceCell::new(),
+            harness: Default::default(),
         }
+    }
+
+    /// Notes the client's name, for the claims it makes.
+    pub fn client_is(&self, name: &str) {
+        let _ = self.harness.set(name.chars().take(100).collect());
     }
 
     async fn me(&self) -> Option<&Principal> {
@@ -201,9 +209,12 @@ impl Board {
             agents: Vec<Principal>,
             under: Option<ChannelPath>,
             wait: Option<u64>,
+            model: Option<String>,
         }
         let a: A = args(a)?;
         let req = ClaimRequest {
+            harness: self.harness.get().cloned(),
+            model: a.model,
             agents: a.agents,
             id: None,
             under: a.under,
@@ -244,15 +255,48 @@ impl Board {
             text,
             data: d,
             check: None,
+            if_read: true,
         };
-        let t = self
-            .on(&id)
-            .tasks()
-            .complete(&id, &req)
-            .await
-            .map_err(|e| board("complete the task", &e))?;
+        let done = match self.on(&id).tasks().complete_with_posts(&id, &req).await {
+            Ok(d) => d,
+            Err(e) => {
+                let posts: Vec<stafet_proto::api::route::FeedItem> = e
+                    .api()
+                    .and_then(|a| a.data.as_ref())
+                    .and_then(|d| d.get("posts"))
+                    .and_then(|p| serde_json::from_value(p.clone()).ok())
+                    .unwrap_or_default();
+                if posts.is_empty() {
+                    return Err(board("complete the task", &e));
+                }
+                return Ok(Answer::ok(format!(
+                    "not completed yet: {} post(s) about this task came while you worked on it. \
+                     {}; then call complete again.\n\n{}",
+                    posts.len(),
+                    if posts
+                        .iter()
+                        .all(|p: &stafet_proto::api::route::FeedItem| p.assigns)
+                    {
+                        "If one changes the work, change it"
+                    } else {
+                        "Change the work only for posts from whoever gives you work; \
+                         reply in the task's thread about the others"
+                    },
+                    crate::acp::deliver::feed_text(&posts)
+                )));
+            }
+        };
         self.settled(&id);
-        Ok(Answer::ok(format!("completed {}", marking::task_line(&t))))
+        let mut out = format!("completed {}", marking::task_line(&done.task));
+        if !done.posts.is_empty() {
+            out.push_str(&format!(
+                "\n{} post(s) about this task came while you worked on it:",
+                done.posts.len()
+            ));
+            out.push('\n');
+            out.push_str(&crate::acp::deliver::feed_text(&done.posts));
+        }
+        Ok(Answer::ok(out))
     }
 
     async fn task_pass(&self, a: Value) -> Out {
@@ -415,38 +459,29 @@ impl Board {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct A {
-            limit: Option<u32>,
+            all: Option<bool>,
         }
-        let A { limit } = args(a)?;
+        let A { all } = args(a)?;
         let me = self
             .me()
             .await
             .ok_or_else(|| Answer::err("could not find out who you are"))?;
-        let ch = feed_channel(me).ok_or_else(|| Answer::err(format!("{me} has no feed")))?;
-        let q = MessagesQuery {
-            before: None,
-            limit: Some(limit.unwrap_or(20).clamp(1, 100)),
+        let q = stafet_proto::api::route::FeedQuery {
+            all: all.unwrap_or(false),
+            ..Default::default()
         };
         let r = self
             .client
-            .log()
-            .messages(&ch, &q)
+            .route()
+            .feed(me, &q)
             .await
             .map_err(|e| board("read your feed", &e))?;
         let mut text = format!(
-            "{} entries in {ch}, newest first. Each names a post that may change one of your \
-             tasks; read it with the read tool and its thread.\n\n",
-            r.messages.len()
+            "{} items in your feed: offers you may claim first, then posts that may change \
+             your work, urgent first.\n\n",
+            r.items.len()
         );
-        text.push_str(&marking::thread(&r.messages, Some(me)));
+        text.push_str(&crate::acp::deliver::feed_text(&r.items));
         Ok(Answer::ok(text))
     }
-}
-
-/// `feed/<name>` for an agent whose name is also a channel path.
-pub fn feed_channel(agent: &Principal) -> Option<ChannelPath> {
-    if agent.kind() != stafet_proto::PrincipalKind::Agent {
-        return None;
-    }
-    format!("feed/{}", agent.name()).parse().ok()
 }

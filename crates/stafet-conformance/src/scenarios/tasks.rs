@@ -1,10 +1,10 @@
 //! docs/04: making, listing, claiming and changing tasks, and who may.
 
 use stafet_proto::{
-    ErrorCode, HoldKind, Id, Limits, Principal, TaskState, Verb,
+    ErrorCode, EventKind, HoldKind, Id, Limits, Principal, TaskState, Verb,
     api::{
         Reason,
-        log::{PostMessage, PutChannelSettings, ThreadQuery},
+        log::{EventsQuery, PostMessage, PutChannelSettings, ThreadQuery},
         tasks::{
             BatchTask, ClaimRequest, CompleteRequest, CreateBatch, CreateTask, FailRequest,
             NeedRef, RenewRequest, StateFilter, TasksQuery, UnblockRequest,
@@ -13,7 +13,7 @@ use stafet_proto::{
 };
 
 use crate::{
-    Need, Scenario,
+    Scenario,
     check::{Check, ensure, eq, fail, ok, refused},
     world::{Actor, World},
 };
@@ -71,19 +71,15 @@ async fn create_defaults(w: World) -> Check {
         "a task",
     )?;
     eq(t.state, TaskState::Ready, "state")?;
-    eq(&t.assignee, &Principal::inbox(), "assignee with no for")?;
+    eq(&t.assignee, &Principal::open(), "assignee with no for")?;
     eq(&t.owner, &boss.principal, "owner")?;
     eq(
         (t.epoch, t.attempts, t.max_attempts),
         (0, 0, 3),
         "epoch, attempts, max_attempts",
     )?;
-    ensure(
-        t.due
-            .is_some_and(|d| d.kind == stafet_proto::DueKind::Start),
-        "a start clock",
-        t.due,
-    )?;
+    // Open to offers: no agent's start clock runs yet.
+    eq(t.due, None, "the start clock of an open task")?;
     let m = w.admin().client.log().message(&t.id).await?;
     eq(m.task.map(|t| t.id), Some(t.id), "the root's task")
 }
@@ -559,6 +555,69 @@ async fn release_gives_back(w: World) -> Check {
     eq(c.epoch, 2, "the next claim's epoch")
 }
 
+async fn what_ran_is_recorded(w: World) -> Check {
+    let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
+    let t = boss
+        .client
+        .tasks()
+        .create(&new_task(&w, Some(&agent.principal)))
+        .await?;
+    let req = ClaimRequest {
+        id: Some(t.id),
+        harness: Some("loop".into()),
+        ..Default::default()
+    };
+    let c = agent.client.tasks().claim(&req).await?;
+    let (Some(held), Some(token)) = (c.task, c.token) else {
+        return Err(fail("a claim", "nothing"));
+    };
+    let ran = held.holder.and_then(|h| h.ran);
+    eq(
+        ran.map(|r| (r.harness, r.model, r.reported)),
+        Some((Some("loop".into()), None, false)),
+        "the claim's ran",
+    )?;
+    let h = w.actor(agent.principal.clone(), token);
+    let say = |m: &str| RenewRequest {
+        model: Some(m.into()),
+        ..Default::default()
+    };
+    refused(
+        h.client.tasks().renew(&t.id, &say("two\nlines")).await,
+        ErrorCode::Invalid,
+        "a model name of two lines",
+    )?;
+    for m in ["m-1", "m-1", "m-2"] {
+        h.client.tasks().renew(&t.id, &say(m)).await?;
+    }
+    let done = CompleteRequest {
+        text: "x".into(),
+        ..Default::default()
+    };
+    let t = h.client.tasks().complete(&t.id, &done).await?;
+    let want = Some((Some("loop".to_owned()), Some("m-2".to_owned()), true));
+    eq(
+        t.outcome
+            .and_then(|o| o.ran)
+            .map(|r| (r.harness, r.model, r.reported)),
+        want,
+        "the outcome's ran",
+    )?;
+    let q = EventsQuery {
+        cursor: Some("0".parse().map_err(|_| fail("a cursor", "0"))?),
+        under: Some(t.channel.clone()),
+        kinds: Some(EventKind::TaskRunning.as_str().into()),
+        ..Default::default()
+    };
+    let page = w.admin().client.events().poll(&q).await?;
+    let said: Vec<_> = page
+        .events
+        .into_iter()
+        .map(|e| e.data["ran"]["model"].clone())
+        .collect();
+    eq(said, vec!["m-1".into(), "m-2".into()], "one event a change")
+}
+
 async fn budget_blocks(w: World) -> Check {
     let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
     let mut nt = new_task(&w, Some(&agent.principal));
@@ -572,6 +631,7 @@ async fn budget_blocks(w: World) -> Check {
             &RenewRequest {
                 spent_usd: Some(0.5),
                 progress: None,
+                ..Default::default()
             },
         )
         .await?;
@@ -583,6 +643,7 @@ async fn budget_blocks(w: World) -> Check {
             &RenewRequest {
                 spent_usd: Some(2.0),
                 progress: None,
+                ..Default::default()
             },
         )
         .await;
@@ -609,6 +670,7 @@ async fn check_needs_a_runner(w: World) -> Check {
         text: "x".into(),
         data: None,
         check: Some(stafet_proto::api::tasks::CheckResult { exit: 0 }),
+        if_read: false,
     };
     refused(
         h.client.tasks().complete(&t.id, &with).await,
@@ -712,6 +774,7 @@ async fn attempt_token_scope(w: World) -> Check {
     let s = PutChannelSettings {
         person: None,
         start_deadline: Some(9),
+        ..Default::default()
     };
     refused(
         h.client.log().put_settings(&t.channel, &s).await,
@@ -730,7 +793,7 @@ pub(super) fn all() -> Vec<Scenario> {
     vec![
         Scenario::new(
             "task_create_defaults",
-            "docs/02 POST /tasks: for defaults to agent:inbox; docs/04: ready, attempts 0 of 3",
+            "docs/02 POST /tasks: for defaults to agent:open; docs/04: ready, attempts 0 of 3, no start clock",
             &[],
             create_defaults,
         ),
@@ -789,6 +852,12 @@ pub(super) fn all() -> Vec<Scenario> {
             release_gives_back,
         ),
         Scenario::new(
+            "what_ran_is_recorded",
+            "docs/04 What ran it: from the claim, then as the attempt says; one event a change; kept with the outcome",
+            &[],
+            what_ran_is_recorded,
+        ),
+        Scenario::new(
             "budget_blocks",
             "docs/04 rule 9 and The attempt token: past budget_usd, blocked; that renewal answers 409 stale_claim",
             &[],
@@ -811,12 +880,6 @@ pub(super) fn all() -> Vec<Scenario> {
             "docs/04 The attempt token: reads its task and thread, replies there, manages nothing; ended, 409 everywhere",
             &[],
             attempt_token_scope,
-        ),
-        Scenario::new(
-            "inbox_pass_to_person",
-            "docs/04: from the inbox, pass goes to the channel's person, or blocks with a question",
-            &[Need::Inbox],
-            super::clocks::inbox_pass,
         ),
     ]
 }

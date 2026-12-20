@@ -10,7 +10,9 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_kernel::{Actor, Caller, Error, NewEvent, Policy, Result, Tx};
 use stafet_proto::{
     ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal, Timestamp,
-    api::log::{ChannelSettings, PutChannelSettings},
+    api::log::{
+        ChannelSettings, Dispatch, JoinPolicy, MAX_DESCRIPTION, Member, PutChannelSettings,
+    },
 };
 use time::OffsetDateTime;
 
@@ -78,6 +80,9 @@ pub async fn post_message(
     }
     check_labels(m.labels.keys(), m.labels.values())?;
     let id = Id::new(IdKind::Message);
+    if m.thread.is_none() {
+        may_start_thread(tx, actor, channel).await?;
+    }
     let thread = match m.thread {
         None => id,
         Some(t) => {
@@ -367,7 +372,8 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
         .map(|c| c.to_string())
         .collect();
     let rows = sqlx::query(
-        "select channel, person, start_deadline from channel_settings where channel = any($1)",
+        "select channel, person, start_deadline, posters, description, join_policy, dispatch, wave1_max
+         from channel_settings where channel = any($1)",
     )
     .bind(&paths)
     .fetch_all(conn)
@@ -375,16 +381,60 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
     let by_path: BTreeMap<String, &PgRow> = rows.iter().map(|r| (r.get("channel"), r)).collect();
     let mut s = ChannelSettings::default();
     let (mut person, mut deadline) = (None, None);
+    let (mut posters, mut description, mut join, mut dispatch) = (None, None, None, None);
+    let mut wave1_max = None;
     for p in paths.iter().rev() {
         let Some(r) = by_path.get(p) else { continue };
         person = person.or(r.get::<Option<String>, _>("person"));
         deadline = deadline.or(r.get::<Option<i64>, _>("start_deadline"));
+        posters = posters.or(r.get::<Option<Vec<String>>, _>("posters"));
+        description = description.or(r.get::<Option<String>, _>("description"));
+        join = join.or(r.get::<Option<String>, _>("join_policy"));
+        dispatch = dispatch.or(r.get::<Option<String>, _>("dispatch"));
+        wave1_max = wave1_max.or(r.get::<Option<i32>, _>("wave1_max"));
     }
     s.person = person.map(|p| p.parse()).transpose()?;
     if let Some(d) = deadline {
         s.start_deadline = u64::try_from(d).unwrap_or(s.start_deadline);
     }
+    s.posters = posters
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.parse())
+        .collect::<std::result::Result<_, _>>()?;
+    s.description = description;
+    s.join = match join.as_deref() {
+        Some("open") => JoinPolicy::Open,
+        _ => JoinPolicy::Closed,
+    };
+    s.dispatch = match dispatch.as_deref() {
+        Some("queue") => Dispatch::Queue,
+        _ => Dispatch::Offers,
+    };
+    s.wave1_max = match wave1_max {
+        Some(n) => u32::try_from(n).unwrap_or(s.wave1_max),
+        // Nothing set in the tree: the process's default (`STAFET_ROUTE_WAVE1_MAX`).
+        None => u32::try_from(crate::route::timing().wave1_max).unwrap_or(s.wave1_max),
+    };
     Ok(s)
+}
+
+/// Refuses a new thread or task in `channel` from anyone but its posters.
+async fn may_start_thread(tx: &mut Tx, actor: &Actor, channel: &ChannelPath) -> Result<()> {
+    let s = settings(tx, channel).await?;
+    if s.posters.is_empty() {
+        return Ok(());
+    }
+    let teams = Policy::load(tx, &actor.principal).await?.teams().to_vec();
+    if stafet_core::may_start_thread(&s.posters, &actor.principal, &teams) {
+        return Ok(());
+    }
+    let who: Vec<String> = s.posters.iter().map(ToString::to_string).collect();
+    Err(Error::forbidden(format!(
+        "only {} may start threads and tasks in {channel}",
+        who.join(", ")
+    ))
+    .with_hint("reply in a thread instead"))
 }
 
 /// Replaces `channel`'s own settings; a field left out is inherited.
@@ -406,12 +456,52 @@ pub async fn put_settings(
     if s.start_deadline == Some(0) {
         return Err(Error::invalid("start_deadline is at least 1 second"));
     }
-    sqlx::query(
-        "insert into channel_settings (channel, person, start_deadline, updated_by)
-         values ($1, $2, $3, $4)
+    if s.description
+        .as_ref()
+        .is_some_and(|d| d.len() > MAX_DESCRIPTION)
+    {
+        return Err(Error::too_large(format!(
+            "description is at most {MAX_DESCRIPTION} bytes"
+        )));
+    }
+    if let Some(p) = s.posters.iter().flatten().find(|p| {
+        !(p.is_user() || p.is_named_agent() || p.kind() == stafet_proto::PrincipalKind::Team)
+    }) {
+        return Err(Error::invalid(format!(
+            "a poster is a user, an agent or a team, not {p}"
+        )));
+    }
+    if let Some(n) = s.wave1_max
+        && !(1..=stafet_proto::api::log::MAX_WAVE1_MAX).contains(&n)
+    {
+        return Err(Error::invalid(format!(
+            "wave1_max is 1 to {}, not {n}",
+            stafet_proto::api::log::MAX_WAVE1_MAX
+        )));
+    }
+    // `posters`, `description`, `join`, `dispatch` and `wave1_max` left out keep their own value;
+    // empty clears it.
+    let posters: Option<Vec<String>> = s
+        .posters
+        .as_ref()
+        .map(|p| p.iter().map(ToString::to_string).collect());
+    let row = sqlx::query(
+        "insert into channel_settings
+             (channel, person, start_deadline, posters, description, join_policy, updated_by,
+              dispatch, wave1_max)
+         values ($1, $2, $3, $4, $5, $6, $7, $11, $13)
          on conflict (channel) do update set person = excluded.person,
-             start_deadline = excluded.start_deadline, updated_by = excluded.updated_by,
-             updated_at = now()",
+             start_deadline = excluded.start_deadline,
+             posters = case when $8 then excluded.posters else channel_settings.posters end,
+             description = case when $9 then excluded.description
+                                else channel_settings.description end,
+             join_policy = case when $10 then excluded.join_policy
+                                else channel_settings.join_policy end,
+             dispatch = case when $12 then excluded.dispatch else channel_settings.dispatch end,
+             wave1_max = case when $14 then excluded.wave1_max else channel_settings.wave1_max end,
+             updated_by = excluded.updated_by, updated_at = now()
+         returning person, start_deadline, posters, description, join_policy, dispatch,
+                   wave1_max",
     )
     .bind(channel.as_str())
     .bind(s.person.as_ref().map(ToString::to_string))
@@ -419,8 +509,115 @@ pub async fn put_settings(
         s.start_deadline
             .map(|d| i64::try_from(d).unwrap_or(i64::MAX)),
     )
+    .bind(posters.as_ref().filter(|p| !p.is_empty()))
+    .bind(s.description.as_ref().filter(|d| !d.is_empty()))
+    .bind(s.join.map(JoinPolicy::as_str))
     .bind(by.to_string())
-    .execute(&mut **tx)
+    .bind(s.posters.is_some())
+    .bind(s.description.is_some())
+    .bind(s.join.is_some())
+    .bind(s.dispatch.map(Dispatch::as_str))
+    .bind(s.dispatch.is_some())
+    .bind(s.wave1_max.map(|n| i32::try_from(n).unwrap_or(i32::MAX)))
+    .bind(s.wave1_max.is_some())
+    .fetch_one(&mut **tx)
+    .await?;
+    let actor = Actor {
+        principal: by.clone(),
+        via: None,
+    };
+    tx.append(NewEvent {
+        channel,
+        kind: EventKind::ChannelSettingsSet,
+        subject: channel.to_string(),
+        actor: &actor,
+        data: json!({
+            "person": row.get::<Option<String>, _>("person"),
+            "start_deadline": row.get::<Option<i64>, _>("start_deadline"),
+            "posters": row.get::<Option<Vec<String>>, _>("posters"),
+            "description": row.get::<Option<String>, _>("description"),
+            "join": row.get::<Option<String>, _>("join_policy"),
+            "dispatch": row.get::<Option<String>, _>("dispatch"),
+            "wave1_max": row.get::<Option<i32>, _>("wave1_max"),
+        }),
+    })
     .await?;
     Ok(())
+}
+
+/// Joins `agent` to `channel`: it may read and post there (where only
+/// posters start threads, a post is a reply), and the channel's posters
+/// may instruct it. Access is the caller's to check; `tx` holds the
+/// channel, the agent and each poster. Joining again changes nothing.
+pub async fn join(
+    tx: &mut Tx,
+    channel: &ChannelPath,
+    agent: &Principal,
+    by: &Actor,
+) -> Result<Member> {
+    let s = settings(tx, channel).await?;
+    let writer = format!("join:{channel}");
+    for verb in [stafet_proto::Verb::Read, stafet_proto::Verb::Post] {
+        let g = stafet_proto::api::access::Grant {
+            principal: agent.clone(),
+            verb,
+            resource: stafet_proto::Resource::Channel(channel.clone()),
+            conditions: None,
+        };
+        crate::access::grants::add_kept(tx, &g, &writer).await?;
+    }
+    for p in &s.posters {
+        let g = stafet_proto::api::access::Grant {
+            principal: p.clone(),
+            verb: stafet_proto::Verb::Instruct,
+            resource: stafet_proto::Resource::agent(agent)?,
+            conditions: None,
+        };
+        crate::access::grants::add_kept(tx, &g, &writer).await?;
+    }
+    let new = sqlx::query(
+        "insert into channel_members (channel, agent, joined_by) values ($1, $2, $3)
+         on conflict do nothing",
+    )
+    .bind(channel.as_str())
+    .bind(agent.to_string())
+    .bind(by.principal.to_string())
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if new {
+        tx.append(NewEvent {
+            channel,
+            kind: EventKind::ChannelJoined,
+            subject: agent.to_string(),
+            actor: by,
+            data: json!({ "agent": agent, "posters": s.posters }),
+        })
+        .await?;
+    }
+    members(tx, channel)
+        .await?
+        .into_iter()
+        .find(|m| m.agent == *agent)
+        .ok_or_else(|| Error::internal("a member just written is missing"))
+}
+
+/// The agents joined to `channel` itself, oldest first.
+pub async fn members(conn: &mut PgConnection, channel: &ChannelPath) -> Result<Vec<Member>> {
+    let rows = sqlx::query(
+        "select agent, joined_by, at from channel_members where channel = $1 order by at, agent",
+    )
+    .bind(channel.as_str())
+    .fetch_all(conn)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Member {
+                agent: r.get::<String, _>("agent").parse()?,
+                by: r.get::<String, _>("joined_by").parse()?,
+                at: Timestamp::new(r.get::<OffsetDateTime, _>("at")),
+            })
+        })
+        .collect()
 }

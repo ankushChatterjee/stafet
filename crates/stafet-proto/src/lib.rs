@@ -27,7 +27,8 @@ pub use id::{Id, IdKind};
 pub use invalid::Invalid;
 pub use objects::{
     Agent, AgentCard, AgentRun, AgentSource, Check, Due, DueKind, Hold, HoldKind, Holder, Labels,
-    Limits, Message, Outcome, PERMISSION_KINDS, Permission, RunsOn, Skill, Task, TaskState,
+    Limits, Message, Outcome, PERMISSION_KINDS, Permission, Ran, RunsOn, Skill, Task, TaskState,
+    Want,
 };
 pub use principal::{Principal, PrincipalKind, Resource, Verb, check_secret_name};
 pub use timestamp::Timestamp;

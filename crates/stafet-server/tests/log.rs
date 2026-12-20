@@ -211,11 +211,22 @@ async fn settings_inherit_down_the_tree() {
     assert_eq!(r.status, 200, "{:?}", r.body);
     ada.put(
         "/channels/web/reviews/settings",
-        &json!({"start_deadline": 30}),
+        &json!({"start_deadline": 30, "posters": ["user:ada"], "description": "Reviews."}),
     )
     .await;
     let r = ada.get("/channels/web/reviews/x/settings").await;
-    assert_eq!(r.body, json!({"person": "user:ada", "start_deadline": 30}));
+    assert_eq!(
+        r.body,
+        json!({"person": "user:ada", "start_deadline": 30, "posters": ["user:ada"],
+               "description": "Reviews.", "join": "closed", "dispatch": "offers",
+               "wave1_max": 5})
+    );
+    let r = ada.get("/channels/web/settings").await;
+    assert_eq!(
+        r.body["posters"],
+        json!([]),
+        "a child's setting stays below it"
+    );
     let r = ada.get("/channels/other/settings").await;
     assert_eq!(r.status, 404);
 }

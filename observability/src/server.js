@@ -45,7 +45,7 @@ export function serve({ collector, board, key, port }) {
       if (pathname === '/api/stream') return stream(collector, board, req, res);
       if (pathname === '/api/trends') {
         const hours = { 1: 1, 6: 6, 24: 24 }[searchParams.get('hours')] ?? 1;
-        return json(200, collector.model.trends(Date.now(), hours));
+        return json(200, { ...collector.model.trends(Date.now(), hours), models: collector.model.models(Date.now(), hours) });
       }
       if (pathname === '/metrics') {
         res.writeHead(200, { ...HEADERS, 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });

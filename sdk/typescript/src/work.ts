@@ -16,6 +16,9 @@ export interface WorkOptions {
   labels?: Labels;
   /** Seconds each claim request waits for a task. Default 30. */
   wait?: number;
+  /** What runs the handler, recorded with each task. */
+  harness?: string;
+  model?: string;
   /** Stops the loop, and aborts the handlers, which release their claims. */
   signal?: AbortSignal;
   /** Stop after settling this many claims. */
@@ -46,6 +49,8 @@ export async function work(client: Stafet, agents: string[], handler: Handler, o
         wait: o.wait ?? 30,
         ...(o.under ? { under: o.under } : {}),
         ...(o.labels ? { labels: o.labels } : {}),
+        ...(o.harness ? { harness: o.harness } : {}),
+        ...(o.model ? { model: o.model } : {}),
         ...(stop ? { signal: stop } : {}),
       });
       failures = 0;

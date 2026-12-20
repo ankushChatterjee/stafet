@@ -17,11 +17,11 @@ so it cannot learn that the thing exists.
   below, and lets the caller change grants and settings there.
 - **Admins** are the members of `team:admin`. An admin may do anything
   except `instruct`: whose words steer an agent is the agent's `takes_from`
-  alone. Anyone may instruct `agent:inbox`.
+  alone.
 - **`POST /can`** answers whether the caller may do something, and the
   conditions of each grant that allows it. With `principal`, it answers whether
-  that principal may `read` something instead: only `agent:feed` and admins
-  may ask, so the feed links a post only to agents that may read it.
+  that principal may `read` something instead: only `agent:ranker` and
+  admins may ask.
 - **`/auth/whoami`** says who the token is; **`/auth/revoke`** ends it, and
   with it every token of the same login.
 - **Conditions** are checked when a grant is written. Only `use` on a
@@ -86,8 +86,13 @@ invites included), no key, no trust rule, no team membership.
 - Making an agent, runner or hook under a name that is not free needs an
   admin (or, for an agent, `manage` on `agent:NAME`). The refusal is 403
   and says the name is in use, not what uses it.
-- `agent:inbox`, `agent:feed` and `agent:sender` are the helper's: only an
-  admin makes them, free or not.
+- `agent:open` (an open task's assignee), `agent:ranker` and `agent:sender`
+  are reserved: only an admin makes keys for them, and nobody registers
+  them.
+- **`agent:ranker` reads every channel** without a grant: it is the board's
+  router, and a channel made after it started (a swarm's) is routed like
+  any other. It gets nothing else this way; an attempt token never acts
+  as it.
 - **Removing one ends everything given to it**, in the same transaction:
   its tokens and those acting through it, its key, API keys and invites,
   trust rules that map to it, team memberships, and every grant to it or

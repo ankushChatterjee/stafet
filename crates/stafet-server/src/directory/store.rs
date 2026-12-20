@@ -53,6 +53,7 @@ async fn agents_from(conn: &mut PgConnection, rows: &[PgRow]) -> Result<Vec<Agen
                 owner: d.owner,
                 card: d.card,
                 takes_from: d.takes_from,
+                wants: d.wants,
                 limits: d.limits,
                 run: d.run,
                 source: d.source,

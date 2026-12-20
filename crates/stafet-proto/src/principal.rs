@@ -86,11 +86,13 @@ impl Principal {
         Self::new(PrincipalKind::Hook, name)
     }
 
-    /// `agent:inbox`, the default assignee of a task posted without one.
-    pub fn inbox() -> Self {
+    /// `agent:open`, the assignee of a task posted without `for`: nobody
+    /// yet. The board offers it to agents, and the first allowed claim
+    /// takes it (`docs/06_handoff.md`).
+    pub fn open() -> Self {
         Self {
             kind: PrincipalKind::Agent,
-            name: "inbox".to_owned(),
+            name: "open".to_owned(),
         }
     }
 
@@ -111,8 +113,13 @@ impl Principal {
         self.kind == PrincipalKind::User
     }
 
-    pub fn is_inbox(&self) -> bool {
-        self.is_agent() && self.name == "inbox"
+    pub fn is_open(&self) -> bool {
+        self.is_agent() && self.name == "open"
+    }
+
+    /// An agent a task can be for: not `agent:open`.
+    pub fn is_named_agent(&self) -> bool {
+        self.is_agent() && !self.is_open()
     }
 }
 

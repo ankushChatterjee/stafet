@@ -41,9 +41,11 @@ class TaskRef:
         body = _clean({"text": text, "thread": self.id, "data": data})
         return self._client.request("POST", f"/channels/{path(self._channel)}/messages", body=body, token=self.token)
 
-    def renew(self, *, spent_usd: float | None = None, progress: str | None = None) -> dict:
-        """Extends the lease: ``{"lease_until"}``. 409 ``stale_claim`` means stop: the claim is over."""
-        return self._act("renew", {"spent_usd": spent_usd, "progress": progress})
+    def renew(self, *, spent_usd: float | None = None, progress: str | None = None,
+              harness: str | None = None, model: str | None = None) -> dict:
+        """Extends the lease: ``{"lease_until"}``. 409 ``stale_claim`` means stop: the claim is over.
+        ``harness`` and ``model`` say what runs the attempt now, when that was not known or has changed."""
+        return self._act("renew", {"spent_usd": spent_usd, "progress": progress, "harness": harness, "model": model})
 
     def complete(self, text: str, *, data: Any = None) -> dict:
         return self._act("complete", {"text": text, "data": data})
@@ -57,7 +59,7 @@ class TaskRef:
         return self._act("release", {"reason": reason})
 
     def pass_(self, reason: str) -> dict:
-        """Not this agent's: back to the inbox, with this agent marked as tried."""
+        """Not this agent's: marked tried; a named task goes back to its author."""
         return self._act("pass", {"reason": reason})
 
     def block(self, kind: str, text: str) -> dict:
@@ -103,10 +105,13 @@ class Claim(TaskRef):
         if progress is not None:
             self.progress = progress
 
-    def renew(self, *, spent_usd: float | None = None, progress: str | None = None) -> dict:
+    def renew(self, *, spent_usd: float | None = None, progress: str | None = None,
+              harness: str | None = None, model: str | None = None) -> dict:
         return super().renew(
             spent_usd=self.spent_usd if spent_usd is None else spent_usd,
             progress=self.progress if progress is None else progress,
+            harness=harness,
+            model=model,
         )
 
     def _ends(self, task: dict) -> dict:

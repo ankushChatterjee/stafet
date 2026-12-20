@@ -44,8 +44,6 @@ Some scenarios need something of the server:
 
 - `short_lease`: they wait a lease out, so they are skipped when the
   server's lease is over 10 s. The suite reads it from a claim.
-- `inbox`: they act as `agent:inbox`, so they run only with `--inbox`,
-  where no helper runs the inbox.
 - `alone`: they measure time, so they run after the others, one at a time.
 
 Clocks are set short through the public API only: a channel's
@@ -55,7 +53,7 @@ an event or a sweep, is waited for with a deadline, never read once.
 
 ### What it covers
 
-61 scenarios. By area:
+60 scenarios. By area:
 
 | Area | Scenarios |
 | --- | --- |
@@ -64,7 +62,7 @@ an event or a sweep, is waited for with a deadline, never read once.
 | Tasks | defaults; every documented refusal of create and batch; list filters and pages; claim, renew, complete; claim refusals; a claim race of 12; the concurrency limit under a race of 10; fail and attempts; release; budget; block and unblock; assign; pass; preempt, cancel, reopen; needs across channels, and 20 dependents whose two needs complete at once; set needs; checks; a person's tasks; the attempt token's reach |
 | Rule 11 | a blocked task's question and the person's answer, sent twice with one key, are both in the thread the next claim reads, once each; a refused block posts nothing |
 | Fencing | an ended claim's token on each holder route, after a release and after a preempt, gets 409 `stale_claim` and changes nothing; the agent's own token is not the holder; a complete racing a preempt |
-| Clocks | start (and a busy agent's task left alone), lease, renewal through three leases, attempt, deadline on a claimed and a ready task, the inbox's pass |
+| Clocks | start (and a busy agent's task left alone), lease, renewal through three leases, attempt, deadline on a claimed and a ready task; a named task its agent did not start goes back to its author |
 | Access | every route without a token is 401; a signed-in stranger gets what the route table says; no method outside the table answers; `/can` |
 | Hostile input | wrong types, unknown fields, no body, bad JSON and UTF-8, JSON 10,000 levels deep, bad cursors and limits; channel names with capitals, accents, emoji, right-to-left marks, spaces, NUL, empty and long segments; bad idempotency keys; garbage and 64 KB tokens |
 
@@ -230,16 +228,15 @@ process:
   (`STAFET_LEASE_SECS`), so expiry happens many times in a run.
 - Two `stafet runner start` processes, 4 slots each, no isolation, hosting
   24 scripted agents (`agent:e2/a00` to `a23`), 2 claims each at most.
-- Two `stafet helper start` processes, each with the inbox (rules), the
-  feed (a scripted decider that links each post to at most one open task)
-  and the sender, which posts `task.completed` and `task.blocked` events
+- Two `stafet helper start` processes, each with the ranker (rules: each
+  agent wants tasks labeled `route: aNN`) and the sender, which posts `task.completed` and `task.blocked` events
   under `e2` to a receiver in the harness.
 - 300 tasks in four channels, posted over about 100 s: plain ones; ones
   that fail once and then pass; ones that always fail; ones whose agent
-  passes them; ones posted with no `for`, which the inbox routes by label;
+  passes them; ones posted with no `for`, which the ranker offers by label;
   ones that `need` one or two earlier tasks in other channels; slow ones
   that outlive two leases and need their renewals. Also 30 plain posts for
-  the feed, and 40 deliveries to an inbound hook, each sent twice, some at
+  the ranker, and 40 deliveries to an inbound hook, each sent twice, some at
   once.
 - A scripted agent is a shell script. It reads its claim's epoch from the
   board, appends what it does to a ledger file outside Stafet (start,
@@ -267,7 +264,7 @@ seeds, 1 to 5; each must pass in all five.
 | F3 | No accepted write from a stale holder | A reply `epoch=E` by the agent, or a settle event with epoch E by the agent, that is outside the span from `task.claimed` at E to the event that ended E | 0 |
 | F4 | Each completed task has exactly one accepted completion | `task.completed` events per task, and `done` lines the ledger marks accepted | exactly 1 for completed tasks, 0 for the rest |
 | F5 | Every webhook event arrives at least once, and once after dedupe | Events of the subscription's kinds under `e2` in the database, against `webhook-id`s the receiver got | 0 missing; after dedupe, the same set |
-| F6 | Every feed entry at most once | Messages in `feed/` per (post, task) | 0 pairs with more than one |
+| F6 | Every feed item at most once | `feed_items` per (agent, post, kind) | 0 with more than one |
 | F7 | A hook delivered twice makes one message | Messages by `hook:e2in` per delivery ID | exactly 1 each |
 | F8 | No orphan agent process | Processes whose arguments carry the run's marker, 15 s after the runners stop | 0 |
 
@@ -418,6 +415,106 @@ wake-up note under Faults).
 Not shown: separate machines for the server, Postgres and the generator;
 more than two copies; WAN latency; claims filtered by labels; and the
 time a backlog of events takes to drain.
+
+## Compared with Vercel's board
+
+E7: the same work on both, on one machine, from one load generator.
+
+### Setup
+
+`e7_compare` runs each system as its own process on a Postgres 17 cluster of
+its own, behind the harness's relay, and drives it over its HTTP API:
+
+| Name | What runs |
+| --- | --- |
+| `stafet` | release build of `stafet serve`, one copy |
+| `board-pg` | Vercel's board on `postgres()`, one Node process |
+| `board-pg4` | the same, four Node processes on one database |
+| `board-sqlite` | Vercel's board on `local()`, what `vb serve` runs |
+
+The board is `BOARD_DIST`'s build. It is served by
+`crates/stafet-experiments/board/serve.mjs` with a verifier that compares
+one token, so it pays nothing for checking signatures. Stafet looks its API
+keys up in Postgres on each request, as it always does. Both use their
+default pools: 20 connections a process for Stafet, 10 for the board.
+
+### Hypotheses, written before the first run
+
+| # | Hypothesis | Wrong if |
+| --- | --- | --- |
+| C1 | A waiting worker gets a new task sooner on Stafet. The board looks again every 100 ms to 1 s; Stafet wakes the waiter | the board's median at 5 tasks a second is under 3 times Stafet's |
+| C2 | Stafet finishes at least 10 times the tasks a second from a full queue, since a board's writes all wait for one log | the ratio is under 10 |
+| C3 | More board processes do not help for the same reason | four finish over 1.5 times what one does |
+| C4 | Both keep every write they acknowledged through `kill -9` | either loses one |
+| C5 | One request at a time, the two are close: within 5 times | any operation differs by more |
+| C6 | Idle workers cost the board more, since each one polls | the board's CPU for 500 waiting claims is under 3 times Stafet's |
+
+### Results
+
+17 December 2026, the machine above, on power and awake, with other desktop
+programs open. Board 0.87.1 from npm, the newest that day. Mean ± 95%
+interval over 3 runs; 2 runs for 50 tasks a second.
+
+One client, one request at a time, median in milliseconds:
+
+| Operation | Stafet | Board, Postgres | Board, SQLite |
+| --- | --- | --- | --- |
+| Post a message | 0.60 ± 0.03 | 5.3 ± 1.3 | 1.8 ± 0.1 |
+| Read it | 0.43 ± 0.03 | 2.9 ± 0.8 | 0.9 ± 0.1 |
+| Make a task | 0.98 ± 0.03 | 6.6 ± 1.6 | 2.4 ± 0.1 |
+| Claim it | 1.33 ± 0.07 | 9.6 ± 1.8 | 3.0 ± 0.1 |
+| Complete it | 1.25 ± 0.03 | 6.9 ± 2.2 | 2.3 ± 0.2 |
+
+Under load:
+
+| | Stafet | Board, Postgres | Board, SQLite |
+| --- | --- | --- | --- |
+| A waiting worker gets a task, 5 a second: median, p99 | 4 ms, 7 ms | 530 ms, 1.0 s | 516 ms, 1.0 s |
+| The same, 50 a second | 1.6 ms, 3 ms | overloaded | 101 ms, 368 ms |
+| Tasks finished a second, full queue, 1 worker | 137 ± 3 | 45 ± 5 | 90 ± 10 |
+| 3 workers | 331 ± 73 | 28 ± 5 | 95 ± 2 |
+| 10 workers | 784 ± 28 | 13 ± 1 | 94 ± 9 |
+| 10 workers, four processes | not run | 13 ± 5 | cannot |
+| Requests refused, 10 workers, in 20 s | 0 | 201 ± 26 | 0 |
+| 500 idle waiting claims: server CPU, Postgres CPU | 0.6%, 0.9% | 17%, 75% | 16%, none |
+| Server memory, 10 workers | 19 MB | 259 MB | 268 MB |
+| `kill -9`: acknowledged posts lost | 0 of 66,985 | 0 of 2,582 | 0 of 9,756 |
+| Writing again after `kill -9` | 58 ms | 6.1 s | 0.9 s |
+
+The full queue was 20,000 tasks for Stafet and 1,500 for the board, which
+fills slower. That is in the board's favour.
+
+| # | Verdict |
+| --- | --- |
+| C1 | Held: 130 times |
+| C2 | Held on Postgres (61 times), **wrong on SQLite** (8 times) |
+| C3 | Held: four processes finish no more than one |
+| C4 | Held: neither lost one |
+| C5 | **Wrong**: 5.6 to 8.9 times on Postgres. On SQLite 1.8 to 3.0 |
+| C6 | Held: 28 times |
+
+Why the board slows down with more workers: each task write lands only if
+nothing else has landed on the whole board since it looked. Writers that
+lose look again, up to 10 times, and then answer 503 `unavailable`.
+
+### What was wrong with the first run
+
+It had the board on Postgres finishing 1.7 tasks a second. The harness did
+not ask again when a completion was refused, and the tables had been filled
+moments before and had no statistics. Both were changed, for both systems
+(`vacuum analyze` before the clock starts), and the board went to 13. As a
+control, the board's own SDK in one process, with no harness or HTTP and a
+queue for each worker, finished 51 a second with one worker and 18 with ten,
+or 24 with a pool of 50 connections, with the same refusals.
+
+The same change took Stafet from 1,329 to 784. With statistics, Postgres
+picks another index for the claim's query and sorts every ready task of the
+agent to take 16. `assignee = any($1)` keeps it from reading `tasks_ready` in
+order. On 2,000 ready tasks for an agent the query takes 0.90 ms, and 0.03 ms
+as a lateral join per agent. Not changed yet.
+
+Not shown: the board Vercel hosts; the board on Vercel Queues; separate
+machines; and signature checks, which the board was spared.
 
 ## Secret theft
 

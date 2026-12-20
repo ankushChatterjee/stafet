@@ -34,8 +34,6 @@ pub use world::{Actor, World};
 pub enum Need {
     /// A lease short enough to wait out: the server's is read from a claim.
     ShortLease,
-    /// Acts as `agent:inbox`, which a running helper would race for.
-    Inbox,
     /// Runs with nothing else running, because it measures time.
     Alone,
 }
@@ -44,7 +42,6 @@ impl fmt::Display for Need {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::ShortLease => "short_lease",
-            Self::Inbox => "inbox",
             Self::Alone => "alone",
         })
     }

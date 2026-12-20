@@ -8,6 +8,7 @@ pub mod edges;
 pub mod identity;
 pub mod log;
 pub mod meta;
+pub mod route;
 pub mod routes;
 pub mod secrets;
 pub mod tasks;

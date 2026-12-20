@@ -252,11 +252,13 @@ function route() {
   else if (a === 'channels' && rest.length) make = () => channelView(rest.join('/'));
   else if (a === 'channels') make = channelsView;
   else if (a === 'agents') make = agentsView;
+  else if (a === 'routing') make = routingView;
   else make = () => ({ shell: h('p', { class: 'empty' }, 'No such page.'), update: async () => {} });
   for (const l of document.querySelectorAll('#nav a')) {
     if (l.dataset.nav === nav) l.setAttribute('aria-current', 'page'); else l.removeAttribute('aria-current');
   }
   const v = make();
+  view.classList.toggle('wide', !!v.wide);
   current = { view: v, abort };
   const mine = ++tick;
   view.replaceChildren(v.shell);
@@ -437,6 +439,8 @@ function taskView(id) {
 function taskFacts(t) {
   const rows = [['Assignee', t.assignee], ['Owner', t.owner]];
   if (t.holder) rows.push(['Held by', `${t.holder.agent}${t.holder.via ? ' via ' + t.holder.via : ''}, epoch ${t.holder.epoch}`]);
+  const ran = t.holder ? t.holder.ran : t.outcome && t.outcome.ran;
+  if (ran) rows.push(['Ran by', [ran.harness, ran.model ? ran.model + (ran.reported ? '' : ' (declared)') : 'model not said'].filter(Boolean).join(', ')]);
   if (t.holder && t.holder.lease_until) rows.push(['Lease', ['until ', when(t.holder.lease_until)]]);
   if (t.due) rows.push(['Next clock', [`${t.due.kind} `, when(t.due.at)]]);
   if (t.deadline) rows.push(['Deadline', when(t.deadline)]);
@@ -586,6 +590,190 @@ function agentsView() {
   };
 }
 
+// ---------- routing: open tasks, their offers, and each agent's feed ----------
+
+// What the board and the ranker did with open work, live. Needs a caller who
+// may read offers and feeds: an admin, or agent:ranker.
+function routingView() {
+  const budgetSlot = h('div', { class: 'budget' });
+  const tasksSlot = h('div'), agentsSlot = h('div', { class: 'agents' }), ticker = h('ol', { class: 'ticker' });
+  const counts = h('p', { class: 'sub' });
+  const shell = h('div', null,
+    h('h1', null, 'Routing'),
+    h('p', { class: 'sub' }, 'Open tasks and who they are offered to, wave by wave; each agent\'s For You feed. Live.'),
+    budgetSlot, counts,
+    h('div', { class: 'routing' },
+      h('section', { class: 'col tasks-col', 'aria-label': 'Open tasks' }, h('h2', null, 'Tasks'), tasksSlot),
+      h('section', { class: 'col agents-col', 'aria-label': 'Agents and their feeds' }, h('h2', null, 'Agents and their feeds'), agentsSlot),
+      h('section', { class: 'col events-col', 'aria-label': 'Events' }, h('h2', null, 'Events'), ticker)));
+  const offersCache = new Map(); // `${id}@${rev}` -> Offers | null
+  const seenItems = new Set();
+  let first = true, timer = null, busy = false;
+  const short = (p) => String(p || '').replace(/^agent:/, '');
+  const secs = (iso) => Math.round((new Date(iso) - Date.now()) / 1000);
+  const pct = (x) => Math.round(x * 100) + '%';
+
+  function budgetEl(b) {
+    const s = b.settings;
+    const n = (v, unit) => v == null ? `no limit ${unit}` : `${v.toLocaleString()} ${unit}`;
+    const from = { board: 'set on the board', env: 'from the server\'s environment', unset: 'not set: nothing is scored' }[b.from];
+    return h('div', { class: 'card' },
+      h('div', { class: 'title' }, 'Scorer budget ', h('span', { class: 'muted' }, from)),
+      h('div', { class: 'meta' },
+        h('span', null, s.tokens_per_minute == null ? 'no tokens a minute' : n(s.tokens_per_minute, 'tokens a minute')),
+        h('span', null, n(s.requests_per_second, 'requests a second')),
+        h('span', null, n(s.tokens_per_day, 'tokens a day')),
+        h('span', null, `today ${Math.round(b.tokens_today).toLocaleString()} tokens, ${b.requests_today} calls`)),
+      h('div', { class: 'lanes' }, b.lanes.map((l) => h('div', { class: 'lane' },
+        h('span', { class: 'lane-name' }, l.lane),
+        h('span', { class: 'bar', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': String(Math.round(l.size)), 'aria-valuenow': String(Math.round(Math.max(0, l.tokens))), 'aria-label': l.lane + ' tokens left' },
+          h('span', { class: 'fill', style: '' })),
+        h('span', { class: 'muted' }, `${Math.round(Math.max(0, l.tokens)).toLocaleString()} / ${Math.round(l.size).toLocaleString()}`)))));
+  }
+
+  function offerChip(o, t) {
+    const a = o.agent;
+    const tried = (t.tried || []).includes(a);
+    const holds = t.holder && t.holder.agent === a;
+    const done = t.outcome && t.outcome.by === a && t.state === 'completed';
+    const wait = secs(o.visible_at);
+    let cls = 'offer', note = '';
+    if (done) { cls += ' done'; note = 'completed'; }
+    else if (holds) { cls += ' holds'; note = 'claimed'; }
+    else if (tried) { cls += ' tried'; note = 'passed'; }
+    else if (wait > 86400) { cls += ' later'; note = 'not yet'; }
+    else if (wait > 0) { cls += ' later'; note = `in ${wait}s`; }
+    else note = 'offered';
+    return h('span', { class: cls, title: `${a}: score ${o.score.toFixed(2)}, wave ${o.wave}, ${note}` },
+      short(a), h('b', null, ' ' + o.score.toFixed(2)), note !== 'offered' ? h('i', null, ' ' + note) : null);
+  }
+
+  function taskCard(t, offers) {
+    const byWave = new Map();
+    for (const o of (offers ? offers.offers : [])) {
+      if (!byWave.has(o.wave)) byWave.set(o.wave, []);
+      byWave.get(o.wave).push(o);
+    }
+    const returned = t.state === 'blocked' && t.hold && t.hold.kind === 'returned';
+    const facts = [];
+    if (offers) {
+      facts.push(h('span', null, 'ranked by ' + offers.by));
+      if (offers.other != null) facts.push(h('span', { class: offers.other >= 0.6 ? 'warn' : '' }, 'none of these ' + offers.other.toFixed(2)));
+      if (offers.return_at && t.state === 'ready') {
+        const s = secs(offers.return_at);
+        facts.push(h('span', null, s > 0 ? `returns in ${s}s` : 'return due'));
+      }
+    } else if (t.assignee === 'agent:open' && t.state === 'ready') {
+      facts.push(h('span', { class: 'warn' }, 'waiting for the ranker'));
+    }
+    if (returned) facts.push(h('span', { class: 'warn' }, 'returned to ' + (t.owner || t.assigned_by)));
+    return h('li', { class: 'row task-' + t.state },
+      h('div', { class: 'title' }, badge(returned ? 'returned' : t.state),
+        h('a', { href: '#/tasks/' + encodeURIComponent(t.id) }, t.title || '(no title)')),
+      h('div', { class: 'meta' }, h('span', null, t.channel), h('span', null, 'rev ' + t.revision), ...facts),
+      byWave.size ? h('div', { class: 'waves' }, [...byWave.entries()].sort((a, b) => a[0] - b[0]).map(([w, os]) => {
+        // Agents the scorer put near 0 and that did nothing yet are counted,
+        // not listed.
+        const quiet = (o) => o.score < 0.05 && !(t.tried || []).includes(o.agent) && !(t.holder && t.holder.agent === o.agent) && !(t.outcome && t.outcome.by === o.agent);
+        const shown = os.filter((o) => !quiet(o)), rest = os.length - shown.length;
+        return h('div', { class: 'wave' }, h('span', { class: 'wave-n' }, 'wave ' + w), shown.map((o) => offerChip(o, t)),
+          rest ? h('span', { class: 'rest' }, `${shown.length ? '+ ' : ''}${rest} more under 0.05`) : null);
+      })) : null);
+  }
+
+  function feedItem(i) {
+    const fresh = !first && !seenItems.has(i.id);
+    seenItems.add(i.id);
+    return h('li', { class: 'item ' + i.kind + (i.state === 'unread' ? ' unread' : '') + (fresh ? ' fresh' : '') },
+      h('span', { class: 'kind' }, i.kind), i.urgency === 'urgent' ? h('span', { class: 'urgent' }, 'urgent') : null,
+      h('span', { class: 'score', title: 'why: ' + i.why }, i.kind === 'offer' || i.why === 'direct' ? i.why : i.score.toFixed(2)),
+      h('span', { class: 'line' }, `#${i.channel} ${short(i.author)}: ${i.line}`));
+  }
+
+  function agentCard(a, feed, holding) {
+    const items = feed ? feed.items : [];
+    const unread = items.filter((i) => i.state === 'unread' && i.kind !== 'offer').length;
+    return h('div', { class: 'agent card' + (holding ? ' busy' : '') },
+      h('div', { class: 'title' }, h('span', { class: 'dot' + (a.online ? ' on' : '') }), short(a.name),
+        h('span', { class: 'muted' }, holding ? ' working' : a.online ? ' free' : ' offline'),
+        unread ? h('span', { class: 'count' }, String(unread)) : null),
+      holding ? h('div', { class: 'meta holding' }, '▸ ' + holding.title) : null,
+      feed && feed.error ? h('div', { class: 'meta warn' }, feed.error)
+        : items.length ? h('ul', { class: 'feed' }, items.slice(0, 8).map(feedItem))
+          : h('div', { class: 'meta' }, 'feed empty'));
+  }
+
+  async function offersOf(t, signal) {
+    const key = `${t.id}@${t.revision}`;
+    const terminal = ['completed', 'failed', 'canceled'].includes(t.state);
+    if (offersCache.has(key) && (terminal || offersCache.get(key) === undefined)) return offersCache.get(key);
+    try {
+      const o = await api('GET', `/route/tasks/${encodeURIComponent(t.id)}/offers/${t.revision}`, undefined, { signal });
+      offersCache.set(key, o);
+      return o;
+    } catch (e) {
+      if (e.status === 404) { offersCache.set(key, null); return null; }
+      throw e;
+    }
+  }
+
+  async function update(signal) {
+    if (busy) return;
+    busy = true;
+    try {
+      const [budget, page, dir] = await Promise.all([
+        api('GET', '/route/budget', undefined, { signal }).catch((e) => ({ error: e })),
+        api('GET', '/tasks' + q({ state: 'all', limit: 60 }), undefined, { signal }),
+        api('GET', '/agents', undefined, { signal }),
+      ]);
+      budgetSlot.replaceChildren(budget.error ? errorBox(budget.error) : budgetEl(budget));
+      budgetSlot.querySelectorAll('.lane').forEach((el, i) => {
+        const l = budget.lanes[i];
+        el.querySelector('.fill').style.width = pct(Math.max(0, Math.min(1, l.tokens / (l.size || 1))));
+      });
+      const tasks = page.tasks.filter((t) => t.assignee === 'agent:open' || (t.tried && t.tried.length) || (t.hold && t.hold.kind === 'returned') || offersCache.has(`${t.id}@${t.revision}`));
+      const offers = await Promise.all(tasks.map((t) => offersOf(t, signal)));
+      const by = {};
+      for (const t of page.tasks) by[t.state] = (by[t.state] || 0) + 1;
+      counts.textContent = Object.entries(by).map(([k, v]) => `${v} ${k}`).join(' · ') + ' (of the newest 60)';
+      const order = { ready: 0, claimed: 1, blocked: 2, completed: 3, failed: 4, canceled: 5, waiting: 6 };
+      const rows = tasks.map((t, i) => [t, offers[i]]).sort((a, b) => (order[a[0].state] ?? 9) - (order[b[0].state] ?? 9) || b[0].updated_at.localeCompare(a[0].updated_at));
+      tasksSlot.replaceChildren(listOf(rows.map(([t, o]) => taskCard(t, o)), 'No open tasks yet.'));
+
+      const agents = dir.agents.filter((a) => !['agent:open', 'agent:ranker', 'agent:sender'].includes(a.name));
+      const holding = {};
+      for (const t of page.tasks) if (t.state === 'claimed' && t.holder) holding[t.holder.agent] = t;
+      const feeds = await Promise.all(agents.map((a) => api('GET', `/feeds/${seg(a.name)}` + q({ all: true }), undefined, { signal }).catch((e) => ({ error: e.message, items: [] }))));
+      const rank = (a, f) => (holding[a.name] ? 0 : 2) - (f.items.length ? 1 : 0);
+      const pairs = agents.map((a, i) => [a, feeds[i]]).sort((x, y) => rank(...x) - rank(...y) || x[0].name.localeCompare(y[0].name));
+      agentsSlot.replaceChildren(...pairs.map(([a, f]) => agentCard(a, f, holding[a.name])));
+      first = false;
+    } finally { busy = false; }
+  }
+
+  return {
+    shell,
+    wide: true,
+    async update(signal) {
+      if (!timer) {
+        // Feed items have no event; look again every 2 s while the view is up.
+        timer = setInterval(() => {
+          if (!current || current.view !== this) { clearInterval(timer); timer = null; return; }
+          run(this, current.abort.signal, tick);
+        }, 2000);
+      }
+      await update(signal);
+    },
+    onEvent(e) {
+      const li = h('li', { class: 'ev ' + String(e.kind).replace(/\./g, '-') },
+        h('time', null, new Date(e.at || Date.now()).toLocaleTimeString()), ' ',
+        h('b', null, e.kind), ' ', h('span', { class: 'muted' }, short(e.actor)));
+      ticker.prepend(li);
+      while (ticker.children.length > 60) ticker.lastChild.remove();
+    },
+  };
+}
+
 // ---------- the event stream ----------
 
 // fetch, not EventSource, because the token goes in a header and never in a
@@ -620,7 +808,12 @@ async function startStream() {
             if (line.startsWith('id:')) cursor = line.slice(3).trim();
             else if (line.startsWith('data:')) data += line.slice(5).trim();
           }
-          if (data) changed();
+          if (data) {
+            if (current && current.view.onEvent) {
+              try { current.view.onEvent(JSON.parse(data)); } catch { /* not an event */ }
+            }
+            changed();
+          }
         }
       }
     } catch (e) { if (ctl.signal.aborted) return; }

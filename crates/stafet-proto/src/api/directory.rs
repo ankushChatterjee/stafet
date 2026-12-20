@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, AgentCard, AgentRun, AgentSource, Limits, Principal};
+use crate::{Agent, AgentCard, AgentRun, AgentSource, Limits, Principal, Want};
 
 /// `PUT /agents/{name}`: registers or replaces an agent's declaration.
 /// `takes_from` becomes `instruct` grants.
@@ -13,6 +13,8 @@ pub struct PutAgent {
     pub card: AgentCard,
     #[serde(default)]
     pub takes_from: Vec<Principal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wants: Vec<Want>,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]

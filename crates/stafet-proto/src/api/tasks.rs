@@ -20,7 +20,7 @@ pub struct CreateTask {
     #[serde(default)]
     pub title: Option<String>,
     pub text: String,
-    /// The assignee; `agent:inbox` when left out.
+    /// The assignee; open to offers (`agent:open`) when left out.
     #[serde(default, rename = "for")]
     pub assignee: Option<Principal>,
     #[serde(default)]
@@ -189,6 +189,11 @@ pub struct ClaimRequest {
     pub labels: Labels,
     #[serde(default)]
     pub wait: Option<u64>,
+    /// What runs the attempt, when the caller knows. See [`crate::Ran`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// All three are `None` when nothing was ready.
@@ -211,6 +216,11 @@ pub struct RenewRequest {
     pub spent_usd: Option<f64>,
     #[serde(default)]
     pub progress: Option<String>,
+    /// What runs the attempt, when the caller knows. See [`crate::Ran`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A renewal that ends the claim, or one for a claim already ended, is
@@ -229,7 +239,7 @@ pub struct CheckResult {
 }
 
 /// `POST /tasks/{id}/complete`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompleteRequest {
     pub text: String,
@@ -237,6 +247,48 @@ pub struct CompleteRequest {
     pub data: Option<Value>,
     #[serde(default)]
     pub check: Option<CheckResult>,
+    /// On by default: refuse (409 `conflict`) while the holder's feed has
+    /// unread posts about this task that came during the attempt. The
+    /// refusal carries them, whole, and marks them read, so completing
+    /// again goes through. `false` completes at once and lists them.
+    #[serde(default = "yes")]
+    pub if_read: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for CompleteRequest {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            data: None,
+            check: None,
+            if_read: true,
+        }
+    }
+}
+
+/// What `POST /tasks/{id}/complete` answers: the task, and the posts about
+/// it that the holder's feed got during the attempt, read or not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Completed {
+    #[serde(flatten)]
+    pub task: Task,
+    #[serde(default)]
+    pub posts: Vec<crate::api::route::FeedItem>,
+}
+
+/// `POST /tasks/{id}/amend`: the agent that completed or failed a task
+/// changes its result. The task stays as it is; the old result stays in
+/// the log.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmendRequest {
+    pub text: String,
+    #[serde(default)]
+    pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

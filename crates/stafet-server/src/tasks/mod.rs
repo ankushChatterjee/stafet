@@ -1,5 +1,6 @@
-//! Tasks: a thread whose root is a piece of work, claimed by its one
-//! assignee on a lease. The rules are `stafet_core::task`; this feature
+//! Tasks: a thread whose root is a piece of work, claimed on a lease by
+//! the agent it is for, or, when it is open (`agent:open`), by the first
+//! agent the route feature lets take it. The rules are `stafet_core::task`; this feature
 //! loads what a rule needs, calls it and stores the answer. See
 //! `docs/04_tasks.md` and `docs/05_clocks.md`.
 
@@ -88,10 +89,11 @@ impl Default for Tasks {
     }
 }
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "tasks, needs",
-    sql: r#"
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "tasks, needs",
+        sql: r#"
 create table tasks (
     id          uuid primary key references messages (id),
     channel     text collate "C" not null,
@@ -133,7 +135,47 @@ create table task_needs_done (
     task uuid primary key references tasks (id)
 );
 "#,
-}];
+    },
+    Migration {
+        number: 2,
+        name: "revisions",
+        sql: r#"
+-- A copy of the body's revision: offers belong to one.
+alter table tasks add column revision bigint not null default 1;
+"#,
+    },
+];
+
+/// Returns a ready task to its author, as the board, in `tx`, which holds
+/// its channel. Says why in its thread, since the thread is what its
+/// author reads next.
+pub async fn return_ready(
+    tx: &mut stafet_kernel::Tx,
+    t: &stafet_proto::Task,
+    reason: String,
+) -> Result<stafet_proto::Task> {
+    let c = store::rule_ctx(tx, t, None, Settings::default().lease_secs, None).await?;
+    let tr = stafet_core::apply(
+        t,
+        stafet_core::Command::Return {
+            reason: reason.clone(),
+        },
+        &c,
+    )
+    .map_err(store::refused)?;
+    store::save(tx, &tr.task).await?;
+    let system = stafet_kernel::Actor::system();
+    store::append(tx, &system, &tr.task, &tr.events).await?;
+    let m = crate::log::NewMessage {
+        text: format!("returned: {reason}"),
+        data: Some(serde_json::json!({ "action": "returned" })),
+        thread: Some(t.id),
+        ..Default::default()
+    };
+    crate::log::post_message(tx, &system, &t.channel, m).await?;
+    store::after(tx, t, &tr.task, c.now).await?;
+    Ok(tr.task)
+}
 
 impl Feature for Tasks {
     fn name(&self) -> &'static str {

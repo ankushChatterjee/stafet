@@ -31,6 +31,27 @@ test('a task that goes back is timed again from when it was ready again', () => 
   assert.equal(m.runs.length, 0);
 });
 
+test('each attempt counts for what it really ran on', () => {
+  const m = new Model();
+  const declared = { harness: 'h', model: 'big', reported: false };
+  const real = { harness: 'h', model: 'small', reported: true };
+  m.apply(event('task.created', 'msg_1', 0, { state: 'ready', assignee: 'agent:a' }));
+  m.apply(event('task.claimed', 'msg_1', 1, { state: 'claimed', epoch: 1, assignee: 'agent:a', ran: declared }));
+  m.apply(event('task.running', 'msg_1', 2, { state: 'claimed', epoch: 1, assignee: 'agent:a', ran: real }));
+  assert.deepEqual([m.tasks.get('msg_1').ran, m.ran.get('agent:a')], [real, real]);
+  m.apply(event('task.expired', 'msg_1', 5, { state: 'ready', epoch: 1 }));
+  m.apply(event('task.claimed', 'msg_1', 6, { state: 'claimed', epoch: 2, ran: declared }));
+  m.apply(event('task.completed', 'msg_1', 16, { state: 'completed', epoch: 2 }));
+  m.apply(event('task.created', 'msg_2', 20, { state: 'ready' }));
+  m.apply(event('task.claimed', 'msg_2', 21, { state: 'claimed', epoch: 1 }));
+  assert.equal(m.tasks.get('msg_2').ran, null);
+  m.apply(event('task.blocked', 'msg_2', 22, { state: 'blocked', epoch: 1 }));
+  const row = (r) => [r.model, r.reported, r.completed, r.failed, r.other, r.run];
+  assert.deepEqual(m.models(T0 + 30_000, 1).map(row).sort(), [[null, false, 0, 0, 1, null], ['big', false, 1, 0, 0, 10_000], ['small', true, 0, 1, 0, null]].sort());
+  assert.deepEqual(m.models(T0 + 2 * 3_600_000, 1), []);
+  assert.deepEqual(m.pickups.length, 3);
+});
+
 test('an event that comes twice counts once', () => {
   const m = new Model();
   const e = event('message.posted', 'msg_1', 0);

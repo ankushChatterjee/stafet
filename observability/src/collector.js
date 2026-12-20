@@ -137,7 +137,9 @@ export class Collector extends EventEmitter {
   people() {
     const seen = this.model.actors;
     const known = new Set(this.agents.map((a) => a.name));
-    const brief = (name, a) => ({ name, online: a?.online ?? null, claimed: a?.claimed ?? null, limit: a?.limits?.concurrent ?? null, about: a?.card?.description ?? null, last: seen.get(name) ?? null });
+    // What it declares, until an attempt has said what it ran on.
+    const declared = (run) => run && { harness: run.harness ?? 'command', model: run.model ?? null, reported: false };
+    const brief = (name, a) => ({ name, ran: this.model.ran.get(name) ?? declared(a?.run) ?? null, online: a?.online ?? null, claimed: a?.claimed ?? null, limit: a?.limits?.concurrent ?? null, about: a?.card?.description ?? null, last: seen.get(name) ?? null });
     return [
       ...this.agents.map((a) => brief(a.name, a)),
       ...[...seen.keys()].filter((n) => n.startsWith('agent:') && n !== SERVER && !known.has(n)).slice(-200).map((n) => brief(n)),

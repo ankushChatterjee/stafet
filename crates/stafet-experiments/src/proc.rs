@@ -138,3 +138,27 @@ pub fn usage(pid: i32) -> Option<(f64, u64)> {
     }
     Some((secs, rss * 1024))
 }
+
+/// CPU seconds of the server and of every Postgres process of the cluster.
+pub fn cpu(server: i32, pg_dir: &Path) -> (f64, u64, f64) {
+    let (s_cpu, s_rss) = usage(server).unwrap_or((0.0, 0));
+    let pids = std::process::Command::new("pgrep")
+        .args(["-f", &pg_dir.display().to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let mut pg = 0.0;
+    for p in pids.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
+        pg += usage(p).map_or(0.0, |u| u.0);
+        // The postmaster's children: backends and workers.
+        let kids = std::process::Command::new("pgrep")
+            .args(["-P", &p.to_string()])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        for k in kids.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
+            pg += usage(k).map_or(0.0, |u| u.0);
+        }
+    }
+    (s_cpu, s_rss, pg)
+}

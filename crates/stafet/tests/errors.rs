@@ -117,6 +117,43 @@ async fn a_claim_that_ended_says_so_and_is_forgotten() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claim_whose_token_lapsed_is_an_ended_claim_not_a_sign_in() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let agent = agent_machine(&p, &s, "echo").await;
+    let id = id_of(
+        &p.run(&[
+            "--json",
+            "task",
+            "new",
+            "demo",
+            "x",
+            "--for",
+            "agent:demo/echo",
+        ])
+        .await
+        .ok(),
+    );
+    agent.run(&["task", "claim"]).await.ok();
+    // The board no longer knows the kept claim's token, as when its lease
+    // ran out while the agent worked (a token the board never minted
+    // answers the same 401).
+    let file = agent.state().join("claims").join(format!("{id}.json"));
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept["token"] = "stf_t_lapsed".into();
+    std::fs::write(&file, kept.to_string()).unwrap();
+
+    let o = agent.run(&["--json", "task", "done", &id, "late"]).await;
+    assert_eq!(o.code, 1, "{}", o.all());
+    let e = &o.err_json()["error"];
+    assert_eq!(e["reason"], "stale_claim", "{}", o.stderr);
+    let ways = e["ways"].to_string();
+    assert!(ways.contains("task claim --id"), "{ways}");
+    assert!(!ways.contains("login"), "not a sign-in problem: {ways}");
+    assert!(!file.exists(), "the ended claim is forgotten");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_server_is_an_error_with_a_way_out() {
     let m = Machine::new()
         .with("STAFET_URL", "http://127.0.0.1:9")

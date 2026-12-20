@@ -1,4 +1,0 @@
-# The demo's routing: by label, in channel demo.
-rules:
-  - { channel: demo, labels: { kind: review }, assign: agent:demo/reviewer }
-  - { channel: demo, labels: { kind: echo }, assign: agent:demo/echo }

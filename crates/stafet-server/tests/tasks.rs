@@ -91,7 +91,7 @@ async fn a_stale_holder_is_refused_on_every_holder_route_and_on_replies() {
         ("release", json!({})),
         ("pass", json!({"reason": "x"})),
         ("block", json!({"kind": "question", "text": "x"})),
-        ("assign", json!({"to": "agent:inbox"})),
+        ("assign", json!({"to": "agent:fixer"})),
     ];
     for (action, body) in &routes {
         let r = act(&old, &id, action, body.clone()).await;
@@ -150,8 +150,8 @@ async fn an_attempt_token_manages_nothing_and_claims_nothing() {
 #[tokio::test]
 async fn assigning_checks_instruct_against_whoever_assigns() {
     let s = server(300).await;
-    agent(&s, "fixer", &["user:ada", "agent:inbox"], 1).await;
-    agent(&s, "private", &["user:ada"], 1).await;
+    agent(&s, "fixer", &["user:ada"], 1).await;
+    agent(&s, "private", &["user:cy"], 1).await;
     let ada = poster(&s, "user:ada", "web").await;
     let bob = poster(&s, "user:bob", "web").await;
     let r = bob
@@ -161,14 +161,18 @@ async fn assigning_checks_instruct_against_whoever_assigns() {
         )
         .await;
     assert_eq!(r.status, 403, "{:?}", r.body);
-    // Anyone may give the inbox a task, and the inbox's claim may assign.
-    let id = create(&bob, "web", "agent:inbox").await;
-    let inbox = s.caller("agent:inbox").await;
-    let (_, triage) = claim(&s, &inbox, json!({})).await.unwrap();
-    let r = act(&triage, &id, "assign", json!({"to": "agent:private"})).await;
-    assert_eq!(r.status, 403, "the inbox may not instruct private");
+    // Anyone who may post may open a task to offers.
+    let r = bob
+        .post("/tasks", &json!({"channel": "web", "text": "x"}))
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    assert_eq!(r.body["assignee"], "agent:open");
+    let id = r.body["id"].as_str().unwrap().to_owned();
+    s.grant("user:ada", Verb::Manage, "channel:web").await;
+    let r = act(&ada, &id, "assign", json!({"to": "agent:private"})).await;
+    assert_eq!(r.status, 403, "ada may not instruct private: {:?}", r.body);
     let r = act(
-        &triage,
+        &ada,
         &id,
         "assign",
         json!({"to": "agent:fixer", "reason": "build"}),
@@ -179,13 +183,12 @@ async fn assigning_checks_instruct_against_whoever_assigns() {
         (r.body["assignee"].as_str(), r.body["state"].as_str()),
         (Some("agent:fixer"), Some("ready"))
     );
-    assert_eq!(r.body["attempts"], 0, "the inbox's attempt is given back");
-    // The owner may assign too; to "person" means the channel's person.
+    // To "person" means the channel's person.
     let r = act(&ada, &id, "assign", json!({"to": "person"})).await;
     assert_eq!(r.code(), "conflict", "no person yet: {:?}", r.body);
     ada.put("/channels/web/settings", &json!({"person": "user:ada"}))
         .await;
-    let r = act(&bob, &id, "assign", json!({"to": "person"})).await;
+    let r = act(&ada, &id, "assign", json!({"to": "person"})).await;
     assert_eq!(r.body["assignee"], "user:ada", "{:?}", r.body);
     // A person finishes without claiming.
     let r = act(&ada, &id, "complete", json!({"text": "done by hand"})).await;
@@ -193,14 +196,13 @@ async fn assigning_checks_instruct_against_whoever_assigns() {
 }
 
 #[tokio::test]
-async fn passing_goes_around_until_nobody_is_left_and_a_person_has_it() {
+async fn a_pass_returns_a_named_task_to_its_author_who_decides_again() {
     let s = server(300).await;
     for a in ["fixer", "helper"] {
-        agent(&s, a, &["user:ada", "agent:inbox"], 1).await;
+        agent(&s, a, &["user:ada"], 1).await;
     }
     let ada = poster(&s, "user:ada", "web").await;
     let id = create(&ada, "web", "agent:fixer").await;
-    let inbox = s.caller("agent:inbox").await;
     let pass = async |who: &str| {
         let c = s.caller(who).await;
         let (_, h) = claim(&s, &c, json!({})).await.unwrap();
@@ -210,33 +212,41 @@ async fn passing_goes_around_until_nobody_is_left_and_a_person_has_it() {
     };
     let t = pass("agent:fixer").await;
     assert_eq!(
-        (t["assignee"].as_str(), t["tried"].clone()),
-        (Some("agent:inbox"), json!(["agent:fixer"]))
+        (
+            t["state"].as_str(),
+            t["hold"]["kind"].as_str(),
+            t["assignee"].as_str(),
+            t["tried"].clone()
+        ),
+        (
+            Some("blocked"),
+            Some("returned"),
+            Some("agent:open"),
+            json!(["agent:fixer"])
+        )
     );
-    let (_, h) = claim(&s, &inbox, json!({})).await.unwrap();
-    act(&h, &id, "assign", json!({"to": "agent:helper"})).await;
+    act(&ada, &id, "assign", json!({"to": "agent:helper"})).await;
     let t = pass("agent:helper").await;
     assert_eq!(t["tried"], json!(["agent:fixer", "agent:helper"]));
-    // The inbox has nobody left; with no person the task waits on a question.
-    let t = pass("agent:inbox").await;
-    assert_eq!(
-        (t["state"].as_str(), t["hold"]["kind"].as_str()),
-        (Some("blocked"), Some("question"))
-    );
+    // Unblocked, it is open to offers again as a new revision, and nobody
+    // who passed is offered it.
     let r = act(&ada, &id, "unblock", json!({})).await;
     assert_eq!(
-        (r.body["tried"].clone(), r.body["attempts"].clone()),
-        (json!([]), json!(0))
+        (
+            r.body["state"].as_str(),
+            r.body["assignee"].as_str(),
+            r.body["tried"].clone(),
+            r.body["revision"].as_u64()
+        ),
+        (
+            Some("ready"),
+            Some("agent:open"),
+            json!(["agent:fixer", "agent:helper"]),
+            Some(3)
+        )
     );
-    // With a person set, the inbox passing hands it to them.
-    ada.put("/channels/web/settings", &json!({"person": "user:ada"}))
-        .await;
-    act(&ada, &id, "assign", json!({"to": "agent:inbox"})).await;
-    let t = pass("agent:inbox").await;
-    assert_eq!(
-        (t["assignee"].as_str(), t["state"].as_str()),
-        (Some("user:ada"), Some("ready"))
-    );
+    let fixer = s.caller("agent:fixer").await;
+    assert!(claim(&s, &fixer, json!({"id": id})).await.is_none());
 }
 
 #[tokio::test]
@@ -416,6 +426,56 @@ async fn a_check_needs_a_runner_that_may_host_the_agent() {
     assert_eq!(r.body["state"], "completed", "{:?}", r.body);
 }
 
+/// A runner starts what the agent declares; an agent that claims for itself
+/// runs by its own means, whatever its declaration says.
+#[tokio::test]
+async fn only_a_runners_claim_starts_from_the_declared_harness_and_model() {
+    let s = server(300).await;
+    for (name, run) in [
+        (
+            "coder",
+            json!({"harness": "claude-code", "model": "sonnet"}),
+        ),
+        ("maker", json!({"command": ["make"]})),
+    ] {
+        let mut run = run;
+        run["runs_on"] = json!({"pool": "linux"});
+        agent_with(
+            &s,
+            name,
+            json!({"owner": "team:web", "card": {"description": "x"},
+                   "takes_from": ["user:ada"], "run": run}),
+        )
+        .await;
+    }
+    s.grant("runner:mbp", Verb::Host, "pool:linux").await;
+    let ada = poster(&s, "user:ada", "web").await;
+    let runner = s.caller("runner:mbp").await;
+    for (name, harness, model) in [
+        ("coder", "claude-code", json!("sonnet")),
+        ("maker", "command", json!(null)),
+    ] {
+        let who = format!("agent:{name}");
+        let r = ada
+            .post(
+                "/tasks",
+                &json!({"channel": "web", "text": "x", "for": who}),
+            )
+            .await;
+        let id = r.body["id"].as_str().unwrap().to_owned();
+        let (t, h) = claim(&s, &runner, json!({"agents": [who]})).await.unwrap();
+        assert_eq!(
+            t["holder"]["ran"],
+            json!({"harness": harness, "model": model, "reported": false})
+        );
+        act(&h, &id, "release", json!({})).await;
+        let own = s.caller(&who).await;
+        let (t, h) = claim(&s, &own, json!({})).await.unwrap();
+        assert!(t["holder"].get("ran").is_none(), "{t}");
+        act(&h, &id, "complete", json!({"text": "x"})).await;
+    }
+}
+
 #[tokio::test]
 async fn the_list_filters_and_pages() {
     let s = server(300).await;
@@ -432,7 +492,7 @@ async fn the_list_filters_and_pages() {
             .post(
                 "/tasks",
                 &json!({"channel": ch, "text": format!("task number{i} flaky test"),
-                "for": if i % 2 == 0 { "agent:fixer" } else { "agent:inbox" },
+                "for": if i % 2 == 0 { "agent:fixer" } else { "agent:open" },
                 "labels": {"n": i.to_string()}}),
             )
             .await;

@@ -11,8 +11,8 @@ and `secrets rewrap`. The code is `crates/stafet`.
 | --- | --- | --- |
 | The server | `serve`, `serve --dev`, `serve --check`, `keys new`, `secrets rewrap` | the database, a key file |
 | Signing in | `login`, `logout`, `whoami` | a server |
-| Channels | `post`, `reply`, `read`, `tail`, `channels`, `channel set` | a login |
-| Tasks | `task new\|list\|show\|claim\|renew\|done\|fail\|release\|pass\|block\|unblock\|assign\|needs\|preempt\|cancel\|reopen\|wait` | a login, or the attempt token |
+| Channels | `post`, `reply`, `read`, `tail`, `channels`, `channel show\|set`, `join` | a login |
+| Tasks | `task new\|list\|show\|claim\|renew\|done\|fail\|release\|pass\|block\|unblock\|assign\|needs\|preempt\|cancel\|reopen\|amend\|wait` | a login, or the attempt token |
 | Agents | `agent init\|check\|apply\|list\|show\|remove` | a folder with `agent.yaml`; a login to apply |
 | Runners | `runner enroll\|start\|list\|remove` | a login, or a runner invite |
 | Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `secrets` | a login |
@@ -102,12 +102,30 @@ Ctrl-C stops a runner at once.
 - **The attempt token** of `task claim` is kept in the state folder and
   used by the holder commands (`renew`, `done`, `fail`, `release`, …) for
   that task. Without one there, they use `STAFET_TOKEN`, as an agent's run
-  has. Neither is ever printed. A claim that has ended is forgotten.
+  has. Neither is ever printed. A claim that has ended is forgotten. When
+  the board no longer knows a kept claim's token (its lease ran out), a
+  holder command says `stale_claim` with `stafet task claim --id <task>`,
+  not a sign-in error: the agent's own sign-in is fine.
 
 ## Two small rules
 
 - `task done`, `fail`, `block` and `unblock` take their words as an argument
   or as `--text` (`--reason` is the same), so either guess works.
+- `task claim` prints who the task is from and its whole text. `task done`
+  stops once if posts about the task came during the attempt that you
+  have not read, and prints them whole; run it again to finish
+  (`--ignore-unread` skips the stop). Afterwards it lists them, with how
+  to `task amend` the result. `stafet feed` prints each post whole, and
+  under a post from someone who doesn't give you work, a `note:` saying so.
+  `feed --wait 2m` waits for something to arrive and returns as soon as it
+  does, or prints `nothing for <agent> in 2m`; it asks the board 60 s at a
+  time.
+- `task list` says who has each task: `held by` its holder while one
+  holds it, else `for` whom it was made.
+- While this machine holds a claim, `post`, `reply`, `read` and every
+  `task` command end by printing, on stderr, any unread post about the
+  held task, whole, and mark it read: an agent hears of a change at its
+  next command, not only when it completes.
 - `serve --check` reads the settings, reaches the database, and counts the
   stored secrets the master key here cannot open. It starts nothing.
 
@@ -117,25 +135,32 @@ A server whose certificate a private authority signed needs
 ## `helper.yaml`
 
 `stafet helper start` reads `helper.yaml` from the state folder, or the file
-`--config` names. It has three parts, `inbox`, `feed` and `sender`; a part
-left out, or with `enabled: false`, does not run. Each part signs in as its
-own agent (`agent:inbox`, `agent:feed`, `agent:sender`) with a token from
+`--config` names. It has two parts, `ranker` and `sender`; a part left out,
+or with `enabled: false`, does not run. Each part signs in as its own agent
+(`agent:ranker`, `agent:sender`) with a token from
 `credential: { file: path }` or `{ env: NAME }`, such as an API key from
-`stafet api-key new agent:inbox`. Unknown fields are refused. Relative paths
-are from the file's folder. `url` is the board, `STAFET_URL` when left out.
+`stafet api-key new agent:ranker`. Unknown fields are refused. Relative
+paths are from the file's folder. `url` is the board, `STAFET_URL` when left
+out.
 
-A decider is `{ rules: file }` (the inbox only, [06](06_handoff.md)) or
-`{ command: [...] }`: a program that reads one JSON document
-(`instructions`, `schema`, `input`) and prints one. It runs with an empty
-environment but for `PATH`, `HOME`, `LANG`, `TMPDIR` and what `env` lists,
-within `timeout` seconds and `max_output` bytes, at most `concurrency` at
-once. A bad answer is asked for once more, with the error.
+The ranker's `scorer` is `rules` or `{ gemini: { key_file } }`
+([06](06_handoff.md#the-ranker)). The key is read from the file on each call
+and never logged.
 
 [`examples/helper/helper.yaml`](../examples/helper/helper.yaml) has every
 field with its default, commented; `scripts/demo.sh` runs it with no model.
-[`examples/deciders/coding-agent.sh`](../examples/deciders/coding-agent.sh)
-wraps a coding-agent CLI as a decider; we never run it, since it may be
-billed.
+
+## The scorer's budget
+
+`stafet budget` shows the limits the ranker keeps to, where they came
+from, what is left, and today's spend. An admin sets them on the board:
+
+```bash
+stafet budget set --tokens-per-minute 45000 --requests-per-second 200 --tokens-per-day 5000000
+```
+
+A limit left out is none; without `--tokens-per-minute` nothing is scored
+([06](06_handoff.md#the-budget)).
 
 ## Where state is kept
 

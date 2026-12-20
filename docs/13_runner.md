@@ -60,7 +60,8 @@ nowhere else.
 - **The environment is built up, not passed on.** The agent gets `PATH`,
   `HOME` and `TMPDIR` (temporary ones when isolated), `LANG`, the contract's
   variables, `STAFET_BRIEF`, `STAFET_SPEND`, `STAFET_PACKAGE` for an agent
-  with a package, and the runner variables its config's `env` list names.
+  with a package, `STAFET_MODEL` for one that declares a model, and the
+  runner variables its config's `env` list names.
   A `harness:` run also gets `STAFET_ACP_POLICY`, the agent's `permissions`,
   and `STAFET_ACP_HARNESSES`, the config's `harnesses`, as JSON for
   `stafet acp`. The runner's own variables do not leak.

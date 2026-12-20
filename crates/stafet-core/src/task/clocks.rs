@@ -6,7 +6,7 @@ use stafet_proto::{ClaimEnd, Due, DueKind, EventKind, Hold, HoldKind, Task, Task
 
 use super::{
     Command, Ctx, Refusal, TaskEvent, Transition, apply, end_claim,
-    rules::{push, to_person_or_hold},
+    rules::{push, return_to_author},
 };
 
 /// The earliest clock that applies to `t`. A `start` or `needs` clock that
@@ -23,7 +23,7 @@ fn due_at(t: &Task, ctx: &Ctx, kind: DueKind) -> Option<Timestamp> {
     let claimed = || t.holder.as_ref().filter(|_| t.state == TaskState::Claimed);
     match kind {
         DueKind::Needs => kept.filter(|_| t.state == TaskState::Waiting),
-        DueKind::Start => (t.state == TaskState::Ready && t.assignee.is_agent())
+        DueKind::Start => (t.state == TaskState::Ready && t.assignee.is_named_agent())
             .then(|| kept.unwrap_or(ctx.now.plus_secs(ctx.channel.start_deadline))),
         DueKind::Lease => claimed()?.lease_until,
         DueKind::Attempt => {
@@ -78,7 +78,7 @@ pub(super) fn fire_into(
             }
         }
         DueKind::Start => {
-            if t.state != TaskState::Ready || !t.assignee.is_agent() {
+            if t.state != TaskState::Ready || !t.assignee.is_named_agent() {
                 return Ok(());
             }
             // Busy is not absent: wait another round.
@@ -90,12 +90,10 @@ pub(super) fn fire_into(
             if !t.tried.contains(&t.assignee) {
                 t.tried.push(t.assignee.clone());
             }
-            if t.assignee.is_inbox() {
-                to_person_or_hold(t, ctx, "nobody started this task in time");
-            } else {
-                t.assignee = stafet_proto::Principal::inbox();
-            }
+            let why = format!("{} did not start it in time", t.assignee);
             expired(t, ev, Some("not started in time"), None);
+            return_to_author(t, &why);
+            push(ev, t, EventKind::TaskReturned, Some(why), None);
         }
         DueKind::Lease | DueKind::Attempt => {
             if t.state != TaskState::Claimed {

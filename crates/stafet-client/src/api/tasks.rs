@@ -4,9 +4,10 @@ use stafet_proto::{
     api::{
         Reason, routes,
         tasks::{
-            AssignRequest, BlockRequest, ClaimRequest, ClaimResponse, CompleteRequest, CreateBatch,
-            CreateTask, FailRequest, NeedsRequest, PassRequest, PreemptRequest, RenewRequest,
-            RenewResponse, Tasks as TaskPage, TasksQuery, UnblockRequest,
+            AmendRequest, AssignRequest, BlockRequest, ClaimRequest, ClaimResponse,
+            CompleteRequest, Completed, CreateBatch, CreateTask, FailRequest, NeedsRequest,
+            PassRequest, PreemptRequest, RenewRequest, RenewResponse, Tasks as TaskPage,
+            TasksQuery, UnblockRequest,
         },
     },
 };
@@ -52,6 +53,17 @@ impl Tasks<'_> {
 
     pub async fn complete(&self, id: &Id, r: &CompleteRequest) -> Result<Task> {
         self.action(id, "complete", r).await
+    }
+
+    /// Completes, and answers the posts about the task that the holder's
+    /// feed got during the attempt as well.
+    pub async fn complete_with_posts(&self, id: &Id, r: &CompleteRequest) -> Result<Completed> {
+        self.action(id, "complete", r).await
+    }
+
+    /// The agent that completed or failed a task changes its result.
+    pub async fn amend(&self, id: &Id, r: &AmendRequest) -> Result<Task> {
+        self.action(id, "amend", r).await
     }
 
     pub async fn fail(&self, id: &Id, r: &FailRequest) -> Result<Task> {

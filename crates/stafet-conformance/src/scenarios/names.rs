@@ -30,6 +30,7 @@ fn decl(owner: &Principal) -> PutAgent {
         limits: Default::default(),
         run: None,
         source: None,
+        wants: vec![],
     }
 }
 
@@ -64,7 +65,7 @@ async fn claimed_names(w: World) -> Check {
         "registering a name a grant refers to",
     )?;
     // The helper's names, whether or not a helper runs.
-    for n in ["inbox", "feed", "sender"] {
+    for n in ["open", "ranker", "sender"] {
         let p = Principal::agent(n).map_err(|e| fail("an agent name", e.0))?;
         refused(
             u.client.agents().put(&p, &decl(&u.principal)).await,
@@ -211,6 +212,7 @@ async fn person_is_a_user(w: World) -> Check {
     let s = PutChannelSettings {
         person: Some(agent.principal.clone()),
         start_deadline: None,
+        ..Default::default()
     };
     refused(
         a.log().put_settings(&c, &s).await,
@@ -221,6 +223,7 @@ async fn person_is_a_user(w: World) -> Check {
     let s = PutChannelSettings {
         person: Some(u.principal.clone()),
         start_deadline: None,
+        ..Default::default()
     };
     ok(
         a.log().put_settings(&c, &s).await,

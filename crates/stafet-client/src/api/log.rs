@@ -1,10 +1,10 @@
 use stafet_proto::{
-    ChannelPath, Id, Message,
+    ChannelPath, Id, Message, Principal,
     api::{
         log::{
             ChannelSettings, Channels, ChannelsQuery, Events as EventPage, EventsQuery,
-            LabelRequest, Messages, MessagesQuery, PostMessage, PutChannelSettings, Thread,
-            ThreadQuery,
+            JoinRequest, LabelRequest, Member, Members, Messages, MessagesQuery, PostMessage,
+            PutChannelSettings, Thread, ThreadQuery,
         },
         routes,
     },
@@ -60,6 +60,22 @@ impl Log<'_> {
     ) -> Result<ChannelSettings> {
         let path = route(routes::CHANNEL_SETTINGS, &[channel.as_str()]);
         self.0.json(Call::put(path).json(s)?).await
+    }
+
+    /// Joins `agent` to `channel`: it reads the channel and takes work
+    /// from its posters.
+    pub async fn join(&self, channel: &ChannelPath, agent: &Principal) -> Result<Member> {
+        let path = route(routes::CHANNEL_JOIN, &[channel.as_str()]);
+        let body = JoinRequest {
+            agent: agent.clone(),
+        };
+        self.0.json(Call::post(path).json(&body)?).await
+    }
+
+    /// The agents joined to `channel` itself.
+    pub async fn members(&self, channel: &ChannelPath) -> Result<Members> {
+        let path = route(routes::CHANNEL_MEMBERS, &[channel.as_str()]);
+        self.0.json(Call::get(path)).await
     }
 
     pub async fn message(&self, id: &Id) -> Result<Message> {

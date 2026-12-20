@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import urllib.parse
 import os
 import socket
 import ssl
@@ -129,7 +130,7 @@ class Stafet:
                     labels: dict | None = None, needs: list | None = None, deadline: str | None = None,
                     max_attempts: int | None = None, budget_usd: float | None = None,
                     check: dict | None = None, data: Any = None, idempotency_key: str | None = None) -> dict:
-        """``for_`` is the assignee; ``agent:inbox`` when left out."""
+        """``for_`` is the assignee; open to offers (``agent:open``) when left out."""
         body = _clean({"channel": channel, "text": text, "title": title, "for": for_, "labels": labels,
                        "needs": needs, "deadline": deadline, "max_attempts": max_attempts,
                        "budget_usd": budget_usd, "check": check, "data": data})  # fmt: skip
@@ -158,12 +159,14 @@ class Stafet:
         return TaskRef(self, t)
 
     def claim(self, *, agents: list[str] | None = None, id: str | None = None, under: str | None = None,
-              labels: dict | None = None, wait: int | None = None) -> Claim | None:
+              labels: dict | None = None, wait: int | None = None,
+              harness: str | None = None, model: str | None = None) -> Claim | None:
         """Claims the oldest ready task for ``agents`` (or the caller), waiting up to
         ``wait`` seconds. ``None`` when nothing was ready. The claim carries the
-        attempt token and acts with it."""
+        attempt token and acts with it. ``harness`` and ``model`` say what will run
+        it, and are recorded with the task."""
         body = _clean({"agents": [principal(a) for a in agents] if agents else None, "id": id,
-                       "under": under, "labels": labels, "wait": wait})  # fmt: skip
+                       "under": under, "labels": labels, "wait": wait, "harness": harness, "model": model})  # fmt: skip
         r = self.request("POST", "/tasks/claim", body=body, wait=wait)
         if not r.get("task"):
             return None
@@ -182,17 +185,21 @@ class Stafet:
     def agents(self) -> list[dict]:
         return self.request("GET", "/agents")["agents"]
 
-    def feed(self, agent: str | None = None, *, before: int | None = None, limit: int | None = None) -> list[dict]:
-        """What the feed linked for an agent: posts in ``feed/<name>``, newest first.
-        The agent is the caller when left out. No such channel is an empty feed."""
+    def feed(self, agent: str | None = None, *, all: bool = False, wait: int | None = None) -> list[dict]:
+        """An agent's For You feed: tasks offered to it, then posts that may
+        change its work, urgent first. The agent is the caller when left out."""
         who = agent or self.whoami()["principal"]
-        name = who[len("agent:"):] if who.startswith("agent:") else who
-        try:
-            return self.read(f"feed/{name}", before=before, limit=limit)
-        except StafetError as e:
-            if e.code == "not_found":
-                return []
-            raise
+        q = {"all": "true"} if all else {}
+        if wait is not None:
+            q["wait"] = str(wait)
+        path = "/feeds/" + "/".join(urllib.parse.quote(p, safe=":") for p in who.split("/"))
+        if q:
+            path += "?" + urllib.parse.urlencode(q)
+        return self.request("GET", path)["items"]
+
+    def read_item(self, id: int) -> None:
+        """Marks one feed item read."""
+        self.request("POST", f"/feed-items/{id}/read", body={})
 
     # ---- the transport ----
 

@@ -54,7 +54,8 @@ lease, runs the handler, and settles.
 - If the handler settles the task itself (`claim.block(...)`), `work` leaves
   it.
 - Options: `concurrency`, `under`, `labels`, `wait`, `limit`, `signal`/`stop`,
-  `retry_on_error`, `renew_every`, `on_error`.
+  `retry_on_error`, `renew_every`, `on_error`. `harness` and `model`, here and
+  on `claim` and `renew`, are recorded with the task.
 
 Python's `work` checks `stop` between claims, so stopping takes up to `wait`
 seconds (default 5). TypeScript aborts the request at once. A claim granted

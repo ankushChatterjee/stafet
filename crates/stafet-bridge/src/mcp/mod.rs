@@ -16,7 +16,6 @@ use stafet_client::Client;
 use tokio_util::sync::CancellationToken;
 
 use tools::Board;
-pub use tools::feed_channel;
 
 use crate::rpc::{self, Handler, Peer, RpcError};
 
@@ -97,6 +96,9 @@ impl McpServer {
     }
 
     fn initialize(&self, params: &Value) -> Value {
+        if let Some(n) = params["clientInfo"]["name"].as_str() {
+            self.board.client_is(n);
+        }
         let asked = params["protocolVersion"].as_str().unwrap_or_default();
         let v = LEGACY.iter().find(|v| **v == asked).unwrap_or(&LEGACY[0]);
         *self.lock() = Some((*v).to_owned());

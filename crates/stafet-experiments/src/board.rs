@@ -187,6 +187,9 @@ impl Board {
 
 /// Waits until `GET /readyz` answers 200.
 pub async fn wait_ready(base: &str) {
+    // reqwest builds its default client with whatever provider the process
+    // installed; with the helper crate in the build there is none by default.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let http = reqwest::Client::new();
     for _ in 0..600 {
         if let Ok(r) = http.get(format!("{base}/readyz")).send().await

@@ -18,10 +18,11 @@ pub use store::{
 
 pub struct Log;
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "messages, labels, channel settings",
-    sql: "
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "messages, labels, channel settings",
+        sql: "
 create table messages (
     id      uuid primary key,
     channel text not null,
@@ -53,7 +54,39 @@ create table channel_settings (
     updated_at     timestamptz not null default now()
 );
 ",
-}];
+    },
+    Migration {
+        number: 2,
+        name: "posters, a description and joins for channels",
+        sql: "
+alter table channel_settings add column posters text[];
+alter table channel_settings add column description text;
+alter table channel_settings add column join_policy text;
+
+create table channel_members (
+    channel   text not null,
+    agent     text not null,
+    joined_by text not null,
+    at        timestamptz not null default now(),
+    primary key (channel, agent)
+);
+",
+    },
+    Migration {
+        number: 3,
+        name: "how a channel dispatches its open tasks",
+        sql: "
+alter table channel_settings add column dispatch text;
+",
+    },
+    Migration {
+        number: 4,
+        name: "how many agents a channel offers a task to first",
+        sql: "
+alter table channel_settings add column wave1_max integer;
+",
+    },
+];
 
 impl Feature for Log {
     fn name(&self) -> &'static str {

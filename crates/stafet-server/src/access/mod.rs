@@ -141,12 +141,13 @@ async fn can(
     let d = match q.principal.filter(|p| *p != caller.principal) {
         None => caller.decide(q.verb, &q.resource),
         Some(p) => {
-            // Who may read what is the feed's question; it answers nothing
-            // more, and only to the feed and admins.
-            let feed = caller.principal == Principal::agent("feed")? && caller.attempt.is_none();
-            if !(feed || caller.is_admin()) {
+            // Who may read what is the ranker's question; it answers nothing
+            // more, and only to the ranker and admins.
+            let ranker =
+                caller.principal == Principal::agent("ranker")? && caller.attempt.is_none();
+            if !(ranker || caller.is_admin()) {
                 return Err(Error::forbidden(
-                    "only agent:feed and admins may ask about another principal",
+                    "only agent:ranker and admins may ask about another principal",
                 ));
             }
             if q.verb != Verb::Read {

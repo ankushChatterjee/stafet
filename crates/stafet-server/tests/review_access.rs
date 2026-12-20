@@ -250,9 +250,9 @@ fn card(owner: &str) -> serde_json::Value {
 }
 
 /// A hook keeps making tasks after its maker may no longer instruct the
-/// agent; such a delivery goes to the inbox instead, and is not lost.
+/// agent; such a delivery is open to offers instead, and is not lost.
 #[tokio::test]
-async fn a_delivery_after_the_maker_lost_instruct_goes_to_the_inbox() {
+async fn a_delivery_after_the_maker_lost_instruct_is_open() {
     let (s, _k) = support::with_keyring().await;
     s.grant("user:ada", Verb::Manage, "channel:alerts").await;
     s.grant("user:ada", Verb::Instruct, "agent:triage").await;
@@ -294,7 +294,7 @@ async fn a_delivery_after_the_maker_lost_instruct_goes_to_the_inbox() {
     let second = deliver("2").await;
     assert_eq!(second.status, 201, "{:?}", second.body);
     let t = admin.get(&format!("/tasks/{}", assignee(&second))).await;
-    assert_eq!(t.body["assignee"], json!("agent:inbox"));
+    assert_eq!(t.body["assignee"], json!("agent:open"));
 }
 
 /// docs/09: a name something refers to is not free. An ordinary user takes
@@ -343,7 +343,7 @@ async fn names_in_use_and_the_helpers_need_an_admin() {
         403
     );
     // The helper's names, even unused.
-    for n in ["inbox", "feed", "sender"] {
+    for n in ["open", "ranker", "sender"] {
         let r = mallory
             .put(&format!("/agents/{n}"), &card("user:mallory"))
             .await;

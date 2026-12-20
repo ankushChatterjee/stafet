@@ -8,11 +8,12 @@ use std::{
 
 use futures::future::BoxFuture;
 use serde_json::Value;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     fs::Workspace,
+    model::current,
     policy::{Decision, Policy, cancelled},
     terminal::Terminals,
 };
@@ -65,6 +66,8 @@ pub struct Session {
     pub active: Mutex<Instant>,
     /// Woken when the policy says `ask`.
     pub asked: Notify,
+    /// The model the harness last said it runs.
+    pub model: watch::Sender<Option<String>>,
 }
 
 impl Session {
@@ -76,6 +79,7 @@ impl Session {
             seen: Mutex::default(),
             active: Mutex::new(Instant::now()),
             asked: Notify::new(),
+            model: watch::Sender::new(None),
         })
     }
 
@@ -85,6 +89,17 @@ impl Session {
 
     pub fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
         lock(&self.seen)
+    }
+
+    /// Notes the model that runs now.
+    pub fn runs(&self, model: Option<String>) {
+        self.model.send_if_modified(|m| {
+            let new = model.is_some() && *m != model;
+            if new {
+                *m = model;
+            }
+            new
+        });
     }
 
     fn permission(&self, params: &Value) -> Value {
@@ -146,6 +161,7 @@ impl Handler for Calls {
                 }
             }
             Some("tool_call" | "tool_call_update") => seen.fresh = true,
+            Some("config_option_update") => self.0.runs(current(&u["configOptions"])),
             _ => {}
         }
     }

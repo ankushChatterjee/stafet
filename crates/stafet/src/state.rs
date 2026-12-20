@@ -89,6 +89,20 @@ impl Claim {
         }
     }
 
+    /// Every claim kept here.
+    pub fn all() -> Vec<Claim> {
+        let Ok(d) = home().map(|h| h.join("claims")) else {
+            return vec![];
+        };
+        let Ok(rd) = fs::read_dir(d) else {
+            return vec![];
+        };
+        rd.flatten()
+            .filter_map(|e| fs::read(e.path()).ok())
+            .filter_map(|b| serde_json::from_slice(&b).ok())
+            .collect()
+    }
+
     /// Forgets the claim once it has ended.
     pub fn forget(task: &Id) {
         if let Ok(h) = home() {

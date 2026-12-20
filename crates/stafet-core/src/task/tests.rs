@@ -44,6 +44,7 @@ fn spec(assignee: &str, needs: Vec<Id>) -> NewTask {
         id: Id::new(IdKind::Message),
         channel: "web".parse().unwrap(),
         title: "fix it".into(),
+        text: "fix it".into(),
         owner: p("user:ada"),
         assignee: p(assignee),
         needs,
@@ -60,9 +61,13 @@ fn new_task(assignee: &str) -> Task {
 }
 
 fn claim(t: &Task, who: &str) -> Task {
-    apply(t, Command::Claim, &ctx(t0(), actor(who, None, false)))
-        .unwrap()
-        .task
+    apply(
+        t,
+        Command::Claim { ran: None },
+        &ctx(t0(), actor(who, None, false)),
+    )
+    .unwrap()
+    .task
 }
 
 fn claimed(assignee: &str) -> Task {
@@ -99,7 +104,7 @@ fn only_the_assignee_claims() {
     let t = new_task("agent:web/fixer");
     let r = apply(
         &t,
-        Command::Claim,
+        Command::Claim { ran: None },
         &ctx(t0(), actor("agent:other", None, true)),
     );
     assert_eq!(r.unwrap_err().code, ErrorCode::Forbidden);
@@ -111,7 +116,9 @@ fn a_busy_agent_cannot_claim() {
     let mut c = ctx(t0(), actor("agent:web/fixer", None, false));
     c.agent = Some(agent_ctx(2, 2));
     assert_eq!(
-        apply(&t, Command::Claim, &c).unwrap_err().code,
+        apply(&t, Command::Claim { ran: None }, &c)
+            .unwrap_err()
+            .code,
         ErrorCode::Busy
     );
 }
@@ -138,7 +145,15 @@ fn a_lease_that_ran_out_fences_the_holder() {
         t0().plus_secs(301),
         actor("agent:web/fixer", Some(1), false),
     );
-    let r = apply(&t, Command::Renew { spent_usd: None }, &late);
+    let r = apply(
+        &t,
+        Command::Renew {
+            spent_usd: None,
+            harness: None,
+            model: None,
+        },
+        &late,
+    );
     assert_eq!(r.unwrap_err().code, ErrorCode::StaleClaim);
     let fired = fire(&t, DueKind::Lease, &ctx(t0().plus_secs(301), None)).unwrap();
     assert_eq!(fired.task.state, TaskState::Ready);
@@ -185,30 +200,134 @@ fn attempts_run_out_into_a_hold() {
 }
 
 #[test]
-fn pass_goes_to_the_inbox_then_the_person() {
+fn a_named_agent_that_passes_returns_the_task_to_its_author() {
     let t = claimed("agent:web/fixer");
-    let pass = || Command::Pass {
+    let by = ctx(t0(), actor("agent:web/fixer", Some(1), false));
+    let pass = Command::Pass {
         reason: "not mine".into(),
     };
-    let by = ctx(t0(), actor("agent:web/fixer", Some(1), false));
-    let passed = apply(&t, pass(), &by).unwrap().task;
-    assert!(passed.assignee.is_inbox());
-    assert_eq!(passed.tried, [p("agent:web/fixer")]);
-    assert_eq!(passed.attempts, 0);
-    let inbox = claim(&passed, "agent:inbox");
-    let mut c = ctx(t0(), actor("agent:inbox", Some(2), false));
-    c.channel.person = Some(p("user:oncall"));
-    let to_person = apply(&inbox, pass(), &c).unwrap().task;
-    assert_eq!(to_person.assignee, p("user:oncall"));
-    assert_eq!(to_person.due, None, "a person has no start clock");
-    c.channel.person = None;
-    let held = apply(&inbox, pass(), &c).unwrap().task;
-    assert_eq!(held.state, TaskState::Blocked);
-    assert_eq!(held.hold.unwrap().kind, HoldKind::Question);
+    let tr = apply(&t, pass, &by).unwrap();
+    let back = tr.task;
+    assert_eq!(back.state, TaskState::Blocked);
+    assert_eq!(back.hold.as_ref().unwrap().kind, HoldKind::Returned);
+    assert!(back.assignee.is_open(), "it is offered again if unblocked");
+    assert_eq!(back.tried, [p("agent:web/fixer")]);
+    assert_eq!(back.attempts, 0);
+    let kinds: Vec<_> = tr.events.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EventKind::TaskPassed, EventKind::TaskReturned]);
+    let boss = ctx(t0(), actor("user:ada", None, true));
+    let again = apply(&back, Command::Unblock { text: None }, &boss)
+        .unwrap()
+        .task;
+    assert_eq!((again.state, again.revision), (TaskState::Ready, 2));
+    assert_eq!(
+        again.tried,
+        [p("agent:web/fixer")],
+        "a return keeps who tried"
+    );
+}
+
+fn offered(who: &str) -> Ctx {
+    let mut c = ctx(t0(), actor(who, None, false));
+    c.offered = true;
+    c
 }
 
 #[test]
-fn the_start_clock_moves_a_task_on_unless_the_agent_is_busy() {
+fn an_open_task_is_claimed_only_with_an_offer() {
+    let t = new_task("agent:open");
+    assert_eq!(
+        t.due, None,
+        "the route feature's clock, not the start clock"
+    );
+    let none = apply(
+        &t,
+        Command::Claim { ran: None },
+        &ctx(t0(), actor("agent:web/fixer", None, false)),
+    );
+    assert_eq!(none.unwrap_err().code, ErrorCode::Forbidden);
+    let person = apply(&t, Command::Claim { ran: None }, &offered("user:bob"));
+    assert_eq!(person.unwrap_err().code, ErrorCode::Forbidden);
+    let won = apply(
+        &t,
+        Command::Claim { ran: None },
+        &offered("agent:web/fixer"),
+    )
+    .unwrap()
+    .task;
+    assert_eq!(won.state, TaskState::Claimed);
+    assert_eq!(won.holder.as_ref().unwrap().agent, p("agent:web/fixer"));
+    assert!(won.assignee.is_open());
+}
+
+#[test]
+fn passing_an_open_task_keeps_the_others_offers() {
+    let t = new_task("agent:open");
+    let held = apply(
+        &t,
+        Command::Claim { ran: None },
+        &offered("agent:web/fixer"),
+    )
+    .unwrap()
+    .task;
+    let by = ctx(t0(), actor("agent:web/fixer", Some(1), false));
+    let passed = apply(
+        &held,
+        Command::Pass {
+            reason: "not mine".into(),
+        },
+        &by,
+    )
+    .unwrap()
+    .task;
+    assert_eq!(passed.state, TaskState::Ready);
+    assert!(passed.assignee.is_open());
+    assert_eq!(passed.tried, [p("agent:web/fixer")]);
+    let again = apply(
+        &passed,
+        Command::Claim { ran: None },
+        &offered("agent:web/fixer"),
+    );
+    assert_eq!(again.unwrap_err().code, ErrorCode::Forbidden, "it tried it");
+    assert!(
+        apply(
+            &passed,
+            Command::Claim { ran: None },
+            &offered("agent:web/tester")
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn only_the_board_returns_a_ready_task() {
+    let t = new_task("agent:open");
+    let ret = Command::Return {
+        reason: "no agent here does this".into(),
+    };
+    let boss = ctx(t0(), actor("user:ada", None, true));
+    assert_eq!(
+        apply(&t, ret.clone(), &boss).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    let back = apply(&t, ret.clone(), &ctx(t0(), None)).unwrap();
+    assert_eq!(back.task.hold.unwrap().kind, HoldKind::Returned);
+    assert_eq!(back.events[0].kind, EventKind::TaskReturned);
+    let held = apply(
+        &t,
+        Command::Claim { ran: None },
+        &offered("agent:web/fixer"),
+    )
+    .unwrap()
+    .task;
+    assert_eq!(
+        apply(&held, ret, &ctx(t0(), None)).unwrap_err().code,
+        ErrorCode::WrongState
+    );
+}
+
+#[test]
+fn the_start_clock_returns_a_named_task_unless_the_agent_is_busy() {
     let t = new_task("agent:web/fixer");
     let at = t0().plus_secs(120);
     let mut c = ctx(at, None);
@@ -219,7 +338,8 @@ fn the_start_clock_moves_a_task_on_unless_the_agent_is_busy() {
     assert_eq!(busy.task.due.unwrap().at, at.plus_secs(120));
     c.agent = Some(agent_ctx(1, 0));
     let moved = fire(&t, DueKind::Start, &c).unwrap().task;
-    assert!(moved.assignee.is_inbox());
+    assert_eq!(moved.state, TaskState::Blocked);
+    assert_eq!(moved.hold.unwrap().kind, HoldKind::Returned);
     assert_eq!(moved.tried, [p("agent:web/fixer")]);
 }
 
@@ -257,7 +377,11 @@ fn budget_overrun_blocks_on_renewal() {
     t.budget_usd = Some(1.0);
     let t = claim(&t, "agent:web/fixer");
     let by = ctx(t0(), actor("agent:web/fixer", Some(1), false));
-    let renew = |s: f64| Command::Renew { spent_usd: Some(s) };
+    let renew = |s: f64| Command::Renew {
+        spent_usd: Some(s),
+        harness: None,
+        model: None,
+    };
     let ok = apply(&t, renew(0.5), &by).unwrap().task;
     assert_eq!(ok.state, TaskState::Claimed);
     let over = apply(&ok, renew(1.5), &by).unwrap().task;
@@ -338,4 +462,161 @@ fn terminal_states_leave_only_by_reopen() {
         .unwrap()
         .task;
     assert_eq!(back.state, TaskState::Ready);
+}
+
+fn says(t: &Task, harness: Option<&str>, model: Option<&str>) -> Result<Transition, Refusal> {
+    let by = ctx(t0(), actor("agent:web/fixer", Some(t.epoch), false));
+    let cmd = Command::Renew {
+        spent_usd: None,
+        harness: harness.map(str::to_owned),
+        model: model.map(str::to_owned),
+    };
+    apply(t, cmd, &by)
+}
+
+#[test]
+fn what_runs_an_attempt_is_told_once_and_kept_with_the_outcome() {
+    let declared = Ran {
+        harness: Some("claude-code".into()),
+        model: Some("sonnet".into()),
+        reported: false,
+    };
+    let c = ctx(t0(), actor("agent:web/fixer", None, false));
+    let cmd = Command::Claim {
+        ran: Some(declared.clone()),
+    };
+    let r = apply(&new_task("agent:web/fixer"), cmd, &c).unwrap();
+    assert_eq!(r.events[0].data.ran, Some(declared));
+
+    // The attempt says another model runs: the harness stays as it was.
+    let r = says(&r.task, None, Some("haiku")).unwrap();
+    let real = Ran {
+        harness: Some("claude-code".into()),
+        model: Some("haiku".into()),
+        reported: true,
+    };
+    assert_eq!(r.events.len(), 1);
+    assert_eq!(r.events[0].kind, EventKind::TaskRunning);
+    assert_eq!(r.events[0].data.ran, Some(real.clone()));
+    assert!(
+        says(&r.task, None, Some("haiku"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(says(&r.task, None, None).unwrap().events.is_empty());
+
+    let by = ctx(t0(), actor("agent:web/fixer", Some(1), false));
+    let t = apply(&r.task, done(None), &by).unwrap().task;
+    assert_eq!(t.outcome.unwrap().ran, Some(real));
+}
+
+#[test]
+fn naming_the_harness_alone_does_not_vouch_for_the_model() {
+    let mut t = claimed("agent:web/fixer");
+    t.holder.as_mut().unwrap().ran = Some(Ran {
+        harness: None,
+        model: Some("sonnet".into()),
+        reported: false,
+    });
+    let t = says(&t, Some("claude-code"), None).unwrap().task;
+    let ran = t.holder.unwrap().ran.unwrap();
+    assert_eq!(
+        (ran.model.as_deref(), ran.reported),
+        (Some("sonnet"), false)
+    );
+}
+
+#[test]
+fn a_harness_or_model_is_one_short_line() {
+    let t = claimed("agent:web/fixer");
+    for bad in ["", "  ", "a\nb", &"x".repeat(MAX_RAN_CHARS + 1)] {
+        let e = says(&t, None, Some(bad)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid, "{bad:?}");
+        assert_eq!(
+            ran(Some(bad.into()), None).unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+    assert_eq!(ran(None, None).unwrap(), None);
+}
+
+fn completed_by_fixer() -> Task {
+    let t = claimed("agent:web/fixer");
+    let by = ctx(t0(), actor("agent:web/fixer", Some(t.epoch), false));
+    apply(&t, done(None), &by).unwrap().task
+}
+
+fn amend(text: &str) -> Command {
+    Command::Amend {
+        text: text.into(),
+        data: None,
+    }
+}
+
+#[test]
+fn only_the_one_that_completed_a_task_amends_its_result() {
+    let t = completed_by_fixer();
+    let later: Timestamp = "2026-12-17T09:00:00Z".parse().unwrap();
+    let fixer = ctx(later, actor("agent:web/fixer", None, false));
+    let a = apply(&t, amend("done, at 12 units"), &fixer).unwrap();
+    let o = a.task.outcome.as_ref().unwrap();
+    assert_eq!(
+        (o.text.as_str(), o.amended),
+        ("done, at 12 units", Some(later))
+    );
+    assert_eq!(
+        a.task.state,
+        TaskState::Completed,
+        "amending changes no state"
+    );
+    assert_eq!(a.events.len(), 1);
+    assert_eq!(a.events[0].kind, EventKind::TaskAmended);
+    assert_eq!(
+        a.events[0].data.outcome.as_ref().unwrap().text,
+        "done, at 12 units"
+    );
+
+    // The owner manages the task, but the result is the agent's to correct.
+    let owner = ctx(later, actor("user:ada", None, true));
+    let r = apply(&t, amend("no"), &owner).unwrap_err();
+    assert_eq!(r.code, ErrorCode::Forbidden);
+    let other = ctx(later, actor("agent:web/other", None, false));
+    assert_eq!(
+        apply(&t, amend("no"), &other).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        apply(&t, amend("  "), &fixer).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+}
+
+#[test]
+fn a_task_still_open_has_no_result_to_amend() {
+    let t = claimed("agent:web/fixer");
+    let fixer = ctx(t0(), actor("agent:web/fixer", None, false));
+    assert_eq!(
+        apply(&t, amend("x"), &fixer).unwrap_err().code,
+        ErrorCode::WrongState
+    );
+}
+
+#[test]
+fn the_holder_and_the_one_that_finished_write_in_the_thread() {
+    let fixer = p("agent:web/fixer");
+    let other = p("agent:web/other");
+    let open = new_task("agent:web/fixer");
+    assert!(!may_write_in_thread(&open, &fixer, t0()));
+    let held = claim(&open, "agent:web/fixer");
+    assert!(may_write_in_thread(&held, &fixer, t0()));
+    assert!(!may_write_in_thread(&held, &other, t0()));
+    let lease = held.holder.as_ref().unwrap().lease_until.unwrap();
+    assert!(
+        !may_write_in_thread(&held, &fixer, lease),
+        "a claim whose lease ran out holds nothing"
+    );
+    let finished = completed_by_fixer();
+    assert!(may_write_in_thread(&finished, &fixer, t0()));
+    assert!(!may_write_in_thread(&finished, &other, t0()));
 }

@@ -9,6 +9,9 @@ export const OPEN = ['waiting', 'ready', 'claimed', 'blocked'];
 // Memory stays bounded however long the log is.
 const LIMITS = { events: 5000, finished: 5000, samples: 20_000, history: 60, seen: 5000 };
 
+// How an attempt ended. The rest gave the task back, passed it or asked.
+const ENDS = { 'task.completed': 'completed', 'task.failed': 'failed', 'task.expired': 'failed' };
+
 // Histogram bounds, in seconds.
 const BOUNDS = [0.1, 0.5, 1, 5, 15, 60, 300, 1800, 7200];
 
@@ -33,6 +36,8 @@ export class Model {
   minutes = new Map(); // minute -> counts, and the open tasks as it ended
   pickups = []; // { at, ms }: ready to claimed
   runs = []; // { at, ms }: claimed to completed
+  attempts = []; // { at, ms, how, ran }: each claim that ended
+  ran = new Map(); // agent -> what its last attempt ran on
   pickupTimes = new Histogram();
   runTimes = new Histogram();
   #finished = []; // ids, oldest first, to forget
@@ -85,12 +90,20 @@ export class Model {
     t.assignee = d.assignee ?? t.assignee ?? null;
     t.epoch = d.epoch ?? t.epoch ?? 0;
     t.changed = e.at;
-    t.history.push({ kind: e.kind, at: e.at, actor: e.actor, via: e.via, epoch: t.epoch, state: t.state, reason: d.reason ?? d.clock ?? null });
+    t.history.push({ kind: e.kind, at: e.at, actor: e.actor, via: e.via, epoch: t.epoch, state: t.state, reason: d.reason ?? d.clock ?? null, ran: d.ran ?? null });
     if (t.history.length > LIMITS.history) t.history.shift();
 
     if (e.kind === 'task.created') m.created += 1;
     if (e.kind === 'task.completed') m.completed += 1;
     if (e.kind === 'task.failed') m.failed += 1;
+    // Each attempt says for itself, so a new one starts with nothing known.
+    if (e.kind === 'task.claimed') t.ran = null;
+    if (d.ran) {
+      t.ran = d.ran;
+      this.ran.delete(t.assignee);
+      this.ran.set(t.assignee, d.ran);
+      if (this.ran.size > LIMITS.seen) this.ran.delete(this.ran.keys().next().value);
+    }
     if (t.state === 'claimed' && e.kind === 'task.claimed') {
       if (t.readyAt) this.#sample(this.pickups, this.pickupTimes, at, at - t.readyAt);
       t.claimedAt = at;
@@ -98,6 +111,10 @@ export class Model {
       t.readyAt = null;
     }
     if (t.state !== 'claimed') {
+      if (before === 'claimed') {
+        this.attempts.push({ at, ms: at - (t.claimedAt ?? at), how: ENDS[e.kind] ?? 'other', ran: t.ran });
+        if (this.attempts.length > LIMITS.samples) this.attempts.shift();
+      }
       if (e.kind === 'task.completed' && t.claimedAt) this.#sample(this.runs, this.runTimes, at, at - t.claimedAt);
       t.claimedAt = null;
       t.holder = null;
@@ -188,6 +205,24 @@ export class Model {
       b.run = { n: b.run.length, p50: quantile(b.run, 0.5), p95: quantile(b.run, 0.95) };
     }
     return { step, bins };
+  }
+
+  /** How the attempts that ended in the last `hours` went, for each harness
+   *  and model. One that only declared its model is kept apart. */
+  models(now, hours) {
+    const rows = new Map();
+    for (const a of this.attempts) {
+      if (a.at <= now - hours * 60 * MINUTE) continue;
+      const { harness = null, model = null, reported = false } = a.ran ?? {};
+      const key = JSON.stringify([harness, model, reported]);
+      let r = rows.get(key);
+      if (!r) rows.set(key, (r = { harness, model, reported, attempts: 0, completed: 0, failed: 0, other: 0, ms: [] }));
+      r.attempts += 1;
+      r[a.how] += 1;
+      if (a.how === 'completed') r.ms.push(a.ms);
+    }
+    return [...rows.values()].sort((a, b) => b.attempts - a.attempts).slice(0, 50)
+      .map(({ ms, ...r }) => ({ ...r, run: quantile(ms, 0.5) }));
   }
 
   /** The figures along the top of the page. */

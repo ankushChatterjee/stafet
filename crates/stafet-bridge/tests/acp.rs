@@ -62,8 +62,8 @@ async fn setup() -> Run {
         }
         Reply::ok(&json!({"messages": m}))
     });
-    board.on("GET", "/channels/feed/fixer/messages", |_| {
-        Reply::ok(&json!({"messages": []}))
+    board.on("GET", "/feeds/agent:fixer", |_| {
+        Reply::ok(&json!({"agent": "agent:fixer", "items": []}))
     });
     let ws = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -84,6 +84,8 @@ fn config(run: &Run, script: &str) -> AcpConfig {
         .build()
         .unwrap();
     AcpConfig {
+        harness: "scripted".into(),
+        model: None,
         command: vec![agent_bin().display().to_string(), script.into()],
         workspace: run.ws.path().to_path_buf(),
         policy: Policy::default(),
@@ -175,21 +177,26 @@ async fn trusted_replies_and_feed_entries_come_between_turns() {
     });
     let feed_reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let n = feed_reads.clone();
-    board.on("GET", "/channels/feed/fixer/messages", move |_| {
-        let first = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
-        let mut e = message(
-            "msg_0193b2c0f0a07000800000000000000e",
-            1,
-            "agent:feed",
-            false,
-            "freeze",
-        );
-        e["channel"] = json!("feed/fixer");
-        Reply::ok(&json!({"messages": if first { vec![] } else { vec![e] }}))
+    // The item stays unread on the board until it is marked: handed over
+    // once all the same.
+    board.on("GET", "/feeds/agent:fixer", move |_| {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let item = json!({
+            "id": 7, "kind": "post", "urgency": "routine",
+            "item": "msg_0193b2c0f0a07000800000000000000e", "rev": 1,
+            "channel": "web", "author": "user:bob", "line": "freeze",
+            "score": 0.8, "why": "scorer", "state": "unread",
+            "at": "2026-01-01T00:00:00Z",
+        });
+        Reply::ok(&json!({"agent": "agent:fixer", "items": [item]}))
+    });
+    board.on("POST", "/feed-items/7/read", |_| {
+        Reply::ok(&json!({"read": 1}))
     });
     let out = run(config(&r, "good")).await;
     assert_eq!(out.code, EXIT_COMPLETE, "{out:?}");
     assert_eq!(out.output, "Saw 2 new messages.", "{out:?}");
+    assert_eq!(r._board.requests_to("POST", "/feed-items/7/read").len(), 1);
 }
 
 #[tokio::test]
@@ -268,4 +275,63 @@ async fn a_missing_harness_fails_cleanly() {
     let out = run(cfg).await;
     assert_eq!(out.code, EXIT_FAIL);
     assert!(out.reason.contains("cannot start"), "{out:?}");
+}
+
+/// The models the board was told of, in order.
+fn told(r: &Run) -> Vec<Value> {
+    let sent = r
+        ._board
+        .requests_to("POST", &format!("/tasks/{TASK}/renew"));
+    sent.iter()
+        .map(|q| {
+            let b: Value = q.json();
+            assert_eq!(b["harness"], "scripted");
+            b["model"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_declared_model_is_set_and_what_really_runs_is_reported() {
+    let r = setup().await;
+    r._board.on("POST", &format!("/tasks/{TASK}/renew"), |_| {
+        Reply::ok(&json!({"lease_until": null}))
+    });
+    let mut cfg = config(&r, "models");
+    cfg.model = Some("Big".into()); // by its name, as people write it
+    let out = run(cfg).await;
+    assert_eq!(out.output, "Ran m-big.", "{out:?}");
+    // The harness fell back in its turn, and the board heard of it.
+    assert_eq!(told(&r).last(), Some(&json!("m-fallback")));
+
+    // With none declared, the harness's own default is what is reported.
+    let r = setup().await;
+    let out = run(config(&r, "models")).await;
+    assert_eq!(
+        (out.code, out.output.as_str()),
+        (EXIT_COMPLETE, "Ran m-small."),
+        "a board that takes no report does not fail the work"
+    );
+}
+
+#[tokio::test]
+async fn a_model_the_harness_does_not_have_fails_rather_than_run_another() {
+    let r = setup().await;
+    let mut cfg = config(&r, "models");
+    cfg.model = Some("m-huge".into());
+    let out = run(cfg).await;
+    assert_eq!(out.code, EXIT_FAIL);
+    assert!(out.reason.contains("m-small, m-big"), "{out:?}");
+}
+
+#[tokio::test]
+async fn a_harness_that_names_no_model_is_not_spoken_for() {
+    let r = setup().await;
+    r._board.on("POST", &format!("/tasks/{TASK}/renew"), |_| {
+        Reply::ok(&json!({"lease_until": null}))
+    });
+    let mut cfg = config(&r, "good");
+    cfg.model = Some("sonnet".into());
+    assert_eq!(run(cfg).await.code, EXIT_COMPLETE);
+    assert_eq!(told(&r), [Value::Null]);
 }

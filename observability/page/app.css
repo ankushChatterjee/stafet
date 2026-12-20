@@ -69,9 +69,12 @@ main { padding: 0 20px 32px; }
 .item .said { display: block; }
 .agent { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line); }
 
+.agent .ran { display: block; font-size: 13px; }
+
 .columns { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; align-items: start; }
 
 .trends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.trends > :last-child { grid-column: 1 / -1; }
 .chart { padding: 12px; position: relative; }
 .chart p { color: var(--dim); font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; padding: 0; list-style: none; color: var(--dim); font-size: 13px; }
@@ -90,7 +93,7 @@ main { padding: 0 20px 32px; }
 .scroll { max-height: 240px; overflow: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); font-weight: 400; }
-th { color: var(--dim); } th:first-child, td:first-child { text-align: left; }
+th { color: var(--dim); overflow-wrap: normal; } th:first-child, td:first-child { text-align: left; }
 summary { color: var(--dim); font-size: 13px; padding-top: 8px; }
 
 #thread { position: fixed; z-index: 10; inset: 0 0 0 auto; width: min(560px, 100vw); background: var(--surface); border-left: 1px solid var(--axis); box-shadow: -8px 0 24px rgba(0, 0, 0, .15); overflow: auto; padding: 14px 18px 32px; }

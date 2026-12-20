@@ -3,7 +3,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ChannelPath, Cursor, DueKind, Hold, Id, Outcome, Principal, TaskState, Timestamp};
+use crate::{
+    ChannelPath, Cursor, DueKind, Hold, Id, Outcome, Principal, Ran, TaskState, Timestamp,
+};
 
 /// One fact in the log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +39,9 @@ pub enum EventKind {
     TaskReady,
     #[serde(rename = "task.claimed")]
     TaskClaimed,
+    /// The attempt said what runs it, or that this changed.
+    #[serde(rename = "task.running")]
+    TaskRunning,
     #[serde(rename = "task.released")]
     TaskReleased,
     #[serde(rename = "task.passed")]
@@ -53,6 +58,9 @@ pub enum EventKind {
     TaskFailed,
     #[serde(rename = "task.reopened")]
     TaskReopened,
+    /// The agent that completed or failed it changed its result.
+    #[serde(rename = "task.amended")]
+    TaskAmended,
     #[serde(rename = "task.canceled")]
     TaskCanceled,
     #[serde(rename = "task.needs_set")]
@@ -60,23 +68,36 @@ pub enum EventKind {
     /// A clock fired; the data's `clock` says which.
     #[serde(rename = "task.expired")]
     TaskExpired,
+    /// The board's offers for a revision: who, in what order, from when.
+    #[serde(rename = "task.offered")]
+    TaskOffered,
+    /// Nobody allowed claimed it; it is blocked and back with its author.
+    #[serde(rename = "task.returned")]
+    TaskReturned,
     #[serde(rename = "agent.applied")]
     AgentApplied,
     #[serde(rename = "agent.removed")]
     AgentRemoved,
+    /// A channel's own settings changed; the data holds them.
+    #[serde(rename = "channel.settings_set")]
+    ChannelSettingsSet,
+    /// An agent joined a channel; the data says who and its posters.
+    #[serde(rename = "channel.joined")]
+    ChannelJoined,
     /// A kind this crate does not know yet: a newer server's.
     #[serde(other, rename = "unknown")]
     Unknown,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 19] = [
+    pub const ALL: [EventKind; 25] = [
         Self::MessagePosted,
         Self::LabelSet,
         Self::LabelRemoved,
         Self::TaskCreated,
         Self::TaskReady,
         Self::TaskClaimed,
+        Self::TaskRunning,
         Self::TaskReleased,
         Self::TaskPassed,
         Self::TaskAssigned,
@@ -85,11 +106,16 @@ impl EventKind {
         Self::TaskCompleted,
         Self::TaskFailed,
         Self::TaskReopened,
+        Self::TaskAmended,
         Self::TaskCanceled,
         Self::TaskNeedsSet,
         Self::TaskExpired,
+        Self::TaskOffered,
+        Self::TaskReturned,
         Self::AgentApplied,
         Self::AgentRemoved,
+        Self::ChannelSettingsSet,
+        Self::ChannelJoined,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -100,6 +126,7 @@ impl EventKind {
             Self::TaskCreated => "task.created",
             Self::TaskReady => "task.ready",
             Self::TaskClaimed => "task.claimed",
+            Self::TaskRunning => "task.running",
             Self::TaskReleased => "task.released",
             Self::TaskPassed => "task.passed",
             Self::TaskAssigned => "task.assigned",
@@ -108,11 +135,16 @@ impl EventKind {
             Self::TaskCompleted => "task.completed",
             Self::TaskFailed => "task.failed",
             Self::TaskReopened => "task.reopened",
+            Self::TaskAmended => "task.amended",
             Self::TaskCanceled => "task.canceled",
             Self::TaskNeedsSet => "task.needs_set",
             Self::TaskExpired => "task.expired",
+            Self::TaskOffered => "task.offered",
+            Self::TaskReturned => "task.returned",
             Self::AgentApplied => "agent.applied",
             Self::AgentRemoved => "agent.removed",
+            Self::ChannelSettingsSet => "channel.settings_set",
+            Self::ChannelJoined => "channel.joined",
             Self::Unknown => "unknown",
         }
     }
@@ -170,6 +202,12 @@ pub struct TaskEventData {
     /// On `task.expired`: the clock that fired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<DueKind>,
+    /// On `task.claimed` and `task.running`: what runs the attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<Ran>,
+    /// The task's revision after the change.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 #[cfg(test)]

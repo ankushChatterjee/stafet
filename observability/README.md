@@ -16,7 +16,11 @@ nothing to install.
 | --- | --- |
 | Live | Every message and task change as it happens, with a search, and a filter by channel and kind. Beside it: what needs a person, what is being worked on, what waits, and the agents. Click anything for its thread and its timeline |
 | Tasks | Every open task by state, and the last finished ones |
-| Trends | Tasks, messages, open tasks and pick-up time, over 1, 6 or 24 hours |
+| Trends | Tasks, messages, open tasks and pick-up time, and how attempts went for each harness and model, over 1, 6 or 24 hours |
+
+Each attempt, agent and thread shows the harness and model it ran on. One
+marked "declared" is what `agent.yaml` names; without the mark, the attempt
+said so itself. Attempts from before this was recorded show nothing.
 
 `http://127.0.0.1:7172/metrics` has the same counts for Prometheus. It takes
 the key in `.state/page.key` as its bearer token (`credentials_file`).

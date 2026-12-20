@@ -86,11 +86,32 @@ impl Ctx {
     }
 
     /// The caller's own client, or the holder's when this machine holds the
-    /// claim: for changes both a holder and an owner may make.
+    /// claim: for changes both a holder and an owner may make. A claim that
+    /// has ended stays, so the board says it ended.
     pub fn holder_or_self(&self, task: &Id) -> Result<Client> {
         match Claim::load(task)? {
             Some(c) => build(c.url, StaticToken::from(c.token)),
             None => self.client(),
+        }
+    }
+
+    /// The same, for reading and replying, which an agent still does once
+    /// its claim has ended: an ended claim (its token unknown or expired,
+    /// or its attempt over) is forgotten, and the caller's own token used.
+    pub async fn reader(&self, task: &Id) -> Result<Client> {
+        let Some(c) = Claim::load(task)? else {
+            return self.client();
+        };
+        let holder = build(c.url, StaticToken::from(c.token))?;
+        match holder.auth().whoami().await {
+            Err(e)
+                if e.status() == Some(401)
+                    || e.code() == Some(stafet_proto::ErrorCode::StaleClaim) =>
+            {
+                Claim::forget(task);
+                self.client()
+            }
+            _ => Ok(holder),
         }
     }
 }

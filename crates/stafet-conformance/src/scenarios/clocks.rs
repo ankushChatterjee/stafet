@@ -7,12 +7,12 @@ use std::time::Duration;
 use serde_json::Value;
 use stafet_client::Client;
 use stafet_proto::{
-    ChannelPath, Cursor, DueKind, ErrorCode, EventKind, HoldKind, Id, Limits, Principal, Task,
-    TaskState, Verb,
+    ChannelPath, Cursor, DueKind, ErrorCode, EventKind, HoldKind, Id, Limits, Task, TaskState,
+    Verb,
     api::{
         Reason,
         log::{EventsQuery, PutChannelSettings},
-        tasks::{ClaimRequest, PassRequest, RenewRequest, UnblockRequest},
+        tasks::{ClaimRequest, RenewRequest, UnblockRequest},
     },
 };
 
@@ -31,6 +31,7 @@ async fn start_within(w: &World, c: &ChannelPath, secs: u64) -> Check {
     let s = PutChannelSettings {
         person: None,
         start_deadline: Some(secs),
+        ..Default::default()
     };
     w.admin().client.log().put_settings(c, &s).await?;
     Ok(())
@@ -88,8 +89,7 @@ async fn start_clock(w: World) -> Check {
         vec![agent.principal.clone()],
         "tried after the start clock",
     )?;
-    // A helper may take it from the inbox at once: the event says what the
-    // clock did.
+    // It went back to its author: the event names whose clock ran out.
     let ev = eventually("a task.expired event", SLACK, || async {
         Ok(expired(&w, &t.channel, t.id).await?.into_iter().next())
     })
@@ -97,7 +97,7 @@ async fn start_clock(w: World) -> Check {
     eq(ev["clock"].as_str(), Some("start"), "the event's clock")?;
     eq(
         ev["assignee"].as_str().map(str::to_owned),
-        Some(Principal::inbox().to_string()),
+        Some(agent.principal.to_string()),
         "the event's assignee",
     )
 }
@@ -294,59 +294,6 @@ async fn deadline_blocks_ready(w: World) -> Check {
     )
 }
 
-/// The inbox's own pass, as `agent:inbox` makes it: to the channel's
-/// person, or blocked with a question when there is none.
-pub(super) async fn inbox_pass(w: World) -> Check {
-    let boss = w.user("boss").await?;
-    w.grant(
-        &boss.principal,
-        Verb::Manage,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
-    let inbox = w.key_for(&Principal::inbox()).await?;
-    let with_person = w.channel("with-person");
-    let person = w.user("person").await?;
-    let s = PutChannelSettings {
-        person: Some(person.principal.clone()),
-        start_deadline: None,
-    };
-    w.admin()
-        .client
-        .log()
-        .put_settings(&with_person, &s)
-        .await?;
-    let pass = PassRequest {
-        reason: "nobody fits".into(),
-    };
-    for (channel, want) in [
-        (with_person, Some(&person.principal)),
-        (w.channel("alone"), None),
-    ] {
-        let mut nt = new_task(&w, None);
-        nt.channel = channel;
-        let t = boss.client.tasks().create(&nt).await?;
-        let (_, h) = w.claim(&inbox, &t.id).await?;
-        let p = h.client.tasks().pass(&t.id, &pass).await?;
-        match want {
-            Some(person) => eq(
-                (&p.assignee, p.state),
-                (person, TaskState::Ready),
-                "the inbox passing where there is a person:",
-            )?,
-            None => {
-                eq(
-                    p.state,
-                    TaskState::Blocked,
-                    "the inbox passing with no person",
-                )?;
-                eq(p.hold.map(|h| h.kind), Some(HoldKind::Question), "hold")?;
-            }
-        }
-    }
-    Ok(())
-}
-
 async fn reopen_needs_owner(w: World) -> Check {
     let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
     w.grant(
@@ -375,7 +322,7 @@ pub(super) fn all() -> Vec<Scenario> {
     vec![
         Scenario::new(
             "start_clock",
-            "docs/04 rule 3 and Clocks: a task its agent does not start in time goes to the inbox, tried marked",
+            "docs/04 rule 3 and Clocks: a task its agent does not start in time goes back to its author, tried marked",
             &[],
             start_clock,
         ),

@@ -287,6 +287,7 @@ impl World {
             limits,
             run: None,
             source: None,
+            wants: vec![],
         };
         ok(
             self.s.admin.client.agents().put(&p, &decl).await,

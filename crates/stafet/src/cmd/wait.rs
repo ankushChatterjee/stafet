@@ -16,7 +16,7 @@ use crate::{
 pub const TIMED_OUT: u8 = 124;
 
 pub async fn wait(ctx: &Ctx, id: Id, timeout: Option<u64>) -> Result<()> {
-    let c = ctx.holder_or_self(&id)?;
+    let c = ctx.reader(&id).await?;
     let first = c.tasks().get(&id).await.doing("read the task")?;
     let mut q = EventsQuery {
         under: Some(first.channel.clone()),

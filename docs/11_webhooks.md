@@ -6,7 +6,7 @@ GitHub or PagerDuty payload itself, so nothing is mapped per provider.
 ## In
 
 `PUT /hooks/{name}` makes `hook:NAME` in one channel, making a post or a task
-(for `for`, or the inbox), with labels. It answers a URL key (`stf_h…`) and
+(for `for`, or open to offers), with labels. It answers a URL key (`stf_h…`) and
 a secret, once; the server keeps the key's hash and the secret sealed with
 the master key. Senders deliver to `POST /hooks/{key}/deliver`.
 
@@ -33,8 +33,8 @@ the master key. Senders deliver to `POST /hooks/{key}/deliver`.
 - **`for` needs `instruct`.** Each delivery gives the assignee a task, so
   whoever makes or changes a hook with `for` an agent must be someone the
   agent takes instructions from (docs/04 rule 5). A delivery checks again,
-  against whoever last set `for`; if they no longer may, the task goes to
-  `agent:inbox` instead, so nothing is lost.
+  against whoever last set `for`; if they no longer may, the task is open
+  to offers instead, so nothing is lost.
 - **The name is a claim** ([09](09_access.md#names)). A new hook's name must
   be free; removing a hook ends every grant to `hook:NAME`, an agent's
   `takes_from` included.

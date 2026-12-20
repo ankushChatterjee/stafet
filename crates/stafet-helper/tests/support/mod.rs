@@ -7,7 +7,6 @@
 use std::{
     convert::Infallible,
     future::Future,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
@@ -20,7 +19,6 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, body::Incoming, service::service_fn};
 use hyper_util::rt::TokioIo;
 use stafet_client::{Client, Retry, StaticToken};
-use stafet_helper::config::DeciderConfig;
 use stafet_testkit::TestServer;
 use tokio_util::sync::CancellationToken;
 
@@ -48,28 +46,6 @@ pub async fn client(s: &TestServer, principal: &str) -> Client {
         .timeout(Duration::from_secs(40))
         .build()
         .unwrap()
-}
-
-/// The scripted decider, built as an example of this crate.
-pub fn decider_bin() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .map(|d| d.join("examples/scripted_decider"))
-        .find(|p| p.is_file())
-        .expect("the scripted_decider example is built: run `cargo test -p stafet-helper`")
-}
-
-pub fn decider(script: &[&str]) -> DeciderConfig {
-    let mut command = vec![decider_bin().display().to_string()];
-    command.extend(script.iter().map(|s| (*s).to_owned()));
-    DeciderConfig {
-        command: Some(command),
-        rules: None,
-        timeout: 5,
-        max_output: 1 << 20,
-        concurrency: 2,
-        env: vec![],
-    }
 }
 
 /// Runs copies of a part, killing one at a random moment every so often

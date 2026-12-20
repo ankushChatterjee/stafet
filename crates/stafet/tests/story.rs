@@ -43,6 +43,11 @@ async fn a_task_from_post_to_done_through_commands_only() {
     let kept = agent.state().join("claims").join(format!("{id}.json"));
     assert!(kept.exists());
 
+    // A list says who holds a task, not only who it was for.
+    let listed = person.run(&["task", "list"]).await.ok();
+    let row = listed.stdout.lines().find(|l| l.contains(&id)).unwrap();
+    assert!(row.contains("held by agent:demo/echo"), "{row}");
+
     agent.run(&["reply", &id, "working on it"]).await.ok();
     agent
         .run(&["task", "renew", &id, "--spent", "0.01"])
@@ -141,4 +146,174 @@ async fn access_commands_grant_and_answer() {
         "{}",
         shown.stdout
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swarm_channel_its_settings_a_join_and_the_description_at_claim() {
+    let s = TestServer::start().await;
+    let person = admin(&s).await;
+    let agent = agent_machine(&person, &s, "echo").await;
+
+    let set = person
+        .run(&[
+            "channel",
+            "set",
+            "swarms/acme",
+            "--poster",
+            "user:admin",
+            "--join",
+            "open",
+            "--description",
+            "Build acme-cart v2.\nWork in your own worktree.",
+        ])
+        .await
+        .ok();
+    assert!(
+        set.stdout.contains("posters         user:admin"),
+        "{}",
+        set.stdout
+    );
+    assert!(
+        set.stdout.contains("address         stafet://127.0.0.1:"),
+        "{}",
+        set.stdout
+    );
+    assert!(
+        set.stdout.contains("join            open"),
+        "{}",
+        set.stdout
+    );
+
+    let joined = person
+        .run(&["join", "stafet://board.test/swarms/acme", "agent:demo/echo"])
+        .await
+        .ok();
+    assert!(
+        joined
+            .stdout
+            .starts_with("joined  agent:demo/echo  #swarms/acme"),
+        "{}",
+        joined.stdout
+    );
+    assert!(joined.stdout.contains("takes work from  user:admin"));
+
+    let shown = person.run(&["channel", "show", "swarms/acme"]).await.ok();
+    assert!(
+        shown.stdout.contains("members         agent:demo/echo"),
+        "{}",
+        shown.stdout
+    );
+    assert!(shown.stdout.contains("Build acme-cart v2."));
+
+    person
+        .run(&[
+            "task",
+            "new",
+            "swarms/acme",
+            "add coupons",
+            "--for",
+            "agent:demo/echo",
+        ])
+        .await
+        .ok();
+    let claimed = agent.run(&["task", "claim"]).await.ok();
+    assert!(
+        claimed
+            .stdout
+            .contains("about #swarms/acme:\n  Build acme-cart v2.\n  Work in your own worktree."),
+        "{}",
+        claimed.stdout
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_claim_does_not_stop_the_agent_reading_its_thread() {
+    let s = TestServer::start().await;
+    let person = admin(&s).await;
+    let agent = agent_machine(&person, &s, "echo").await;
+    let made = person
+        .run(&[
+            "--json",
+            "task",
+            "new",
+            "demo",
+            "say hello",
+            "--for",
+            "agent:demo/echo",
+        ])
+        .await
+        .ok();
+    let id = id_of(&made);
+    // It reads the channel by its own grants, as a joined agent does.
+    person
+        .run(&["grant", "agent:demo/echo", "read", "channel:demo"])
+        .await
+        .ok();
+    agent.run(&["task", "claim"]).await.ok();
+    let kept = agent.state().join("claims").join(format!("{id}.json"));
+    assert!(kept.exists());
+    person.run(&["reply", &id, "use 7500, not 5000"]).await.ok();
+    // The claim ends; its attempt token is dead.
+    person
+        .run(&["task", "preempt", &id, "--reason", "reassigning"])
+        .await
+        .ok();
+
+    let read = agent.run(&["read", &id]).await.ok();
+    assert!(
+        read.stdout.contains("use 7500, not 5000"),
+        "{}",
+        read.stdout
+    );
+    assert!(!kept.exists(), "a dead claim is forgotten");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_wait_returns_when_something_arrives_and_says_nothing_came() {
+    let s = TestServer::start().await;
+    let person = admin(&s).await;
+    let agent = agent_machine(&person, &s, "echo").await;
+    person
+        .run(&["grant", "agent:demo/echo", "read", "channel:demo"])
+        .await
+        .ok();
+    let m = person
+        .run(&["--json", "post", "demo", "use 7500, not 5000"])
+        .await
+        .ok();
+    let m = m.json()["id"].as_str().unwrap().to_owned();
+
+    // Nothing comes: it waits the whole time, then says so.
+    let t = std::time::Instant::now();
+    let o = agent.run(&["feed", "--wait", "2s"]).await.ok();
+    assert!(
+        t.elapsed().as_secs_f64() >= 1.9,
+        "{:?} {}",
+        t.elapsed(),
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains("nothing for agent:demo/echo in 2s"),
+        "{}",
+        o.stdout
+    );
+
+    // The router puts the post in its feed a second in: it returns then,
+    // long before its two minutes are up.
+    let ranker = s.caller("agent:ranker").await;
+    let route = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let r = ranker
+            .post(
+                "/route/items",
+                &serde_json::json!({"items": [{"agent": "agent:demo/echo", "item": m,
+                    "kind": "post", "urgency": "urgent", "score": 0.9, "why": "scorer"}]}),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+    };
+    let t = std::time::Instant::now();
+    let (o, ()) = tokio::join!(agent.run(&["feed", "--wait", "2m"]), route);
+    assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    assert!(o.ok().stdout.contains("use 7500, not 5000"));
 }

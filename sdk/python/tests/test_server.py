@@ -155,7 +155,7 @@ class Tasks(unittest.TestCase):
         ag = srv.agent(name)
         self.assertIsNone(ag.claim(wait=0))
         box = {}
-        t = threading.Thread(target=lambda: box.update(c=ag.claim(agents=[name], wait=10)))  # a bare name is an agent
+        t = threading.Thread(target=lambda: box.update(c=ag.claim(agents=[name], wait=10, harness="loop", model="m-1")))  # a bare name is an agent
         t.start()
         time.sleep(0.3)
         t0 = time.monotonic()
@@ -165,11 +165,12 @@ class Tasks(unittest.TestCase):
         self.assertIsNotNone(claim)
         self.assertLess(time.monotonic() - t0, 3, "woken by the new task, not by timeout")
         self.assertEqual(claim.task["state"], "claimed")
-        self.assertTrue(claim.renew(spent_usd=0.5)["lease_until"])
+        self.assertTrue(claim.renew(spent_usd=0.5, model="m-2")["lease_until"])
         claim.reply("step one")
         self.assertEqual([m["text"] for m in srv.admin.thread(claim.id)][1:], ["step one"])
         done = claim.complete("all done", data={"n": 2})
         self.assertEqual((done["state"], done["outcome"]["text"]), ("completed", "all done"))
+        self.assertEqual(done["outcome"]["ran"], {"harness": "loop", "model": "m-2", "reported": True})
         self.assertTrue(claim.settled)
         with self.assertRaises(StafetError) as cm:
             claim.renew()
@@ -195,7 +196,10 @@ class Tasks(unittest.TestCase):
 
         t = make()
         passed = take(t["id"]).pass_("not mine")
-        self.assertEqual((passed["assignee"], passed["tried"]), ("agent:inbox", [f"agent:{name}"]))
+        self.assertEqual(
+            (passed["assignee"], passed["state"], passed["hold"]["kind"], passed["tried"]),
+            ("agent:open", "blocked", "returned", [f"agent:{name}"]),
+        )
 
         t = make()
         srv.admin.request("PUT", f"/channels/{ch}/settings", body={"person": "user:admin"})
@@ -217,9 +221,10 @@ class Tasks(unittest.TestCase):
         name = f"sdk/{uid()}"
         ag = srv.agent(name)
         self.assertIn(f"agent:{name}", [a["name"] for a in srv.admin.agents()])
-        self.assertEqual(ag.feed(), [])  # no feed channel yet: nothing
-        srv.admin.post(f"feed/{name}", "a link")
-        self.assertEqual([m["text"] for m in srv.admin.feed(f"agent:{name}")], ["a link"])
+        self.assertEqual(ag.feed(), [])  # nothing offered or linked yet
+        t = srv.admin.create_task(f"feed-{uid()}", "for you", for_=f"agent:{name}")
+        items = srv.admin.feed(f"agent:{name}")
+        self.assertEqual([(i["kind"], i["item"]) for i in items], [("offer", t["id"])])
 
 
 class Tls(unittest.TestCase):

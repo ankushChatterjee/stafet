@@ -18,6 +18,8 @@ pub struct EnvParts<'a> {
     pub token: &'a str,
     pub task: &'a str,
     pub agent: &'a str,
+    /// The model the agent declares: `stafet acp` sets it, a command may.
+    pub model: Option<&'a str>,
     pub brief: &'a Path,
     pub home: &'a Path,
     pub isolated: bool,
@@ -71,6 +73,9 @@ pub fn env(p: EnvParts<'_>) -> BTreeMap<String, String> {
         "STAFET_SPEND".into(),
         p.home.join(SPEND_FILE).display().to_string(),
     );
+    if let Some(m) = p.model {
+        e.insert("STAFET_MODEL".into(), m.into());
+    }
     if let Some(pkg) = p.package {
         e.insert("STAFET_PACKAGE".into(), pkg.display().to_string());
     }
@@ -183,6 +188,7 @@ mod tests {
             token: "stf_t_x",
             task: "msg_1",
             agent: "agent:a",
+            model: None,
             brief: &dir.path().join("brief"),
             home: dir.path(),
             isolated: true,

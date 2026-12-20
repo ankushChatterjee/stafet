@@ -83,6 +83,8 @@ pub fn from_env(
             .collect(),
     });
     Ok(AcpConfig {
+        harness: harness.to_owned(),
+        model: var("STAFET_MODEL"),
         command,
         workspace: std::env::current_dir().map_err(|e| e.to_string())?,
         policy,

@@ -2,8 +2,8 @@
 //! recomputes the clock and the time afterwards.
 
 use stafet_proto::{
-    ClaimEnd, Due, DueKind, ErrorCode, EventKind, Hold, HoldKind, Holder, Outcome, Principal, Task,
-    TaskState,
+    ClaimEnd, Due, DueKind, ErrorCode, EventKind, Hold, HoldKind, Holder, Outcome, Principal, Ran,
+    Task, TaskState,
     api::tasks::{AssignTo, CheckResult},
     serde_json::Value,
 };
@@ -18,17 +18,25 @@ pub(super) fn run(
 ) -> Result<(), Refusal> {
     use Command as C;
     match cmd {
-        C::Claim => claim(t, ctx, ev),
-        C::Renew { spent_usd } => renew(t, spent_usd, ctx, ev),
+        C::Claim { ran } => claim(t, ran, ctx, ev),
+        C::Renew {
+            spent_usd,
+            harness,
+            model,
+        } => {
+            let said = super::ran(harness, model)?;
+            renew(t, spent_usd, said, ctx, ev)
+        }
         C::Complete { text, data, check } => complete(t, text, data, check, ctx, ev),
         C::Fail { text, retry, kind } => {
             let by = acting_on_own(t, ctx, "fail")?;
             let reason = kind.map(|k| k.as_str().to_owned());
+            let ran = ran_by(t);
             let ended = end_claim(t, ClaimEnd::Failed);
             if !retry {
                 t.state = TaskState::Failed;
                 t.hold = None;
-                t.outcome = Some(outcome(t, TaskState::Failed, text, None, by, ctx));
+                t.outcome = Some(outcome(t, TaskState::Failed, text, None, ran, by, ctx));
             } else if t.attempts >= t.max_attempts {
                 t.state = TaskState::Blocked;
                 t.hold = Some(Hold {
@@ -122,7 +130,7 @@ pub(super) fn run(
             t.state = TaskState::Canceled;
             t.hold = None;
             let text = reason.clone().unwrap_or_default();
-            t.outcome = Some(outcome(t, TaskState::Canceled, text, None, by, ctx));
+            t.outcome = Some(outcome(t, TaskState::Canceled, text, None, None, by, ctx));
             push(ev, t, EventKind::TaskCanceled, reason, ended);
             Ok(())
         }
@@ -133,6 +141,41 @@ pub(super) fn run(
             }
             start_over(t, ctx);
             push(ev, t, EventKind::TaskReopened, reason, None);
+            Ok(())
+        }
+        C::Amend { text, data } => {
+            let by = actor(ctx)?;
+            if !matches!(t.state, TaskState::Completed | TaskState::Failed) {
+                return Err(Refusal::state(t, "amend"));
+            }
+            let Some(o) = t.outcome.as_mut() else {
+                return Err(Refusal::state(t, "amend"));
+            };
+            if o.by != by.principal {
+                return Err(Refusal::forbidden(
+                    "only the one that completed or failed a task amends its result",
+                ));
+            }
+            if text.trim().is_empty() {
+                return Err(Refusal::new(ErrorCode::Invalid, "the result is empty"));
+            }
+            o.text = text;
+            if data.is_some() {
+                o.data = data;
+            }
+            o.amended = Some(ctx.now);
+            push(ev, t, EventKind::TaskAmended, None, None);
+            Ok(())
+        }
+        C::Return { reason } => {
+            if ctx.by.is_some() {
+                return Err(Refusal::forbidden("only the board returns a task"));
+            }
+            if t.state != TaskState::Ready {
+                return Err(Refusal::state(t, "return"));
+            }
+            return_to_author(t, &reason);
+            push(ev, t, EventKind::TaskReturned, Some(reason), None);
             Ok(())
         }
         C::NeedDone => {
@@ -153,7 +196,12 @@ pub(super) fn run(
     }
 }
 
-fn claim(t: &mut Task, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Result<(), Refusal> {
+fn claim(
+    t: &mut Task,
+    ran: Option<Ran>,
+    ctx: &Ctx,
+    ev: &mut Vec<TaskEvent>,
+) -> Result<(), Refusal> {
     let by = actor(ctx)?;
     match t.state {
         TaskState::Ready => {}
@@ -165,7 +213,23 @@ fn claim(t: &mut Task, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Result<(), Refusal
         }
         _ => return Err(Refusal::state(t, "claim")),
     }
-    if by.principal != t.assignee {
+    if t.assignee.is_open() {
+        if !by.principal.is_named_agent() {
+            return Err(Refusal::forbidden("an open task is claimed by an agent"));
+        }
+        if t.tried.contains(&by.principal) {
+            return Err(Refusal::forbidden(&format!(
+                "{} already tried or passed this task",
+                by.principal
+            )));
+        }
+        if !ctx.offered {
+            return Err(Refusal::forbidden(&format!(
+                "{} has no offer for this task that it can see yet",
+                by.principal
+            )));
+        }
+    } else if by.principal != t.assignee {
         return Err(Refusal::forbidden(
             "only the assignee claims a task; assign it first",
         ));
@@ -204,6 +268,7 @@ fn claim(t: &mut Task, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Result<(), Refusal
         since: ctx.now,
         lease_until,
         spent_usd: 0.0,
+        ran,
     });
     push(ev, t, EventKind::TaskClaimed, None, None);
     Ok(())
@@ -212,6 +277,7 @@ fn claim(t: &mut Task, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Result<(), Refusal
 fn renew(
     t: &mut Task,
     spent_usd: Option<f64>,
+    said: Option<Ran>,
     ctx: &Ctx,
     ev: &mut Vec<TaskEvent>,
 ) -> Result<(), Refusal> {
@@ -232,6 +298,22 @@ fn renew(
     }
     if let Some(l) = holder.lease_until.as_mut() {
         *l = ctx.now.plus_secs(ctx.lease_secs);
+    }
+    if let Some(said) = said {
+        let was = holder.ran.take();
+        let now = match &was {
+            Some(w) => Ran {
+                harness: said.harness.or_else(|| w.harness.clone()),
+                reported: said.reported || w.reported,
+                model: said.model.or_else(|| w.model.clone()),
+            },
+            None => said,
+        };
+        let changed = was.as_ref() != Some(&now);
+        holder.ran = Some(now);
+        if changed {
+            push(ev, t, EventKind::TaskRunning, None, None);
+        }
     }
     if let Some(budget) = t.budget_usd
         && t.spent_usd > budget
@@ -284,10 +366,11 @@ fn complete(
             }
         }
     }
+    let ran = ran_by(t);
     let ended = end_claim(t, ClaimEnd::Completed);
     t.state = TaskState::Completed;
     t.hold = None;
-    t.outcome = Some(outcome(t, TaskState::Completed, text, data, by, ctx));
+    t.outcome = Some(outcome(t, TaskState::Completed, text, data, ran, by, ctx));
     push(ev, t, EventKind::TaskCompleted, None, ended);
     Ok(())
 }
@@ -298,17 +381,23 @@ fn pass(t: &mut Task, reason: String, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Res
         give_back_attempt(t);
     }
     let ended = end_claim(t, ClaimEnd::Passed);
-    if !t.tried.contains(&t.assignee) {
-        t.tried.push(t.assignee.clone());
-    }
-    t.assigned_by = by.principal.clone();
-    t.state = TaskState::Ready;
-    if !t.assignee.is_inbox() {
-        t.assignee = Principal::inbox();
+    // An open task's offers to others stand; a task named for one agent
+    // or person has nobody else to go to, so it goes back to its author.
+    let who = if t.assignee.is_open() {
+        by.principal.clone()
     } else {
-        to_person_or_hold(t, ctx, "the inbox passed it");
+        t.assignee.clone()
+    };
+    if !t.tried.contains(&who) {
+        t.tried.push(who.clone());
     }
-    push(ev, t, EventKind::TaskPassed, Some(reason), ended);
+    t.state = TaskState::Ready;
+    push(ev, t, EventKind::TaskPassed, Some(reason.clone()), ended);
+    if !t.assignee.is_open() {
+        let why = format!("{who} passed it: {reason}");
+        return_to_author(t, &why);
+        push(ev, t, EventKind::TaskReturned, Some(why), None);
+    }
     Ok(())
 }
 
@@ -320,10 +409,9 @@ fn assign(
     ev: &mut Vec<TaskEvent>,
 ) -> Result<(), Refusal> {
     let by = actor(ctx)?;
-    let inbox_holds = by.attempt.is_some() && by.principal.is_inbox();
-    if !(by.manages || inbox_holds) {
+    if !by.manages {
         return Err(Refusal::forbidden(
-            "assigning takes the task's owner, manage on its channel, or the inbox's claim",
+            "assigning takes the task's owner or manage on its channel",
         ));
     }
     let to =
@@ -346,42 +434,50 @@ fn assign(
         give_back_attempt(t);
         t.state = TaskState::Ready;
     }
-    let why = if inbox_holds {
-        ClaimEnd::Passed
-    } else {
-        ClaimEnd::Preempted
-    };
-    let ended = end_claim(t, why);
+    let ended = end_claim(t, ClaimEnd::Preempted);
     t.tried.retain(|p| *p != to);
+    if t.state == TaskState::Blocked
+        && t.hold
+            .as_ref()
+            .is_some_and(|h| h.kind == HoldKind::Returned)
+    {
+        // Naming someone for a returned task opens it again for them.
+        t.hold = None;
+        t.state = waiting_or_ready(ctx);
+        t.revision += 1;
+    }
     t.assignee = to;
     t.assigned_by = by.principal.clone();
     push(ev, t, EventKind::TaskAssigned, reason, ended);
     Ok(())
 }
 
-/// Hands the task to the channel's person, or blocks it with a question
-/// when there is none.
-pub(super) fn to_person_or_hold(t: &mut Task, ctx: &Ctx, why: &str) {
-    match &ctx.channel.person {
-        Some(p) => {
-            t.tried.retain(|x| x != p);
-            t.assignee = p.clone();
-        }
-        None => {
-            t.state = TaskState::Blocked;
-            t.hold = Some(Hold {
-                kind: HoldKind::Question,
-                text: format!("{why}, and this channel has no person to give it to"),
-            });
-        }
-    }
+/// Blocks the task with a `returned` hold: its author decides what next
+/// (unblock to offer it again, assign it to someone, or cancel it). It is
+/// open again when it comes back, so the board offers it.
+pub(super) fn return_to_author(t: &mut Task, why: &str) {
+    t.state = TaskState::Blocked;
+    t.assignee = Principal::open();
+    t.hold = Some(Hold {
+        kind: HoldKind::Returned,
+        text: why.to_owned(),
+    });
 }
 
-/// `unblock` and `reopen`: a fresh start, with attempts and `tried` reset.
+/// `unblock` and `reopen`: a fresh start, with attempts reset and a new
+/// revision. `tried` is kept after a return, so the same agents are not
+/// offered it again, and cleared otherwise.
 /// A deadline that has passed is dropped, or it would block it again at once.
 fn start_over(t: &mut Task, ctx: &Ctx) {
+    let returned = t
+        .hold
+        .as_ref()
+        .is_some_and(|h| h.kind == HoldKind::Returned);
     t.attempts = 0;
-    t.tried.clear();
+    if !returned {
+        t.tried.clear();
+    }
+    t.revision += 1;
     t.hold = None;
     if t.deadline.is_some_and(|d| d <= ctx.now) {
         t.deadline = None;
@@ -407,6 +503,7 @@ fn outcome(
     state: TaskState,
     text: String,
     data: Option<Value>,
+    ran: Option<Ran>,
     by: &Actor,
     ctx: &Ctx,
 ) -> Outcome {
@@ -418,7 +515,14 @@ fn outcome(
         via: by.via.clone(),
         epoch: t.epoch,
         at: ctx.now,
+        ran,
+        amended: None,
     }
+}
+
+/// What runs the live claim, read before the claim ends.
+fn ran_by(t: &Task) -> Option<Ran> {
+    t.holder.as_ref()?.ran.clone()
 }
 
 pub(super) fn push(
@@ -431,6 +535,9 @@ pub(super) fn push(
     let mut e = event(t, kind);
     e.data.reason = reason;
     e.data.ended = ended;
+    if matches!(kind, EventKind::TaskClaimed | EventKind::TaskRunning) {
+        e.data.ran = ran_by(t);
+    }
     if kind == EventKind::TaskCompleted || t.state.is_terminal() {
         e.data.outcome = t.outcome.clone();
     }

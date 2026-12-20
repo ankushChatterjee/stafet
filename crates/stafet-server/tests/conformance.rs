@@ -23,7 +23,6 @@ async fn every_scenario_passes() {
         only: std::env::var("CONFORMANCE_ONLY")
             .map(|s| s.split(',').map(str::to_owned).collect())
             .unwrap_or_default(),
-        inbox: true,
         timeout: Duration::from_secs(60),
         ..Options::default()
     };

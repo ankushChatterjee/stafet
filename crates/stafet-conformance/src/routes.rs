@@ -52,6 +52,8 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::POST, "/channels/{*path}/messages", Hidden),
         r(Method::GET, "/channels/{*path}/settings", Hidden),
         r(Method::PUT, "/channels/{*path}/settings", Hidden),
+        r(Method::POST, "/channels/{*path}/join", Hidden),
+        r(Method::GET, "/channels/{*path}/members", Hidden),
         r(Method::GET, "/messages/{id}", Hidden),
         r(Method::POST, "/messages/{id}/labels", Hidden),
         r(Method::GET, "/threads/{id}", Hidden),
@@ -62,6 +64,24 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::POST, "/tasks/batch", Hidden),
         r(Method::POST, "/tasks/claim", Ok),
         r(Method::GET, "/tasks/{id}", Hidden),
+        r(Method::GET, "/route/tasks/{id}", Forbidden),
+        r(Method::GET, "/route/posts/{id}", Forbidden),
+        r(
+            Method::PUT,
+            "/route/tasks/{id}/offers/{revision}",
+            Forbidden,
+        ),
+        r(
+            Method::GET,
+            "/route/tasks/{id}/offers/{revision}",
+            Forbidden,
+        ),
+        r(Method::POST, "/route/items", Forbidden),
+        r(Method::POST, "/route/budget", Forbidden),
+        r(Method::GET, "/route/budget", Forbidden),
+        r(Method::PUT, "/route/budget/settings", Forbidden),
+        r(Method::GET, "/feeds/{*agent}", Hidden),
+        r(Method::POST, "/feed-items/{id}/read", Hidden),
         r(Method::GET, "/agents", Ok),
         r(Method::GET, "/agents/{*name}", Ok),
         r(Method::PUT, "/agents/{*name}", Forbidden),
@@ -130,6 +150,7 @@ fn action_path(a: &str) -> &'static str {
         "preempt" => "/tasks/{id}/preempt",
         "cancel" => "/tasks/{id}/cancel",
         "reopen" => "/tasks/{id}/reopen",
+        "amend" => "/tasks/{id}/amend",
         // A new action has no entry: the unit test below fails on it.
         _ => "/tasks/{id}/unlisted",
     }
@@ -158,15 +179,19 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
             match route.path {
                 p if p.starts_with("/api-keys") => &f.key,
                 p if p.starts_with("/files") => "file_0193b2c0f0a07000800000000000000a",
+                p if p.starts_with("/feed-items") => "1",
                 _ => &f.task,
             },
         )
         .replace("{*name}", &f.agent)
+        .replace("{*agent}", &f.agent_principal)
+        .replace("{revision}", "1")
         .replace("{name}", "cf-nothing")
         .replace("{key}", "cf-nothing");
     let p = if route.path == "/messages/{id}"
         || route.path.starts_with("/messages/")
         || route.path.starts_with("/threads/")
+        || route.path.starts_with("/route/posts/")
     {
         p.replace(&f.task, &f.message)
     } else {
@@ -201,6 +226,7 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
         ("PUT", "/cursors/{name}") => json!({"cursor": "0", "expect": null}),
         ("POST", "/tasks/{id}/fail") => json!({"text": "x", "retry": false}),
         ("POST", "/tasks/{id}/complete") => json!({"text": "x"}),
+        ("POST", "/tasks/{id}/amend") => json!({"text": "x"}),
         ("POST", "/tasks/{id}/pass") | ("POST", "/tasks/{id}/preempt") => json!({"reason": "x"}),
         ("POST", "/tasks/{id}/block") => json!({"kind": "question", "text": "x"}),
         ("POST", "/tasks/{id}/assign") => json!({"to": f.agent_principal}),
@@ -210,6 +236,11 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
         }),
         ("POST", "/secrets/{name}/uses") => json!({"task": f.task, "uses": []}),
         ("POST", "/tasks/{id}/needs") => json!({"needs": []}),
+        ("POST", "/channels/{*path}/join") => json!({"agent": f.agent_principal}),
+        ("PUT", "/route/tasks/{id}/offers/{revision}") => json!({"order": [], "by": "x"}),
+        ("POST", "/route/items") => json!({"items": []}),
+        ("POST", "/route/budget") => json!({"lane": "tasks", "tokens": 1}),
+        ("PUT", "/route/budget/settings") => json!({"tokens_per_minute": 1000}),
         _ => json!({}),
     };
     let p = match route.path {

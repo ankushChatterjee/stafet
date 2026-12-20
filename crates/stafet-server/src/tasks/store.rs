@@ -173,7 +173,7 @@ pub(super) async fn rule_ctx(
     let mut c = core::Ctx::new(now(conn).await?, by);
     c.lease_secs = lease_secs;
     c.channel = log::settings(conn, &task.channel).await?;
-    if task.assignee.is_agent() {
+    if task.assignee.is_named_agent() {
         let name = task.assignee.to_string();
         let live = live_claims(conn, std::slice::from_ref(&name)).await?;
         c.agent = Some(AgentCtx {
@@ -194,7 +194,7 @@ pub(super) async fn save(conn: &mut PgConnection, t: &Task) -> Result<()> {
     let holder = t.holder.as_ref().filter(|_| t.state == TaskState::Claimed);
     sqlx::query(
         "update tasks set state = $2, owner = $3, assignee = $4, holder = $5, epoch = $6,
-             lease_until = $7, due_at = $8, updated_at = $9, body = $10
+             lease_until = $7, due_at = $8, updated_at = $9, body = $10, revision = $11
          where id = $1",
     )
     .bind(t.id.uuid())
@@ -207,6 +207,7 @@ pub(super) async fn save(conn: &mut PgConnection, t: &Task) -> Result<()> {
     .bind(t.due.map(|d| d.at.get()))
     .bind(t.updated_at.get())
     .bind(serde_json::to_value(t)?)
+    .bind(bigint(t.revision))
     .execute(conn)
     .await?;
     Ok(())
@@ -301,7 +302,7 @@ pub(super) async fn after(tx: &mut Tx, before: &Task, t: &Task, now: Timestamp) 
     if t.due.is_some_and(|d| d.at <= now) {
         tx.kick_sweeps();
     }
-    Ok(())
+    crate::route::after_task(tx, before, t).await
 }
 
 /// A title from the text's first line, when the poster gave none.
@@ -351,8 +352,9 @@ pub async fn create(tx: &mut Tx, by: &Actor, req: CreateTask) -> Result<Task> {
         id: msg.id,
         channel: req.channel,
         title,
+        text: req.text.clone(),
         owner: by.principal.clone(),
-        assignee: req.assignee.unwrap_or_else(Principal::inbox),
+        assignee: req.assignee.unwrap_or_else(Principal::open),
         needs,
         deadline: req.deadline,
         max_attempts: req.max_attempts,

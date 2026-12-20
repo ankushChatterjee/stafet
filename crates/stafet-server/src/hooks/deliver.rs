@@ -176,9 +176,9 @@ pub(super) async fn deliver(
 }
 
 /// The hook's assignee, if whoever made the hook may still instruct it;
-/// else the inbox, which anyone may instruct, so the delivery is not lost.
+/// else open, so the board offers it and the delivery is not lost.
 async fn still_instructs(conn: &mut sqlx::PgConnection, hook: &Found) -> Result<Option<Principal>> {
-    let Some(a) = hook.assignee.as_ref().filter(|a| a.is_agent()) else {
+    let Some(a) = hook.assignee.as_ref().filter(|a| a.is_named_agent()) else {
         return Ok(hook.assignee.clone());
     };
     let maker: Principal = hook
@@ -192,7 +192,7 @@ async fn still_instructs(conn: &mut sqlx::PgConnection, hook: &Found) -> Result<
             &stafet_proto::Resource::agent(a)?,
         )
         .allowed;
-    Ok(Some(if may { a.clone() } else { Principal::inbox() }))
+    Ok(Some(if may { a.clone() } else { Principal::open() }))
 }
 
 fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {

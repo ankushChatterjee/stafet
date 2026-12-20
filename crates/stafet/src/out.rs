@@ -110,6 +110,9 @@ pub fn rel(secs: i64) -> String {
 
 /// A span of seconds, `90s`, `5m`, `2h`.
 pub fn span(secs: u64) -> String {
+    if secs < 60 {
+        return format!("{secs}s");
+    }
     rel(secs as i64).trim_start_matches("in ").to_owned()
 }
 
@@ -145,6 +148,7 @@ mod tests {
         assert_eq!(rel(7200), "in 2h");
         assert_eq!(rel(-3 * 86400), "3d ago");
         assert_eq!(span(300), "5m");
+        assert_eq!(span(2), "2s");
     }
 
     #[test]

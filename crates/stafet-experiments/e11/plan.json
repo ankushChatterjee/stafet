@@ -1,0 +1,23 @@
+{
+  "people": ["user:nina", "user:omar", "user:kai", "user:hana", "user:maya", "user:lena", "user:priya"],
+  "lead": "lead-agent",
+  "agents": [
+    {"name": "lead-agent", "real": true, "about": "Tech lead for acme-cart. Takes features that span several modules, splits them into tasks for the module owners (with needs between them), and writes the code that ties the pieces together."},
+    {"name": "pricing-agent", "real": true, "about": "Owns acme_cart/pricing.py: line totals, discount codes and bulk pricing rules. Fixes pricing bugs and builds pricing features, with tests."},
+    {"name": "tax-agent", "real": true, "about": "Owns acme_cart/tax.py: sales-tax rates by US state, what tax is charged on, and how it is rounded."},
+    {"name": "inventory-agent", "real": true, "about": "Owns acme_cart/inventory.py: stock on hand, reservations and releases."},
+    {"name": "money-agent", "real": true, "about": "Owns acme_cart/money.py: how amounts and currencies are shown to shoppers: symbols, separators, minor units, receipts' amount formatting."},
+    {"name": "docs-agent", "real": true, "about": "Writes and fixes the acme-cart README and its usage examples, and keeps the examples runnable."},
+    {"name": "mobile-dev", "real": false, "about": "Builds the acme iOS and Android shopping apps: screens, push notifications, app store releases."},
+    {"name": "security-scanner", "real": false, "about": "Scans dependencies and code for vulnerabilities and rotates leaked secrets."},
+    {"name": "data-analyst", "real": false, "about": "Answers business questions with SQL over the orders warehouse and builds dashboards."}
+  ],
+  "tasks": [
+    {"key": "CHECKOUT", "author": "user:maya", "channel": "shop", "text": "Build checkout for the shop, as acme_cart/checkout.py, so the web team can call it on Monday. It touches several modules: split it among their owners, and have each change their own module if it needs anything.\n\ncheckout(cart, region, inventory, discount_percent=0) returns a dict.\n- cart is a list of (sku, unit_price_cents, qty). Each line costs pricing.line_total(unit_price_cents, qty), bulk pricing included; subtotal is their sum.\n- discount = subtotal - pricing.apply_percent_discount(subtotal, discount_percent).\n- tax = tax.sales_tax(subtotal, region). total = subtotal - discount + tax.\n- Stock: reserve every line's qty from the inventory, all or nothing. If any line is short, raise inventory.OutOfStock and reserve nothing. An unknown region raises tax.UnknownRegion, also with nothing reserved.\n- It returns {\"subtotal\", \"discount\", \"tax\", \"total\"} in cents, and \"receipt\", a str: one line per cart line, `<sku> x<qty>  <line total>`, then `Discount  -<discount>` when there is a discount, then `Tax  <tax>` and `Total  <total>`. Amounts are shown with money.format_money(amount, \"USD\").\n- The README gets a checkout example, as a doctest that passes.\n- Tests for all of it, and the whole suite passing."}
+  ],
+  "posts": [
+    {"key": "TAXFIX", "author": "user:maya", "channel": "shop", "after_claims": 2, "text": "Correction on checkout from finance: sales tax is charged on the amount after the discount code, not on the subtotal. So tax = tax.sales_tax(subtotal - discount, region). Everything else stays as specified.", "expect": ["lead-agent", "tax-agent"]},
+    {"key": "PIZZA", "author": "user:kai", "channel": "general", "at": 90, "text": "Pizza is in the kitchen, come grab some before it is gone.", "expect": []},
+    {"key": "SYNC", "author": "user:omar", "channel": "shop", "at": 150, "text": "FYI the warehouse inventory sync is paused until tomorrow, so stock counts in staging may look stale. Nothing to change, just do not trust staging counts today.", "expect": ["inventory-agent"]}
+  ]
+}

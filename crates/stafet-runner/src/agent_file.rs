@@ -10,7 +10,7 @@ use std::{
 use serde::Deserialize;
 use stafet_proto::{
     AgentCard, AgentRun, AgentSource, Limits, PERMISSION_KINDS, Permission, Principal,
-    PrincipalKind, RunsOn,
+    PrincipalKind, RunsOn, Want,
     api::{directory::PutAgent, secrets::SecretDecl},
 };
 
@@ -28,6 +28,8 @@ pub struct AgentFile {
     pub card: AgentCard,
     #[serde(default)]
     pub takes_from: Vec<Principal>,
+    #[serde(default)]
+    pub wants: Vec<Want>,
     #[serde(default)]
     pub limits: FileLimits,
     #[serde(default)]
@@ -170,6 +172,7 @@ impl AgentFile {
             owner: self.owner.clone(),
             card: self.card.clone(),
             takes_from: self.takes_from.clone(),
+            wants: self.wants.clone(),
             limits,
             run,
             source,
@@ -288,7 +291,7 @@ card:
     - id: slow-query
       description: Explain why a query is slow.
       tags: [postgres]
-takes_from: [team:data, agent:inbox]
+takes_from: [team:data]
 limits: { concurrent: 2, attempt: 30m, budget_usd: 5 }
 run:
   harness: claude-code

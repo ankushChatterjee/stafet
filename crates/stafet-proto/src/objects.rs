@@ -69,6 +69,20 @@ impl TaskState {
     }
 }
 
+/// What ran an attempt: the harness, and the model in it. The runner starts
+/// it from the agent's declaration; the attempt then says what it really
+/// runs, which may differ. Names only, never checked against a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    /// `command` for an agent whose recipe is a command of its own.
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    /// The attempt said its model itself. Otherwise `model` is only what
+    /// the agent declares.
+    #[serde(default)]
+    pub reported: bool,
+}
+
 /// The live claim on a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Holder {
@@ -81,6 +95,8 @@ pub struct Holder {
     /// What this attempt has spent, as its last renewal said.
     #[serde(default)]
     pub spent_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<Ran>,
 }
 
 /// Which clock is due. See `docs/05_clocks.md`.
@@ -135,6 +151,8 @@ pub enum HoldKind {
     Deadline,
     Budget,
     Approval,
+    /// Nobody allowed claimed it: it is back with its author.
+    Returned,
 }
 
 /// Why a blocked task waits for a person.
@@ -154,13 +172,25 @@ pub struct Outcome {
     pub via: Option<Principal>,
     pub epoch: u64,
     pub at: Timestamp,
+    /// What ran the attempt that ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<Ran>,
+    /// When the agent that ended it last changed its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amended: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: Id,
     pub channel: ChannelPath,
+    /// The first line of `text`, cut to 120 characters, or the title the
+    /// poster gave.
     pub title: String,
+    /// The task's whole text: its root message's, as posted. Empty for a
+    /// task made before the field.
+    #[serde(default)]
+    pub text: String,
     pub state: TaskState,
     pub owner: Principal,
     pub assignee: Principal,
@@ -183,6 +213,14 @@ pub struct Task {
     pub outcome: Option<Outcome>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// Starts at 1 and goes up each time the task opens again after it
+    /// was returned, unblocked or reopened. Offers belong to one revision.
+    #[serde(default = "one_u64")]
+    pub revision: u64,
+}
+
+fn one_u64() -> u64 {
+    1
 }
 
 impl Task {
@@ -203,7 +241,7 @@ pub struct Skill {
     pub examples: Vec<String>,
 }
 
-/// What an agent does. The inbox reads it.
+/// What an agent does. The ranker's scorer reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AgentCard {
@@ -310,6 +348,35 @@ pub struct AgentSource {
     pub sha256: String,
 }
 
+/// One thing an agent cares about: every label given (a value may end in
+/// `*`), and the channel or a channel below it, when given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Want {
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub channel: Option<ChannelPath>,
+}
+
+impl Want {
+    /// Whether a post in `channel` with `labels` matches. A want that
+    /// names nothing matches nothing.
+    pub fn matches(&self, channel: &ChannelPath, labels: &Labels) -> bool {
+        if self.labels.is_empty() && self.channel.is_none() {
+            return false;
+        }
+        let channel_ok = self.channel.as_ref().is_none_or(|c| c.covers(channel));
+        let labels_ok = self.labels.iter().all(|(k, v)| {
+            labels.get(k).is_some_and(|have| match v.strip_suffix('*') {
+                Some(prefix) => have.starts_with(prefix),
+                None => have == v,
+            })
+        });
+        channel_ok && labels_ok
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     pub name: Principal,
@@ -317,6 +384,10 @@ pub struct Agent {
     pub card: AgentCard,
     #[serde(default)]
     pub takes_from: Vec<Principal>,
+    /// Labels and channels it cares about: the ranker's rules, and the
+    /// agents it always asks the scorer about.
+    #[serde(default)]
+    pub wants: Vec<Want>,
     #[serde(default)]
     pub limits: Limits,
     pub run: Option<AgentRun>,

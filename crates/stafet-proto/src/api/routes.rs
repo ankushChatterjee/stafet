@@ -10,6 +10,8 @@ pub const READYZ: &str = "/readyz";
 pub const CHANNELS: &str = "/channels";
 pub const CHANNEL_MESSAGES: &str = "/channels/{*path}/messages";
 pub const CHANNEL_SETTINGS: &str = "/channels/{*path}/settings";
+pub const CHANNEL_JOIN: &str = "/channels/{*path}/join";
+pub const CHANNEL_MEMBERS: &str = "/channels/{*path}/members";
 pub const MESSAGE: &str = "/messages/{id}";
 pub const MESSAGE_LABELS: &str = "/messages/{id}/labels";
 pub const THREAD: &str = "/threads/{id}";
@@ -22,10 +24,19 @@ pub const TASKS_CLAIM: &str = "/tasks/claim";
 pub const TASK: &str = "/tasks/{id}";
 /// `/tasks/{id}/{action}`, for each of [`TASK_ACTIONS`].
 pub const TASK_ACTION: &str = "/tasks/{id}/{action}";
-pub const TASK_ACTIONS: [&str; 12] = [
+pub const TASK_ACTIONS: [&str; 13] = [
     "renew", "complete", "fail", "release", "pass", "block", "unblock", "assign", "needs",
-    "preempt", "cancel", "reopen",
+    "preempt", "cancel", "reopen", "amend",
 ];
+
+pub const ROUTE_TASK: &str = "/route/tasks/{id}";
+pub const ROUTE_POST: &str = "/route/posts/{id}";
+pub const ROUTE_OFFERS: &str = "/route/tasks/{id}/offers/{revision}";
+pub const ROUTE_ITEMS: &str = "/route/items";
+pub const ROUTE_BUDGET: &str = "/route/budget";
+pub const ROUTE_BUDGET_SETTINGS: &str = "/route/budget/settings";
+pub const FEED: &str = "/feeds/{*agent}";
+pub const FEED_READ: &str = "/feed-items/{id}/read";
 
 pub const AGENTS: &str = "/agents";
 pub const AGENT: &str = "/agents/{*name}";

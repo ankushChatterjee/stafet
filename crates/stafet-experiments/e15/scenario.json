@@ -1,0 +1,43 @@
+{
+  "about": "E15: one Sonnet orchestrator builds gridcalc with up to eight Haiku workers; N runs Claude Code's own subagents, S a Stafet pool, H subagents that coordinate on Stafet.",
+  "repo": "gridcalc",
+  "grade_every_secs": 10,
+  "orchestrator": {
+    "name": "orchestrator",
+    "about": "Orchestrator for gridcalc: splits the spec into pieces, hands them to workers, reviews what comes back."
+  },
+  "workers": [
+    {
+      "name": "w1",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w2",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w3",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w4",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w5",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w6",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w7",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    },
+    {
+      "name": "w8",
+      "about": "A gridcalc worker: builds one Python module at a time, with its tests."
+    }
+  ]
+}

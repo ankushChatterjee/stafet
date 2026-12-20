@@ -207,6 +207,7 @@ impl Attempt {
             token: self.token.expose(),
             task: &self.task.id.to_string(),
             agent: &self.agent.name.to_string(),
+            model: self.agent.run.as_ref().and_then(|r| r.model.as_deref()),
             brief: &brief_file,
             home: &home,
             isolated: iso.kind().is_isolated(),
@@ -353,6 +354,9 @@ impl Attempt {
             text: proc.output.stdout(),
             data: None,
             check,
+            // The harness has exited: nothing is left to read the posts.
+            // ACP delivers them between turns while it runs.
+            if_read: false,
         };
         let r = self.client.tasks().complete(&self.task.id, &req).await;
         self.outcome(r, Ended::Completed)

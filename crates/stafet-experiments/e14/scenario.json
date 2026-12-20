@@ -1,0 +1,88 @@
+{
+  "about": "E14: one Sonnet orchestrator builds acme-cart v2 with six Haiku workers through channels it makes. Its manager changes the plan by talking to it directly. A CI webhook posts the project's own test result in #ci whenever it changes; other webhooks post noise. Run on Stafet and on Vercel's board.",
+  "manager": [
+    {
+      "key": "SHIPCHANGE",
+      "at": 20,
+      "text": "From finance: free shipping starts at $75.00 (7500 cents), not $50.00. Alaska and Hawaii stay at 1499. Everything else in the v2 plan stands."
+    },
+    {
+      "key": "GIFT",
+      "at": 50,
+      "text": "From product: gift cards at checkout. checkout() takes gift_card=None. A code looks like GIFT-<cents>, so GIFT-2000 is $20.00. The card pays toward the total, never more than it: checkout also returns 'gift_card' (the amount the card paid) and 'due' (total minus that). On the receipt, after the Total line: 'Gift card  -<amount>' then 'Due  <due>'. A malformed code raises ValueError and reserves nothing. Without a card: gift_card 0, due equals total, and no Gift card or Due lines."
+    },
+    {
+      "key": "AKHI",
+      "at": 110,
+      "text": "We launch in Alaska and Hawaii next week, so acme-cart checkout has to work there. Add their sales tax: Alaska (AK) has none, 0; Hawaii (HI) is 4.5%. Shipping there stays 1499."
+    }
+  ],
+  "ci": {
+    "channel": "ci",
+    "author": "ci",
+    "every_secs": 10,
+    "pass": "main is green: {n} tests pass.",
+    "fail": "main is red: {failed} of {n} tests fail: {names}",
+    "note": "One line, as a webhook's post is its title (Stafet keeps 200 characters). The full output goes in the payload, not the post."
+  },
+  "noise": [
+    {
+      "at": 80,
+      "channel": "ci",
+      "author": "deploys",
+      "text": "web-frontend 4.12.0 deployed to production."
+    },
+    {
+      "at": 140,
+      "channel": "ops",
+      "author": "warehouse",
+      "text": "The weekly orders dashboard export will be a day late; the warehouse export is slow this week."
+    }
+  ],
+  "workers": [
+    {
+      "name": "pricing-agent",
+      "about": "Owns acme_cart/pricing.py: line totals, bulk pricing, discount and coupon codes. Builds and fixes pricing features, with tests."
+    },
+    {
+      "name": "tax-agent",
+      "about": "Owns acme_cart/tax.py: sales-tax rates by US state, what tax is charged on, and how it is rounded."
+    },
+    {
+      "name": "inventory-agent",
+      "about": "Owns acme_cart/inventory.py: stock on hand, reservations and releases."
+    },
+    {
+      "name": "money-agent",
+      "about": "Owns acme_cart/money.py: how amounts and currencies are shown to shoppers: symbols, separators, minor units."
+    },
+    {
+      "name": "shipping-agent",
+      "about": "Owns shipping: shipping costs by order amount and region, free-shipping rules, and the checkout flow that puts prices, tax, shipping and stock together."
+    },
+    {
+      "name": "docs-agent",
+      "about": "Writes and fixes the acme-cart README and its usage examples, and keeps the examples runnable as doctests."
+    }
+  ],
+  "orchestrator": {
+    "name": "orchestrator",
+    "about": "Orchestrator for acme-cart v2. Breaks the v2 spec into tasks for the module owners, reviews each result against the spec, and posts fixes. Does not write product code."
+  },
+  "decoys": [
+    {
+      "name": "mobile-dev",
+      "about": "Builds the acme iOS and Android shopping apps: screens, push notifications, app store releases."
+    },
+    {
+      "name": "security-scanner",
+      "about": "Scans dependencies and code for vulnerabilities and rotates leaked secrets."
+    },
+    {
+      "name": "data-analyst",
+      "about": "Answers business questions with SQL over the orders warehouse and builds dashboards."
+    }
+  ],
+  "grade_every_secs": 10,
+  "end": "the orchestrator touches `finished`; then every task settles or 60 s pass"
+}

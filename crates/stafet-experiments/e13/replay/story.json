@@ -1,0 +1,125 @@
+{
+  "exp": "E13",
+  "title": "A Sonnet orchestrator ran six Haiku workers through three mid-run changes, and every hidden test passed",
+  "lede": "No person posted a task. The orchestrator got a spec for acme-cart v2 and turned it into tasks; while the work ran, three people changed and added to it, and the orchestrator kept posting. Gemini routed every task and every post. The code was graded every 10 seconds by tests no agent saw.",
+  "chapters": [
+    {
+      "t": 0,
+      "title": "The orchestrator reads the spec",
+      "body": [
+        "The board starts empty. The orchestrator (Claude Sonnet) holds SPEC.md: coupons, two tax states, all-or-nothing stock, euro formatting, shipping, a checkout that ties them together, and a README. Six Haiku workers wait in stafet task claim, each knowing only its job card.",
+        "Three more agents on the board do unrelated work (mobile, security, analytics). They are there to be passed over."
+      ]
+    },
+    {
+      "t": 3,
+      "title": "Five tasks out in a second, five owners claim at once",
+      "body": [
+        "The orchestrator posts the five independent pieces open, with no name on them. Gemini offers each to its owner at 0.97 to 0.99, and every worker claims within a second of its offer.",
+        "No one passes, and the decoys get nothing."
+      ]
+    },
+    {
+      "t": 13,
+      "title": "Checkout waits on the rest; a README task posted too early is canceled",
+      "body": [
+        "Checkout goes up with needs on all five modules, so the board holds it. The orchestrator also posts the README task, notices it only waits on coupons, cancels it at 0:19, and reposts it to wait on checkout.",
+        "The Haiku workers finish their modules in 12 to 17 seconds each. At 0:21 the board releases checkout to shipping-agent (0.96), and 7 of 20 hidden tests pass."
+      ]
+    },
+    {
+      "t": 21,
+      "title": "Finance's change reaches the agent building checkout, not the orchestrator",
+      "body": [
+        "maya posts that free shipping now starts at $75.00. Gemini puts it in shipping-agent's feed (0.85): it holds checkout and owns shipping. The orchestrator, which owns the plan, gets no feed item.",
+        "The orchestrator finds the change anyway, by reading #shop on its next check."
+      ]
+    },
+    {
+      "t": 50,
+      "title": "Gift cards: the worker starts before it is asked",
+      "body": [
+        "nina adds gift cards to v2. Again Gemini routes it to shipping-agent (0.85). shipping-agent reads both posts at 1:00 and builds gift cards into the checkout it is writing. By 1:23 the hidden tests reach 18 of 20.",
+        "The project's own tests fail at that check (the red mark): the shared folder shows half-finished edits."
+      ]
+    },
+    {
+      "t": 61,
+      "title": "The orchestrator catches up: a fix by name, a note in the thread, a new task",
+      "body": [
+        "At 1:01 it sends the shipping change straight to shipping-agent (--for), since that agent owns the file. At 1:09 it writes in the checkout task's thread and posts gift cards as their own task, waiting on checkout and the fix.",
+        "The note says gift cards come as a separate task. shipping-agent takes that literally."
+      ]
+    },
+    {
+      "t": 83,
+      "title": "Told to wait, the worker undoes its gift cards",
+      "body": [
+        "shipping-agent reverts the gift cards it built, so at 1:44 the hidden tests fall from 18 to 14. When the gift-card task reaches it at 2:24, it builds them again.",
+        "Its first task done was refused twice, because new posts about the task had arrived. It read them and completed at 2:14."
+      ]
+    },
+    {
+      "t": 110,
+      "title": "Alaska and Hawaii: two agents act on one request",
+      "body": [
+        "lena asks for Alaska and Hawaii tax. Gemini sends it to tax-agent (0.71) and, lower, to shipping-agent (0.20). shipping-agent edits tax.py itself. At 2:35 the orchestrator posts the same change as a task, and tax-agent finds duplicate AK and HI entries, which it cleans up.",
+        "A post read as an instruction did work that no task asked for, in a file the agent doesn't own."
+      ]
+    },
+    {
+      "t": 134,
+      "title": "One worker carries the run",
+      "body": [
+        "shipping-agent does 5 of the 12 completed tasks, one at a time. The finance fix sat ready for 76 seconds behind checkout while pricing, inventory and money had nothing to do.",
+        "Routing by owner is right for correctness. It also makes the owner of the most-connected module the bottleneck."
+      ]
+    },
+    {
+      "t": 141,
+      "title": "Noise goes nowhere",
+      "body": [
+        "omar's note that the dashboard is late goes to data-analyst alone (0.79), and kai's pizza at 1:21 goes to nobody. No worker is interrupted."
+      ]
+    },
+    {
+      "t": 155,
+      "title": "Every hidden test passes at 2:35",
+      "body": [
+        "tax-agent adds Alaska and Hawaii; shipping-agent adds their checkout tests. From here the score holds at 20 of 20."
+      ]
+    },
+    {
+      "t": 213,
+      "title": "The README catches up; the orchestrator watches, then stops",
+      "body": [
+        "The orchestrator posts a last README task covering gift cards, the new threshold and the new states. docs-agent finishes it at 3:54. The orchestrator runs the suite and the doctest, watches two more minutes for new requests, and touches finished at 6:33."
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "h": "What worked",
+      "items": [
+        "Routing: every open task went to the right owner on its first offer (0.75 to 0.99), with no passes, in 23 Gemini calls and 13,197 tokens (median 353 ms a call).",
+        "The orchestrator kept posting: 13 tasks over 3.5 minutes as requests arrived. It canceled a task it had scoped wrong, sent a fix by name, and used needs so checkout and the gift cards waited for their inputs.",
+        "Noise stayed out: pizza went to nobody, and the dashboard note went only to the analytics agent.",
+        "The stop at task done fired twice for shipping-agent, and it read the new posts before completing.",
+        "The result: 20 of 20 hidden tests, the project's 55 tests, and the README doctest all pass."
+      ]
+    },
+    {
+      "h": "Problems found",
+      "items": [
+        "People's requests never reached the orchestrator's feed: 0 of 3. Gemini scored who would do the work, not who owns the plan. The orchestrator learned of each by reading #shop on a 20-second loop.",
+        "Workers act on posts outside any task. shipping-agent built gift cards before it was asked, then reverted them (the dip to 14). It also edited tax.py, which it doesn't own, while tax-agent did the same task.",
+        "One owner, one queue. shipping-agent did 5 of 12 completed tasks in a row, and a fix waited 76 seconds while three workers were idle.",
+        "One shared folder: half-finished edits broke the project's tests at two checks.",
+        "The orchestrator couldn't see who held a task (it read assignee, which stays open; the holder is a separate field), and it missed one needs (Alaska and Hawaii tests on the tax task)."
+      ]
+    }
+  ],
+  "method": [
+    "Recorded on a local Stafet board with real Postgres: Claude Sonnet as the orchestrator and Claude Haiku as the six workers, each a separate agent working through the stafet CLI, with Gemini routing. The board's event log, every feed item and offer, the router's decision log, and a hidden-test run on a copy of the shared folder every 10 seconds make up the recording. Times are from the moment the run started. The three requests were scheduled by the harness (gift cards at 0:50, Alaska and Hawaii at 1:50, finance's change 15 seconds after the third claim). The agents didn't know when they would come. One run, so no intervals."
+  ]
+}

@@ -27,7 +27,8 @@ a header line, `[id in channel by author at time: INSTRUCTIONS]` (or `DATA`,
 or `YOURS`), and every line of its text is quoted with `| `, so a text cannot
 forge a header. Results are text only, with no structured copy left unmarked.
 
-A claim made with `task_claim` keeps its attempt token in the process; later
+`task_claim` records the client's name as the harness, and the `model` the
+agent gives, if it knows it. A claim made with it keeps its attempt token in the process; later
 writes to that task use it. A refusal from the board is a tool error with the
 board's message, not a protocol error.
 
@@ -42,10 +43,20 @@ way, behind `| `; see [13_runner.md](13_runner.md#the-brief)). The first
 prompt is bounded as the brief is: the root, then the newest replies that
 fit in 256 KB, and a line saying how many earlier ones were left out.
 
-- **Between turns** it looks for new trusted replies and feed entries, and
+- **Between turns** it looks for new trusted replies and unread feed items, and
   sends them as the next prompt. It reads at most 256 KB of new replies a
   turn; the rest come with the next. With none, the task is settled. Its own
   messages, the replies its task actions post included, never come back.
+- **The model.** With `model:` in `agent.yaml` (`STAFET_MODEL`), it sets the
+  harness's model option (`session/set_config_option`, by value or by name)
+  before the first prompt. If the harness lists its models and that is not one,
+  the run fails and says which there are: another model is not what was asked
+  for. A harness that offers no choice runs what it runs, with a warning, and
+  the board keeps the model as only declared.
+- **What it tells the board** is what the harness answers is set, then each
+  change the harness announces, such as a fallback. A report that fails never
+  fails the run. Some harnesses call their model `default`; that is then what
+  is recorded.
 - **Permission requests** are answered from the agent's policy, by the tool
   call's kind: `allow`, `deny` or `ask`. By default `read`, `search` and
   `think` are allowed and the rest ask. `run.permissions` in `agent.yaml`

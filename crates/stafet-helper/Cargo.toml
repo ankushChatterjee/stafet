@@ -1,6 +1,6 @@
 [package]
 name = "stafet-helper"
-description = "stafet helper: the inbox, the feed and the webhook sender, each a follower of the board."
+description = "stafet helper: the ranker and the webhook sender, each a follower of the board."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,7 +20,6 @@ thiserror.workspace = true
 futures.workspace = true
 tracing.workspace = true
 fastrand.workspace = true
-nix.workspace = true
 bytes.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true

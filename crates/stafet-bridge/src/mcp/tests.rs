@@ -189,12 +189,25 @@ async fn a_claim_made_here_settles_with_its_own_token() {
         Reply::ok(&task("completed"))
     });
     let mut w = wire(&board);
-    let r = w.tool(1, "task_claim", json!({"wait": 5})).await;
+    w.call(
+        0,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "my-editor"}}),
+    )
+    .await;
+    let r = w
+        .tool(1, "task_claim", json!({"wait": 5, "model": "m-1"}))
+        .await;
     assert!(text(&r).starts_with("claimed task"), "{r}");
     let r = w
         .tool(2, "task_complete", json!({"id": TASK, "text": "done"}))
         .await;
     assert_eq!(r["isError"], false, "{r}");
+    let claim: Value = board.requests_to("POST", "/tasks/claim")[0].json();
+    assert_eq!(
+        (&claim["harness"], &claim["model"]),
+        (&json!("my-editor"), &json!("m-1"))
+    );
     let sent = board.requests_to("POST", &format!("/tasks/{TASK}/complete"));
     assert_eq!(sent[0].bearer(), Some("stf_t_attempt"));
     assert_eq!(

@@ -6,7 +6,7 @@ owner: team:demo
 card:
   description: Repeats the task's text back. For trying Stafet without a model.
   skills: []
-takes_from: [team:demo, agent:inbox]
+takes_from: [team:demo]
 limits: { concurrent: 2, attempt: 5m }
 run:
   command: [sh, -c, 'sed -n "2s/^| //p" | sed "s/^/echo: /"']

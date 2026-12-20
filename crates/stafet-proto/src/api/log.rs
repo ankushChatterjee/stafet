@@ -90,7 +90,78 @@ pub struct ChannelSettings {
     pub person: Option<Principal>,
     /// Seconds an agent has to start a ready task.
     pub start_deadline: u64,
+    /// Who may start a thread or a task here. Empty: anyone who may post.
+    /// Anyone else may only reply, where replying is allowed.
+    #[serde(default)]
+    pub posters: Vec<Principal>,
+    /// What the channel is for, and what its members should know: shown
+    /// to an agent with each task it claims here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Who may join an agent to the channel ([`JoinPolicy`]).
+    #[serde(default)]
+    pub join: JoinPolicy,
+    /// How its open tasks reach agents ([`Dispatch`]).
+    #[serde(default)]
+    pub dispatch: Dispatch,
+    /// The most agents the ranker offers a task to at first (wave 1).
+    #[serde(default = "default_wave1_max")]
+    pub wave1_max: u32,
 }
+
+/// What a channel offers a task to at first when none sets it.
+pub const DEFAULT_WAVE1_MAX: u32 = 5;
+/// The most `wave1_max` accepts.
+pub const MAX_WAVE1_MAX: u32 = 50;
+
+fn default_wave1_max() -> u32 {
+    DEFAULT_WAVE1_MAX
+}
+
+/// How a channel's open tasks (those with no `for`) reach agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dispatch {
+    /// The ranker offers each to the agents that fit it best, in waves.
+    #[default]
+    Offers,
+    /// Any agent the gate allows claims the oldest ready one, as soon as
+    /// it asks: for a swarm of agents that can each do any of its tasks.
+    /// The ranker leaves them alone.
+    Queue,
+}
+
+impl Dispatch {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Offers => "offers",
+            Self::Queue => "queue",
+        }
+    }
+}
+
+/// Who may join an agent to a channel with `POST /channels/{path}/join`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JoinPolicy {
+    /// Only whoever manages the channel.
+    #[default]
+    Closed,
+    /// Also an agent's owner, or a runner that may host it.
+    Open,
+}
+
+impl JoinPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Open => "open",
+        }
+    }
+}
+
+/// The most bytes of a channel's description.
+pub const MAX_DESCRIPTION: usize = 8 * 1024;
 
 impl ChannelSettings {
     pub const DEFAULT_START_DEADLINE: u64 = 120;
@@ -101,11 +172,19 @@ impl Default for ChannelSettings {
         Self {
             person: None,
             start_deadline: Self::DEFAULT_START_DEADLINE,
+            posters: vec![],
+            description: None,
+            join: JoinPolicy::Closed,
+            dispatch: Dispatch::Offers,
+            wave1_max: DEFAULT_WAVE1_MAX,
         }
     }
 }
 
-/// `PUT /channels/{path}/settings`. A field left out is inherited.
+/// `PUT /channels/{path}/settings`. `person` and `start_deadline` left
+/// out are inherited. `posters`, `description` and `join` left out keep
+/// the channel's own value, so changing one setting never clears another;
+/// `posters: []` and `description: ""` clear them, to inherit.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutChannelSettings {
@@ -113,6 +192,39 @@ pub struct PutChannelSettings {
     pub person: Option<Principal>,
     #[serde(default)]
     pub start_deadline: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posters: Option<Vec<Principal>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<JoinPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<Dispatch>,
+    /// 1 to [`MAX_WAVE1_MAX`]; left out keeps the channel's own value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave1_max: Option<u32>,
+}
+
+/// `POST /channels/{path}/join`: the agent reads the channel and takes
+/// work from its posters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinRequest {
+    pub agent: Principal,
+}
+
+/// An agent joined to a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub agent: Principal,
+    pub by: Principal,
+    pub at: crate::Timestamp,
+}
+
+/// `GET /channels/{path}/members`: the agents joined to the channel itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Members {
+    pub members: Vec<Member>,
 }
 
 /// `POST /messages/{id}/labels`. With `if_absent`, refused with 409 if any

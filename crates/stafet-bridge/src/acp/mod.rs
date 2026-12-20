@@ -3,9 +3,10 @@
 //! task, and maps how the turn ends onto the runner's run contract, so the
 //! runner knows nothing of ACP.
 
-mod deliver;
+pub(crate) mod deliver;
 mod env;
 mod fs;
+mod model;
 mod policy;
 mod session;
 mod terminal;
@@ -88,6 +89,10 @@ impl Default for Timing {
 }
 
 pub struct AcpConfig {
+    /// The harness's name, as the board is told it.
+    pub harness: String,
+    /// The model the agent declares, set when the harness lets it be.
+    pub model: Option<String>,
     /// The harness's command line.
     pub command: Vec<String>,
     pub workspace: PathBuf,
@@ -212,16 +217,39 @@ async fn drive(
         ));
     }
     let new = json!({"cwd": s.ws.root(), "mcpServers": mcp_servers(cfg.mcp.as_ref())});
-    let sid = match peer
+    let (sid, options) = match peer
         .request_timeout("session/new", new, cfg.timing.start)
         .await
     {
         Ok(r) => match r["sessionId"].as_str() {
-            Some(id) => id.to_owned(),
+            Some(id) => (id.to_owned(), r["configOptions"].clone()),
             None => return Outcome::fail("session/new answered no sessionId"),
         },
         Err(e) => return Outcome::fail(format!("session/new: {e}")),
     };
+    match model::choose(peer, &sid, &options, cfg.model.as_deref(), cfg.timing).await {
+        Ok(m) => s.runs(m),
+        Err(e) => return Outcome::fail(e),
+    }
+    let reporter = cfg
+        .board
+        .clone()
+        .map(|b| model::Reporter::start(b, cfg.harness.clone(), s.model.subscribe()));
+    let out = turns(cfg, peer, s, &sid, stop).await;
+    if let Some(r) = reporter {
+        r.finish().await;
+    }
+    out
+}
+
+/// The first prompt and those after it, until the task is settled.
+async fn turns(
+    cfg: &AcpConfig,
+    peer: &Peer,
+    s: &Arc<Session>,
+    sid: &str,
+    stop: &CancellationToken,
+) -> Outcome {
     let (mut deliveries, mut text) = match &cfg.board {
         Some(b) => {
             match deliver::Deliveries::start(b.client.clone(), b.task, b.agent.clone()).await {
@@ -236,7 +264,7 @@ async fn drive(
     };
     for turn in 0..=cfg.max_turns {
         s.seen().new_turn();
-        match prompt(peer, s, &sid, &text, cfg.timing, stop).await {
+        match prompt(peer, s, sid, &text, cfg.timing, stop).await {
             Turn::Stop(r) if r == "end_turn" => {}
             Turn::Stop(r) if r == "cancelled" => {
                 return Outcome::released("the harness cancelled the turn");
@@ -250,18 +278,25 @@ async fn drive(
         let new = match deliveries.as_mut() {
             Some(d) if turn < cfg.max_turns => d.next().await.unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "looking for new replies");
-                vec![]
+                deliver::New::default()
             }),
-            _ => vec![],
+            _ => deliver::New::default(),
         };
         if new.is_empty() {
             break;
         }
         let me = cfg.board.as_ref().map(|b| &b.agent);
+        let mut body = marking::thread(&new.replies, me);
+        if !new.feed.is_empty() {
+            body.push_str(
+                "\nFrom your feed: posts that may change this task. Read one with the read \
+                 tool if you may.\n",
+            );
+            body.push_str(&deliver::feed_text(&new.feed));
+        }
         text = format!(
             "New on the board since your last turn. Take it into account, then end your turn \
-             with the task's result as before.\n\n{}",
-            marking::thread(&new, me)
+             with the task's result as before.\n\n{body}"
         );
     }
     Outcome {

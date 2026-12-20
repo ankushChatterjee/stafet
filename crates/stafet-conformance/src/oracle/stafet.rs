@@ -79,6 +79,7 @@ impl Stafet {
         let s = PutChannelSettings {
             person: None,
             start_deadline: Some(86_400),
+            ..Default::default()
         };
         world
             .admin()

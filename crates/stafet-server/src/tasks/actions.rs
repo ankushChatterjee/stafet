@@ -19,8 +19,9 @@ use stafet_proto::{
     api::{
         Reason,
         tasks::{
-            AssignRequest, AssignTo, BlockRequest, CompleteRequest, FailRequest, NeedsRequest,
-            PassRequest, PreemptRequest, RenewRequest, RenewResponse, UnblockRequest,
+            AmendRequest, AssignRequest, AssignTo, BlockRequest, CompleteRequest, Completed,
+            FailRequest, NeedsRequest, PassRequest, PreemptRequest, RenewRequest, RenewResponse,
+            UnblockRequest,
         },
     },
 };
@@ -82,6 +83,8 @@ fn command(action: &str, v: Value) -> Result<Command> {
             let r: RenewRequest = body(v)?;
             Command::Renew {
                 spent_usd: r.spent_usd,
+                harness: r.harness,
+                model: r.model,
             }
         }
         "complete" => {
@@ -140,6 +143,13 @@ fn command(action: &str, v: Value) -> Result<Command> {
         "reopen" => Command::Reopen {
             reason: body::<Reason>(v)?.reason,
         },
+        "amend" => {
+            let r: AmendRequest = body(v)?;
+            Command::Amend {
+                text: r.text,
+                data: r.data,
+            }
+        }
         _ => return Err(Error::not_found("no such route")),
     })
 }
@@ -153,6 +163,8 @@ pub(super) async fn act(
 ) -> Result<Response> {
     let id = Id::parse_as(IdKind::Message, &id)?;
     let words = words(&w.body);
+    let completing = action == "complete";
+    let if_read = completing && w.body.get("if_read").and_then(Value::as_bool) != Some(false);
     let cmd = command(&action, w.body)?;
     let hidden = || Error::not_found(format!("no task {id}"));
     let new_needs = match &cmd {
@@ -207,7 +219,7 @@ pub(super) async fn act(
             AssignTo::Principal(p) => Some(p),
             AssignTo::Person => c.channel.person.as_ref(),
         };
-        if let Some(a) = to.filter(|a| a.is_agent())
+        if let Some(a) = to.filter(|a| a.is_named_agent())
             && !caller.can(Verb::Instruct, &Resource::agent(a)?)
         {
             return Err(
@@ -217,6 +229,47 @@ pub(super) async fn act(
         }
     }
     let renew = matches!(cmd, Command::Renew { .. });
+    // The posts about this task the holder's feed got during the attempt.
+    // A completion answers them, so a correction that came while the work
+    // was done is in front of the agent as it finishes.
+    let posts = match before.holder.as_ref().filter(|_| completing) {
+        Some(h) => crate::route::about_task(&mut tx, &h.agent, id, h.since).await?,
+        None => vec![],
+    };
+    let unread = posts
+        .iter()
+        .filter(|p| p.state == stafet_proto::api::route::ItemState::Unread)
+        .count();
+    if if_read && unread > 0 {
+        // The refusal delivers them whole, so they are read now: the
+        // agent decides, and completing again goes through. Outside the
+        // write's transaction, which the refusal rolls back.
+        let ids: Vec<i64> = posts
+            .iter()
+            .filter(|p| p.state == stafet_proto::api::route::ItemState::Unread)
+            .map(|p| p.id)
+            .collect();
+        drop(tx);
+        let mut conn = ctx.conn().await?;
+        sqlx::query(
+            "update feed_items set state = 'read', read_at = now()
+             where id = any($1) and state = 'unread'",
+        )
+        .bind(&ids)
+        .execute(&mut *conn)
+        .await?;
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "{unread} post(s) about this task came while you worked on it; not completed yet"
+            ),
+        )
+        .with_hint(
+            "read them; change the work for a post from whoever gives you work, reply in the task's thread about any other, then complete again",
+        )
+        .with_data(json!({ "posts": posts }))
+        .into());
+    }
     let tr = core::apply(&before, cmd, &c).map_err(store::refused)?;
     let t = tr.task;
     store::save(&mut tx, &t).await?;
@@ -234,6 +287,11 @@ pub(super) async fn act(
         post_message(&mut tx, &caller.actor(), &t.channel, m).await?;
     }
     store::after(&mut tx, &before, &t, c.now).await?;
+    if completing {
+        return tx
+            .commit_with(StatusCode::OK, &Completed { task: t, posts })
+            .await;
+    }
     if !renew {
         return tx.commit_with(StatusCode::OK, &t).await;
     }

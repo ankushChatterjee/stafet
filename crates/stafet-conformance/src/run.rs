@@ -23,8 +23,6 @@ pub struct Options {
     pub only: Vec<String>,
     /// Scenarios at once.
     pub jobs: usize,
-    /// Whether scenarios may act as `agent:inbox` (no helper runs one).
-    pub inbox: bool,
     /// Longest one scenario may take.
     pub timeout: Duration,
 }
@@ -34,7 +32,6 @@ impl Default for Options {
         Self {
             only: vec![],
             jobs: 8,
-            inbox: false,
             timeout: Duration::from_secs(90),
         }
     }
@@ -81,16 +78,13 @@ impl Report {
 }
 
 /// Why `s` cannot run here, if it cannot.
-fn skip_reason(s: &Scenario, opts: &Options, lease: u64) -> Option<String> {
+fn skip_reason(s: &Scenario, _opts: &Options, lease: u64) -> Option<String> {
     for n in &s.needs {
         match n {
             Need::ShortLease if lease > 10 => {
                 return Some(format!(
                     "the server's lease is {lease} s; it needs one of 10 s or less"
                 ));
-            }
-            Need::Inbox if !opts.inbox => {
-                return Some("acts as agent:inbox; pass --inbox where no helper runs one".into());
             }
             _ => {}
         }

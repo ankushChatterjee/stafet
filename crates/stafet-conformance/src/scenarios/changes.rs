@@ -230,6 +230,7 @@ async fn assign_rules(w: World) -> Check {
     let s = PutChannelSettings {
         person: Some(p.principal.clone()),
         start_deadline: None,
+        ..Default::default()
     };
     w.admin().client.log().put_settings(&w.root(), &s).await?;
     let a = boss.client.tasks().assign(&t.id, &person).await?;
@@ -270,12 +271,17 @@ async fn pass_marks_tried(w: World) -> Check {
     eq(
         (&p.assignee, p.tried.clone(), p.attempts, p.state),
         (
-            &Principal::inbox(),
+            &Principal::open(),
             vec![agent.principal.clone()],
             0,
-            TaskState::Ready,
+            TaskState::Blocked,
         ),
         "assignee, tried, attempts, state after a pass:",
+    )?;
+    eq(
+        p.hold.as_ref().map(|h| h.kind),
+        Some(stafet_proto::HoldKind::Returned),
+        "the hold after a pass",
     )?;
     let back = AssignRequest {
         to: AssignTo::Principal(agent.principal.clone()),
@@ -588,7 +594,7 @@ pub(super) fn all() -> Vec<Scenario> {
         ),
         Scenario::new(
             "pass_marks_tried",
-            "docs/04 rule 3: pass sends it to the inbox and marks tried; assigning back removes it",
+            "docs/04 rule 3: pass returns a named task to its author and marks tried; assigning back removes it",
             &[],
             pass_marks_tried,
         ),

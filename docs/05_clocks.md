@@ -20,9 +20,11 @@ A claim by a person has no lease.
 
 1. The agent is at `limits.concurrent` with live claims: it is busy, not
    absent. Set the clock again.
-2. Otherwise add it to `tried` and reassign to `agent:inbox`.
-3. If it was the inbox that did not start, assign the channel's person. With
-   no person set, block with hold `question` and say so.
+2. Otherwise add it to `tried` and return it to its author: `blocked`, hold
+   `returned`, assignee `agent:open`.
+
+An open task has no start clock. Its return clock is the route's
+([06](06_handoff.md#offers-in-waves-the-board)).
 
 **One clock is not the server's.** A runner stops renewing an attempt that has
 made no progress (15 minutes), and fails it as `stalled`. Only the runner can

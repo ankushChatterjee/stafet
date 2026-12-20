@@ -91,8 +91,7 @@ pub struct Grants {
 }
 
 /// `POST /can`: may the caller do this? With `principal`, may that
-/// principal `read` it: for `agent:feed`, which links a post only to an
-/// agent that may read it, and for admins.
+/// principal `read` it: for `agent:ranker`, and for admins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanRequest {

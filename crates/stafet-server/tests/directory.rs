@@ -34,7 +34,7 @@ async fn takes_from_writes_its_grants_and_leaves_hand_written_ones() {
     let r = admin
         .put(
             "/agents/agent:fixer",
-            &decl("team:web", &["user:ada", "user:bob", "agent:inbox"]),
+            &decl("team:web", &["user:ada", "user:bob", "agent:triage"]),
         )
         .await;
     assert_eq!(r.status, 200, "{:?}", r.body);
@@ -44,22 +44,22 @@ async fn takes_from_writes_its_grants_and_leaves_hand_written_ones() {
     );
     assert_eq!(
         instructors(&admin, "fixer").await,
-        ["agent:inbox", "user:ada", "user:bob", "user:cy"]
+        ["agent:triage", "user:ada", "user:bob", "user:cy"]
     );
 
     // Dropping ada and bob removes bob's grant, which the directory wrote,
     // and keeps ada's and cy's, which someone wrote by hand.
     let r = admin
-        .put("/agents/fixer", &decl("team:web", &["agent:inbox"]))
+        .put("/agents/fixer", &decl("team:web", &["agent:triage"]))
         .await;
     assert_eq!(r.body["version"], 2);
     assert_eq!(
         instructors(&admin, "fixer").await,
-        ["agent:inbox", "user:ada", "user:cy"]
+        ["agent:triage", "user:ada", "user:cy"]
     );
     // The same declaration again is no new version.
     let r = admin
-        .put("/agents/fixer", &decl("team:web", &["agent:inbox"]))
+        .put("/agents/fixer", &decl("team:web", &["agent:triage"]))
         .await;
     assert_eq!(r.body["version"], 2);
 

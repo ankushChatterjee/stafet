@@ -258,9 +258,9 @@ fn template(name: &str, owner: &Principal) -> String {
 name: {name}
 owner: {owner}
 card:
-  description: Say in one sentence what this agent does, for the inbox to route by.
+  description: Say in one sentence what this agent does, for the ranker to route by.
   skills: []
-takes_from: [{owner}, agent:inbox]
+takes_from: [{owner}]
 limits: {{ concurrent: 1, attempt: 30m }}
 run:
   # The thread is on standard input; exit 0 completes with standard output.

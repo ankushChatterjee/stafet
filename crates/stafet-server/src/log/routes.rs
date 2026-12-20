@@ -11,8 +11,8 @@ use stafet_kernel::{Caller, Ctx, Error, Path, Query, Result, Write};
 use stafet_proto::{
     ChannelPath, Id, IdKind, Message, Verb,
     api::log::{
-        ChannelSummary, Channels, ChannelsQuery, LabelRequest, Messages, MessagesQuery,
-        PostMessage, PutChannelSettings, Thread, ThreadQuery,
+        ChannelSummary, Channels, ChannelsQuery, JoinRequest, LabelRequest, Members, Messages,
+        MessagesQuery, PostMessage, PutChannelSettings, Thread, ThreadQuery,
     },
 };
 
@@ -74,6 +74,13 @@ pub(super) async fn channel_get(
             let mut conn = ctx.conn().await?;
             Ok(Json(store::settings(&mut conn, &channel).await?).into_response())
         }
+        "members" => {
+            let channel = split(&rest, "members")?;
+            caller.require_on_channel(Verb::Read, &channel)?;
+            let mut conn = ctx.conn().await?;
+            let members = store::members(&mut conn, &channel).await?;
+            Ok(Json(Members { members }).into_response())
+        }
         _ => Err(Error::not_found("no such route")),
     }
 }
@@ -87,10 +94,23 @@ pub(super) async fn channel_post(
     State(ctx): State<Ctx>,
     caller: Caller,
     Path(rest): Path<String>,
-    w: Write<PostMessage>,
+    w: Write<serde_json::Value>,
 ) -> Result<Response> {
+    if action(&rest) == "join" {
+        let channel = split(&rest, "join")?;
+        return join(
+            ctx,
+            caller,
+            channel,
+            Write {
+                body: body(w.body)?,
+                idempotency: w.idempotency,
+            },
+        )
+        .await;
+    }
     let channel = split(&rest, "messages")?;
-    let b = w.body;
+    let b: PostMessage = body(w.body)?;
     if !replies_to_own_task(&ctx, &caller, &channel, b.thread).await? {
         caller.require_on_channel(Verb::Post, &channel)?;
     }
@@ -126,25 +146,96 @@ pub(super) async fn channel_put(
     tx.commit_with(StatusCode::OK, &now).await
 }
 
+/// `POST /channels/{path}/join`: the agent's side (its owner, whoever
+/// manages it, or a runner that may host it) joins it, where the channel
+/// allows ([`stafet_core::may_join`]).
+async fn join(
+    ctx: Ctx,
+    caller: Caller,
+    channel: ChannelPath,
+    w: Write<JoinRequest>,
+) -> Result<Response> {
+    if caller.attempt.is_some() {
+        return Err(Error::forbidden("an attempt token cannot join an agent"));
+    }
+    let agent = w.body.agent;
+    let posters = {
+        let mut conn = ctx.conn().await?;
+        let a = crate::directory::get(&mut conn, &agent)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("no agent {agent}")))?;
+        let s = store::settings(&mut conn, &channel).await?;
+        let speaks = caller.principal == a.owner
+            || caller.teams().contains(&a.owner)
+            || caller.can(Verb::Manage, &stafet_proto::Resource::agent(&agent)?)
+            || crate::directory::may_host(&mut conn, &caller, &agent).await?;
+        let j = stafet_core::Joiner {
+            manages_channel: caller.can_on_channel(Verb::Manage, &channel),
+            speaks_for_agent: speaks,
+        };
+        stafet_core::may_join(s.join, j).map_err(|why| {
+            // Who may not read the channel learns nothing about it.
+            if j.manages_channel || caller.can_on_channel(Verb::Read, &channel) {
+                Error::forbidden(why)
+            } else {
+                Error::not_found(format!("no channel {channel}"))
+            }
+        })?;
+        s.posters
+    };
+    let mut tx = ctx
+        .begin_for(std::iter::once(&agent).chain(&posters), [&channel])
+        .await?;
+    if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
+        return Ok(r);
+    }
+    let m = store::join(&mut tx, &channel, &agent, &caller.actor()).await?;
+    tx.commit_with(StatusCode::OK, &m).await
+}
+
+fn body<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| Error::invalid(format!("the body is not valid: {e}")))
+}
+
 fn message_id(s: &str) -> Result<Id> {
     Ok(Id::parse_as(IdKind::Message, s)?)
 }
 
-/// Whether the caller is an attempt token replying in its own task's
-/// thread, which it may whatever its agent's grants.
+/// Whether the caller replies in its own task's thread, which it may
+/// whatever its grants: with the attempt token of its claim, or as the
+/// agent that holds the task or ended its last attempt
+/// ([`stafet_core::may_write_in_thread`]).
 async fn replies_to_own_task(
     ctx: &Ctx,
     caller: &Caller,
     channel: &ChannelPath,
     thread: Option<Id>,
 ) -> Result<bool> {
-    let (Some(a), Some(t)) = (&caller.attempt, thread) else {
+    let Some(t) = thread else {
         return Ok(false);
     };
     let mut conn = ctx.conn().await?;
-    Ok(store::message(&mut conn, t)
-        .await?
-        .is_some_and(|m| m.thread == a.task && m.channel == *channel))
+    let Some(m) = store::message(&mut conn, t).await? else {
+        return Ok(false);
+    };
+    if m.channel != *channel {
+        return Ok(false);
+    }
+    if let Some(a) = &caller.attempt {
+        return Ok(m.thread == a.task);
+    }
+    let Some(task) = crate::tasks::load(&mut conn, m.thread).await? else {
+        return Ok(false);
+    };
+    let now: time::OffsetDateTime = sqlx::query_scalar("select now()")
+        .fetch_one(&mut *conn)
+        .await?;
+    let now = stafet_proto::Timestamp::new(now);
+    Ok(stafet_core::may_write_in_thread(
+        &task,
+        &caller.principal,
+        now,
+    ))
 }
 
 /// The message, if the caller may read its channel or it is in the

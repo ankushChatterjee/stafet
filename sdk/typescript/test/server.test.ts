@@ -126,7 +126,7 @@ test('claim waits for a task, then renew, reply and complete', async () => {
   const ag = await srv.agent(name);
   const none = await ag.claim({ wait: 0 });
   assert.equal(none, null);
-  const waiting = ag.claim({ agents: [name], wait: 10 }); // a bare name is an agent
+  const waiting = ag.claim({ agents: [name], wait: 10, harness: 'loop', model: 'm-1' }); // a bare name is an agent
   await new Promise((r) => setTimeout(r, 300));
   const t0 = Date.now();
   await srv.admin.createTask({ channel: ch, text: 'work', for: `agent:${name}` });
@@ -134,13 +134,14 @@ test('claim waits for a task, then renew, reply and complete', async () => {
   assert.ok(claim, 'claimed');
   assert.ok(Date.now() - t0 < 3000, 'woken by the new task, not by timeout');
   assert.equal(claim.task.state, 'claimed');
-  const r = await claim.renew({ spentUsd: 0.5 });
+  const r = await claim.renew({ spentUsd: 0.5, model: 'm-2' });
   assert.ok(r.lease_until);
   await claim.reply('step one');
   assert.deepEqual((await srv.admin.thread(claim.id)).map((m) => m.text).slice(1), ['step one']);
   const done = await claim.complete('all done', { data: { n: 2 } });
   assert.equal(done.state, 'completed');
   assert.equal(done.outcome?.text, 'all done');
+  assert.deepEqual(done.outcome?.ran, { harness: 'loop', model: 'm-2', reported: true });
   assert.ok(claim.settled);
   await rejects(claim.renew(), 'stale_claim');
 });
@@ -173,7 +174,7 @@ test('fail with retry, release, pass, block and unblock, assign', async () => {
   t = await make();
   c = await take(t.id);
   const passed = await c.pass('not mine');
-  assert.deepEqual([passed.assignee, passed.tried], ['agent:inbox', [`agent:${name}`]]);
+  assert.deepEqual([passed.assignee, passed.state, passed.hold?.kind, passed.tried], ['agent:open', 'blocked', 'returned', [`agent:${name}`]]);
 
   t = await make();
   await srv.admin.request('PUT', `/channels/${ch}/settings`, { body: { person: 'user:admin' } });
@@ -201,11 +202,12 @@ test('agents and the feed', async () => {
   const name = `sdk/${uid()}`;
   const ag = await srv.agent(name);
   assert.ok((await srv.admin.agents()).some((a) => a.name === `agent:${name}`));
-  // Nothing has linked a post for this agent yet: no feed channel, so nothing.
+  // Nothing is offered or linked to a new agent.
   assert.deepEqual(await ag.feed(), []);
-  const mine = `feed/${name}`;
-  await srv.admin.post(mine, 'a link');
-  assert.deepEqual((await srv.admin.feed(`agent:${name}`)).map((m) => m.text), ['a link']);
+  // A task named for it is in its feed, first.
+  const t = await srv.admin.createTask({ channel: `feed-${uid()}`, text: 'for you', for: `agent:${name}` });
+  const items = await srv.admin.feed(`agent:${name}`);
+  assert.deepEqual(items.map((i) => [i.kind, i.item]), [['offer', t.id]]);
 });
 
 test('work: completes, fails with a retry, and runs two at once', async () => {

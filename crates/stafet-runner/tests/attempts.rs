@@ -308,7 +308,7 @@ async fn a_harness_gets_the_agents_permissions_and_the_runners_harnesses() {
     let bin = dirs.path("fake-stafet");
     std::fs::write(
         &bin,
-        "#!/bin/sh\necho \"$* $STAFET_ACP_POLICY $STAFET_ACP_HARNESSES\"\n",
+        "#!/bin/sh\necho \"$* $STAFET_MODEL $STAFET_ACP_POLICY $STAFET_ACP_HARNESSES\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -318,13 +318,13 @@ async fn a_harness_gets_the_agents_permissions_and_the_runners_harnesses() {
     );
     let rt = runner(dirs.config(&board.fake.url(), &extra), key, parts());
     let mut a = agent("true");
-    a["run"] = json!({"harness": "mine", "permissions": {"execute": "allow", "default": "deny"}});
+    a["run"] = json!({"harness": "mine", "model": "m-1", "permissions": {"execute": "allow", "default": "deny"}});
     board.push(task_json(&new_id(), 30, None), a);
     assert_eq!(run_one(&rt).await, Ended::Completed);
     let out = board.settled()[0].1["text"].as_str().unwrap().to_owned();
     assert_eq!(
         out.trim_end(),
-        r#"acp mine {"default":"deny","execute":"allow"} {"mine":["my-acp","--stdio"]}"#
+        r#"acp mine m-1 {"default":"deny","execute":"allow"} {"mine":["my-acp","--stdio"]}"#
     );
 }
 

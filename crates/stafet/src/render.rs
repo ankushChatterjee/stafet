@@ -1,21 +1,39 @@
 //! How the board's objects read in plain text.
 
-use stafet_proto::{Event, Message, Task, TaskState};
+use stafet_proto::{Event, Message, Ran, Task, TaskState};
 
 use crate::out::{ago, first_line, pairs, rel, span};
 
-/// One row of a task list: id, state, assignee, age, title.
+/// One row of a task list: id, state, who has it, age, title. Who has it
+/// is the holder while one holds it, else who it is for.
 pub fn task_row(t: &Task) -> Vec<String> {
+    let who = match &t.holder {
+        Some(h) => format!("held by {}", h.agent),
+        None => format!("for {}", t.assignee),
+    };
     vec![
         t.id.to_string(),
         t.state.as_str().to_owned(),
-        t.assignee.to_string(),
+        who,
         ago(t.updated_at),
         first_line(&t.title, 40),
     ]
 }
 
 /// A task, field by field; empty fields are left out.
+/// `claude-code, sonnet`, with a note when the model is only declared.
+fn ran(r: &Ran) -> String {
+    let model = match &r.model {
+        Some(m) if r.reported => m.clone(),
+        Some(m) => format!("{m} (declared)"),
+        None => "model not said".into(),
+    };
+    match &r.harness {
+        Some(h) => format!("{h}, {model}"),
+        None => model,
+    }
+}
+
 pub fn task(t: &Task) {
     let mut rows: Vec<(&str, String)> = vec![
         ("task", t.id.to_string()),
@@ -37,6 +55,10 @@ pub fn task(t: &Task) {
             .map(|v| format!(" via {v}"))
             .unwrap_or_default();
         rows.push(("holder", format!("{}{via}{lease}", h.agent)));
+    }
+    let outcome = t.outcome.as_ref().and_then(|o| o.ran.as_ref());
+    if let Some(r) = t.holder.as_ref().map_or(outcome, |h| h.ran.as_ref()) {
+        rows.push(("ran by", ran(r)));
     }
     if !t.tried.is_empty() {
         rows.push(("tried", join(&t.tried)));

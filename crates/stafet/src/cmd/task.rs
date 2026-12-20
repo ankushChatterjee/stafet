@@ -70,6 +70,11 @@ pub enum TaskCmd {
         spent: Option<f64>,
         #[arg(long)]
         progress: Option<String>,
+        /// What runs the attempt, such as claude-code.
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Complete a task, with its result.
     #[command(
@@ -82,6 +87,11 @@ pub enum TaskCmd {
         words: Words,
         #[arg(long, value_name = "JSON")]
         data: Option<String>,
+        /// Complete even if posts about the task came during the attempt
+        /// that you have not read. By default those stop the completion
+        /// once, and are shown.
+        #[arg(long)]
+        ignore_unread: bool,
     },
     /// Fail a task; with --retry it goes back to ready while attempts last.
     #[command(
@@ -104,7 +114,7 @@ pub enum TaskCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Say a task is not yours; it goes back to the inbox.
+    /// Say a task is not yours; a named one goes back to its author.
     #[command(
         after_help = "example:\n  stafet task pass msg_0193b2c0f0a07000800000000000000a --reason \"this is a database task\""
     )]
@@ -169,6 +179,18 @@ pub enum TaskCmd {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Change the result of a task you completed or failed.
+    #[command(
+        after_help = "example:\n  stafet task amend msg_0193b2c0f0a07000800000000000000a \"redone at 12 units\""
+    )]
+    Amend {
+        id: Id,
+        /// The new result; read from standard input when left out or `-`.
+        #[command(flatten)]
+        words: Words,
+        #[arg(long, value_name = "JSON")]
+        data: Option<String>,
+    },
     /// Open a finished task again.
     #[command(after_help = "example:\n  stafet task reopen msg_0193b2c0f0a07000800000000000000a")]
     Reopen {
@@ -196,7 +218,7 @@ pub struct New {
     text: Option<String>,
     #[arg(long)]
     title: Option<String>,
-    /// Who it is for; the inbox decides when left out.
+    /// Who it is for; open to offers when left out.
     #[arg(long = "for", value_name = "PRINCIPAL")]
     assignee: Option<Principal>,
     #[arg(long = "label", short = 'l', value_name = "KEY=VALUE")]
@@ -251,6 +273,11 @@ pub struct ClaimArgs {
     /// How long to wait for one, up to 60s.
     #[arg(long, value_parser = input::parse_duration)]
     wait: Option<u64>,
+    /// What will run it, such as claude-code.
+    #[arg(long)]
+    harness: Option<String>,
+    #[arg(long)]
+    model: Option<String>,
 }
 
 fn parse_fail_kind(s: &str) -> std::result::Result<FailKind, String> {
@@ -279,7 +306,8 @@ pub async fn run(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
         TaskCmd::List(a) => list(ctx, a).await,
         TaskCmd::Show { id } => {
             let t = ctx
-                .holder_or_self(&id)?
+                .reader(&id)
+                .await?
                 .tasks()
                 .get(&id)
                 .await
@@ -292,10 +320,14 @@ pub async fn run(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             id,
             spent,
             progress,
+            harness,
+            model,
         } => {
             let r = RenewRequest {
                 spent_usd: spent,
                 progress,
+                harness,
+                model,
             };
             let got = ctx.holder(&id)?.tasks().renew(&id, &r).await;
             let got = ended_if_stale(&id, got).doing("renew the claim")?;
@@ -306,20 +338,80 @@ pub async fn run(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             }
             Ok(())
         }
-        TaskCmd::Done { id, words, data } => {
+        TaskCmd::Done {
+            id,
+            words,
+            data,
+            ignore_unread,
+        } => {
             let r = CompleteRequest {
                 text: input::text(words.get(), "result")?,
                 data: data.as_deref().map(input::json).transpose()?,
                 check: None,
+                if_read: !ignore_unread,
             };
             let c = ctx.holder_or_self(&id)?;
-            settle(
-                ctx,
-                &id,
-                "completed",
-                c.tasks().complete(&id, &r).await,
-                "complete the task",
-            )
+            let got = ended_if_stale(&id, c.tasks().complete_with_posts(&id, &r).await);
+            if let Err(e) = &got
+                && !ctx.out.json
+                && let Some(posts) = refused_posts(e)
+            {
+                println!(
+                    "not completed: {} post(s) about this task came while you worked on it",
+                    posts.len()
+                );
+                print_posts(&posts);
+                println!("\n{}; then run task done again", act_on(&posts));
+                return Err(Fail::error(
+                    "unread_posts",
+                    "not completed: read the posts above",
+                ));
+            }
+            let done = got.doing("complete the task")?;
+            if done.task.holder.is_none() {
+                Claim::forget(&id);
+            }
+            if ctx.out.json {
+                ctx.out.doc(&done);
+                return Ok(());
+            }
+            println!("completed  {}  {}", done.task.id, done.task.state.as_str());
+            if !done.posts.is_empty() {
+                let unread = done
+                    .posts
+                    .iter()
+                    .filter(|p| p.state == stafet_proto::api::route::ItemState::Unread)
+                    .count();
+                println!(
+                    "\n{} post(s) about this task came while you worked on it, {unread} unread:",
+                    done.posts.len()
+                );
+                print_posts(&done.posts);
+                println!("\nif one changes the result: fix the work, then");
+                println!(
+                    "    stafet task amend {} \"<the new result>\"",
+                    done.task.id
+                );
+            }
+            Ok(())
+        }
+        TaskCmd::Amend { id, words, data } => {
+            let r = stafet_proto::api::tasks::AmendRequest {
+                text: input::text(words.get(), "result")?,
+                data: data.as_deref().map(input::json).transpose()?,
+            };
+            let t = ctx
+                .client()?
+                .tasks()
+                .amend(&id, &r)
+                .await
+                .doing("amend the result")?;
+            if ctx.out.json {
+                ctx.out.doc(&t);
+            } else {
+                println!("amended  {}", t.id);
+            }
+            Ok(())
         }
         TaskCmd::Fail {
             id,
@@ -467,6 +559,8 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
         under: a.under,
         labels: Default::default(),
         wait: a.wait,
+        harness: a.harness,
+        model: a.model,
     };
     let tasks = c.tasks();
     let got = tokio::select! {
@@ -497,19 +591,85 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
         ctx.out.doc(&json!({ "task": task, "agent": got.agent }));
     } else {
         println!("claimed  {}  for {agent}", task.id);
-        println!("{}", task.title);
+        println!("from     {}  #{}", task.owner, task.channel);
+        // What the channel is for, as whoever made it wrote it.
+        if let Ok(stafet_proto::api::log::ChannelSettings {
+            description: Some(d),
+            ..
+        }) = c.log().settings(&task.channel).await
+        {
+            println!();
+            println!("about #{}:", task.channel);
+            for l in d.lines() {
+                println!("  {l}");
+            }
+        }
+        println!();
+        let text = if task.text.is_empty() {
+            &task.title
+        } else {
+            &task.text
+        };
+        println!("{text}");
     }
     Ok(())
 }
 
-/// A stale claim is over, so the stored token is no use any more.
-fn ended_if_stale<T>(id: &Id, r: stafet_client::Result<T>) -> stafet_client::Result<T> {
-    if let Err(e) = &r
-        && e.code() == Some(ErrorCode::StaleClaim)
-    {
-        Claim::forget(id);
+/// The posts a completion was refused for, when that is why.
+fn refused_posts(e: &stafet_client::Error) -> Option<Vec<stafet_proto::api::route::FeedItem>> {
+    let p = e.api()?.data.as_ref()?.get("posts")?;
+    serde_json::from_value::<Vec<_>>(p.clone())
+        .ok()
+        .filter(|p| !p.is_empty())
+}
+
+/// Posts as a person or a model reads them: who and where, then all of it.
+fn print_posts(posts: &[stafet_proto::api::route::FeedItem]) {
+    for p in posts {
+        println!("\n  {}  #{}  {}", p.item, p.channel, p.author);
+        let text = if p.text.is_empty() { &p.line } else { &p.text };
+        for l in text.lines() {
+            println!("    {l}");
+        }
+        if let Some(s) = p.standing() {
+            println!("  note: {s}");
+        }
     }
-    r
+}
+
+/// What to do about posts that came while the task was worked.
+fn act_on(posts: &[stafet_proto::api::route::FeedItem]) -> &'static str {
+    if posts.iter().all(|p| p.assigns) {
+        "if one changes the work, change it"
+    } else {
+        "change the work only for posts from whoever gives you work"
+    }
+}
+
+/// A stale claim is over, so the stored token is no use any more. A kept
+/// claim whose token the board no longer knows (its lease ran out, or the
+/// token outlived it) has ended too: that is said as `stale_claim`, never
+/// as a sign-in problem, since the agent's own sign-in is fine.
+fn ended_if_stale<T>(id: &Id, r: stafet_client::Result<T>) -> stafet_client::Result<T> {
+    let Err(e) = r else { return r };
+    let held = matches!(Claim::load(id), Ok(Some(_)));
+    if e.code() == Some(ErrorCode::StaleClaim) {
+        Claim::forget(id);
+        return Err(e);
+    }
+    if held && e.status() == Some(401) {
+        Claim::forget(id);
+        return Err(stafet_client::Error::Api {
+            status: 409,
+            error: stafet_proto::ApiError::new(
+                ErrorCode::StaleClaim,
+                format!("your claim on {id} has ended: its lease ran out or it was taken back"),
+            )
+            .with_hint(format!("stafet task claim --id {id}, if it is still open")),
+            retry_after: None,
+        });
+    }
+    Err(e)
 }
 
 /// Prints what a change did, and forgets the claim once it has ended.

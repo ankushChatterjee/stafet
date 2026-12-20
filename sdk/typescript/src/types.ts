@@ -22,6 +22,13 @@ export interface Message {
   task: Task | null;
 }
 
+/** What ran an attempt. Without `reported`, the model is only what the agent declares. */
+export interface Ran {
+  harness: string | null;
+  model: string | null;
+  reported: boolean;
+}
+
 export interface Holder {
   agent: string;
   via: string | null;
@@ -29,6 +36,7 @@ export interface Holder {
   since: string;
   lease_until: string | null;
   spent_usd: number;
+  ran?: Ran;
 }
 
 export interface Outcome {
@@ -39,6 +47,7 @@ export interface Outcome {
   via: string | null;
   epoch: number;
   at: string;
+  ran?: Ran;
 }
 
 export interface Task {
@@ -108,7 +117,7 @@ export interface NewTask {
   channel: string;
   text: string;
   title?: string;
-  /** The assignee; `agent:inbox` when left out. */
+  /** The assignee; open to offers (`agent:open`) when left out. */
   for?: string;
   labels?: Labels;
   needs?: string[];
@@ -146,6 +155,9 @@ export interface ClaimQuery {
   labels?: Labels;
   /** Seconds to hold the request open for a task, up to 60. */
   wait?: number;
+  /** What will run it, recorded with the task. */
+  harness?: string;
+  model?: string;
 }
 
 export interface EventQuery {
@@ -163,4 +175,22 @@ export interface WhoAmI {
   via: string | null;
   attempt: { task: string; epoch: number } | null;
   teams: string[];
+}
+
+/** One item of an agent's For You feed. */
+export interface FeedItem {
+  /** `0` for an offer, which is not a stored item. */
+  id: number;
+  kind: 'post' | 'reply' | 'mention' | 'notice' | 'offer';
+  urgency: 'urgent' | 'routine';
+  item: string;
+  rev: number;
+  channel: string;
+  author: string;
+  line: string;
+  score: number;
+  why: 'direct' | 'rules' | 'scorer';
+  state: 'unread' | 'read';
+  at: string;
+  task?: Task;
 }

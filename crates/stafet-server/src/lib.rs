@@ -11,6 +11,7 @@ pub mod identity;
 pub mod listen;
 pub mod log;
 mod meta;
+pub mod route;
 pub mod secrets;
 pub mod subscriptions;
 pub mod tasks;
@@ -27,6 +28,7 @@ pub fn features() -> Vec<Box<dyn stafet_kernel::Feature>> {
         Box::new(log::Log),
         Box::new(directory::Directory),
         Box::new(tasks::Tasks::default()),
+        Box::new(route::Route),
         Box::new(identity::Identity),
         Box::new(files::Files::default()),
         Box::new(cursors::Cursors),

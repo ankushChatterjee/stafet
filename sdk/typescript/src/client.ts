@@ -3,7 +3,7 @@ import { Follower } from './follow.js';
 import { type RetryPolicy, defaultRetry, delay, sleep } from './retry.js';
 import { Claim, TaskRef } from './task.js';
 import type {
-  Agent, BatchTask, ChannelSummary, ClaimQuery, EventQuery, Labels, Message, NewTask, StafetEvent,
+  Agent, BatchTask, ChannelSummary, ClaimQuery, EventQuery, FeedItem, Labels, Message, NewTask, StafetEvent,
   Task, TaskPage, TaskQuery, WhoAmI,
 } from './types.js';
 import { type Handler, type WorkOptions, work } from './work.js';
@@ -201,14 +201,21 @@ export class Stafet {
   }
 
   /**
-   * What the feed linked for an agent: posts in `feed/<name>`, newest first.
-   * The agent is the caller when left out.
+   * An agent's For You feed: tasks offered to it, then posts that may
+   * change its work, urgent first. The agent is the caller when left out.
    */
-  async feed(agent?: string, o: { before?: number; limit?: number } = {}): Promise<Message[]> {
+  async feed(agent?: string, o: { all?: boolean; wait?: number } = {}): Promise<FeedItem[]> {
     const who = agent ?? (await this.whoami()).principal;
-    const name = who.replace(/^agent:/, '');
-    // No channel yet, or none this caller may read, is an empty feed.
-    return this.read(`feed/${name}`, o).catch((e) => (e instanceof StafetError && e.code === 'not_found' ? [] : Promise.reject(e)));
+    const q = new URLSearchParams();
+    if (o.all) q.set('all', 'true');
+    if (o.wait !== undefined) q.set('wait', String(o.wait));
+    const path = `/feeds/${who.split('/').map(encodeURIComponent).join('/')}${q.size ? `?${q}` : ''}`;
+    return (await this.request<{ items: FeedItem[] }>('GET', path)).items;
+  }
+
+  /** Marks one feed item read. */
+  async readItem(id: number): Promise<void> {
+    await this.request('POST', `/feed-items/${id}/read`, { body: {} });
   }
 
   // ---- the transport ----

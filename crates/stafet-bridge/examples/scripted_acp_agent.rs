@@ -9,6 +9,7 @@
 //! garbage  writes lines that are not JSON-RPC, then ends its turn
 //! flood    sends many updates and requests at once, then ends its turn
 //! refuse   ends its turn with `refusal`
+//! models   offers two models, then falls back to one that is not offered
 //! patient  waits for `session/cancel`, then ends its turn with `cancelled`
 
 use std::{
@@ -24,6 +25,12 @@ struct Agent {
     cancelled: bool,
     script: String,
     cwd: String,
+    model: String,
+}
+
+fn options(model: &str) -> Value {
+    json!([{"id": "llm", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+            "options": [{"value": "m-small", "name": "Small"}, {"value": "m-big", "name": "Big"}]}])
 }
 
 fn send(v: &Value) {
@@ -215,6 +222,16 @@ impl Agent {
                 self.say("Flooded.");
                 "end_turn"
             }
+            "models" => {
+                send(
+                    &json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s1",
+                    "update": {"sessionUpdate": "config_option_update",
+                               "configOptions": options("m-fallback")}}}),
+                );
+                self.say(&format!("Ran {}.", self.model));
+                "end_turn"
+            }
             "refuse" => "refusal",
             s => panic!("no script {s}"),
         }
@@ -240,6 +257,7 @@ fn main() {
         cancelled: false,
         script,
         cwd: String::new(),
+        model: "m-small".into(),
     };
     let mut turn = 0;
     while let Some(msg) = a.recv() {
@@ -250,7 +268,15 @@ fn main() {
             Some("session/new") => {
                 a.cwd = msg["params"]["cwd"].as_str().unwrap_or_default().to_owned();
                 assert_eq!(msg["params"]["mcpServers"][0]["name"], "stafet");
-                json!({"sessionId": "s1"})
+                match a.script.as_str() {
+                    "models" => json!({"sessionId": "s1", "configOptions": options(&a.model)}),
+                    _ => json!({"sessionId": "s1"}),
+                }
+            }
+            Some("session/set_config_option") => {
+                assert_eq!(msg["params"]["configId"], "llm");
+                a.model = msg["params"]["value"].as_str().unwrap().to_owned();
+                json!({"configOptions": options(&a.model)})
             }
             Some("session/prompt") => {
                 turn += 1;

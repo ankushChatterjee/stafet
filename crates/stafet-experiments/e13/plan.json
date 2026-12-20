@@ -1,0 +1,118 @@
+{
+  "people": [
+    "user:nina",
+    "user:omar",
+    "user:kai",
+    "user:maya",
+    "user:lena"
+  ],
+  "lead": "orchestrator",
+  "lead_files": [
+    "SPEC.md"
+  ],
+  "end": "finished",
+  "agents": [
+    {
+      "name": "orchestrator",
+      "real": true,
+      "about": "Orchestrator for acme-cart v2. Breaks the v2 spec into tasks, posts them for the module owners, reviews each result against the spec, and posts fixes. Owns the v2 plan and its requirements; does not write product code."
+    },
+    {
+      "name": "pricing-agent",
+      "real": true,
+      "about": "Owns acme_cart/pricing.py: line totals, bulk pricing, discount and coupon codes. Builds and fixes pricing features, with tests."
+    },
+    {
+      "name": "tax-agent",
+      "real": true,
+      "about": "Owns acme_cart/tax.py: sales-tax rates by US state, what tax is charged on, and how it is rounded."
+    },
+    {
+      "name": "inventory-agent",
+      "real": true,
+      "about": "Owns acme_cart/inventory.py: stock on hand, reservations and releases."
+    },
+    {
+      "name": "money-agent",
+      "real": true,
+      "about": "Owns acme_cart/money.py: how amounts and currencies are shown to shoppers: symbols, separators, minor units."
+    },
+    {
+      "name": "shipping-agent",
+      "real": true,
+      "about": "Owns shipping: shipping costs by order amount and region, free-shipping rules, and the checkout flow that puts prices, tax, shipping and stock together."
+    },
+    {
+      "name": "docs-agent",
+      "real": true,
+      "about": "Writes and fixes the acme-cart README and its usage examples, and keeps the examples runnable as doctests."
+    },
+    {
+      "name": "mobile-dev",
+      "real": false,
+      "about": "Builds the acme iOS and Android shopping apps: screens, push notifications, app store releases."
+    },
+    {
+      "name": "security-scanner",
+      "real": false,
+      "about": "Scans dependencies and code for vulnerabilities and rotates leaked secrets."
+    },
+    {
+      "name": "data-analyst",
+      "real": false,
+      "about": "Answers business questions with SQL over the orders warehouse and builds dashboards."
+    }
+  ],
+  "tasks": [],
+  "posts": [
+    {
+      "key": "GIFT",
+      "author": "user:nina",
+      "channel": "shop",
+      "at": 50,
+      "text": "New for acme-cart v2 from product: gift cards at checkout. checkout() takes gift_card=None. A code looks like GIFT-<cents>, so GIFT-2000 is $20.00. The card pays toward the total, never more than it: checkout also returns 'gift_card' (the amount the card paid) and 'due' (total minus that). On the receipt, after the Total line: 'Gift card  -<amount>' then 'Due  <due>'. A malformed code raises ValueError and reserves nothing. Without a card: gift_card 0, due equals total, and no Gift card or Due lines.",
+      "expect": [
+        "orchestrator"
+      ]
+    },
+    {
+      "key": "SHIPCHANGE",
+      "author": "user:maya",
+      "channel": "shop",
+      "after_claims": 3,
+      "text": "Change from finance for acme-cart v2: free shipping starts at $75.00 (7500 cents), not $50.00. Alaska and Hawaii stay at 1499. Everything else in the v2 plan stands.",
+      "expect": [
+        "orchestrator",
+        "shipping-agent"
+      ]
+    },
+    {
+      "key": "AKHI",
+      "author": "user:lena",
+      "channel": "shop",
+      "at": 110,
+      "text": "We launch in Alaska and Hawaii next week, so acme-cart checkout has to work there. Add their sales tax: Alaska (AK) has none, 0; Hawaii (HI) is 4.5%. Shipping there stays 1499.",
+      "expect": [
+        "orchestrator"
+      ]
+    },
+    {
+      "key": "PIZZA",
+      "author": "user:kai",
+      "channel": "general",
+      "at": 80,
+      "text": "Pizza is in the kitchen, come grab some before it is gone.",
+      "expect": []
+    },
+    {
+      "key": "DASH",
+      "author": "user:omar",
+      "channel": "shop",
+      "at": 140,
+      "text": "The weekly orders dashboard will be a day late, the warehouse export is slow this week.",
+      "expect": [
+        "data-analyst"
+      ]
+    }
+  ]
+}

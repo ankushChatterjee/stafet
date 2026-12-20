@@ -12,7 +12,7 @@ use stafet_proto::{Principal, PrincipalKind, Resource, Verb};
 use super::tokens;
 
 /// The helper's own agents: always an admin's to make.
-pub const RESERVED: [&str; 3] = ["inbox", "feed", "sender"];
+pub const RESERVED: [&str; 3] = ["open", "ranker", "sender"];
 
 fn resource(p: &Principal) -> Option<String> {
     (p.kind() == PrincipalKind::Agent).then(|| Resource::Agent(p.name().to_owned()).to_string())

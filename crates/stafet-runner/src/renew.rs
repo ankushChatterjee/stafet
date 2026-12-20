@@ -40,7 +40,7 @@ pub async fn renew_loop(
         let sent = Instant::now();
         let req = RenewRequest {
             spent_usd: rt.parts.spend.spent(&home),
-            progress: None,
+            ..Default::default()
         };
         match client.tasks().renew(&task, &req).await {
             Ok(_) => {

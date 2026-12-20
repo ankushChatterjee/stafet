@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchestration run replay</title>
+<meta name="claude:search" content="A recorded replay of one AI orchestration run on a task board: an orchestrator agent keeps posting tasks, worker agents claim and finish them, and a router decides who gets each task and each post. Play it back on a swimlane timeline with one row per agent, watch the hidden test score climb, and step through a chaptered walkthrough. Like a Gantt chart crossed with a video scrubber.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e7ebec);--mute:light-dark(#5d646b,#9aa6aa);
+--rule:light-dark(#dde1e4,#25313a);--soft:light-dark(#f3f5f6,#121c20);
+--teal:light-dark(#0b5d63,#4cb8bf);--tealsoft:light-dark(#d5e8e9,#173b3f);
+--alert:light-dark(#c2410c,#f08a54);--alertsoft:light-dark(#fbe4d8,#3d2216)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.08;margin:0}
+h1{font-size:clamp(30px,4.2vw,48px);max-width:24ch}
+h2{font-size:clamp(24px,2.8vw,32px);margin-bottom:14px}
+h3{font-size:20px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{color:var(--mute);font-size:17px;margin-top:14px;max-width:70ch}
+.meta{color:var(--mute);font-size:14px;margin-bottom:14px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:26px;border-top:1px solid var(--ink)}
+.fig{padding:12px 14px 4px 0;border-right:1px solid var(--rule)}
+.fig:last-child{border-right:0}
+.fig b{display:block;font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;font-size:clamp(26px,3vw,36px);line-height:1.1}
+.fig span{font-size:14px;color:var(--mute)}
+.fig.hi b{color:var(--teal)}
+#replay{background:var(--soft);border-block:1px solid var(--rule)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:10px}
+button{font:inherit;font-size:15px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:8px;min-height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#play{background:var(--teal);color:#fff;border-color:var(--teal);min-width:104px;font-weight:600}
+.speeds{display:flex}
+.speeds button{border-radius:0;margin-left:-1px;min-width:52px;padding:0 10px}
+.speeds button:first-child{border-radius:8px 0 0 8px;margin-left:0}.speeds button:last-child{border-radius:0 8px 8px 0}
+#clock{font-variant-numeric:tabular-nums;font-size:15px;color:var(--mute);margin-left:auto}
+#clock b{color:var(--ink);font-weight:600}
+#scrub{width:100%;accent-color:var(--teal);height:28px;margin:0 0 8px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+@media(min-width:1080px){.stage{grid-template-columns:minmax(0,1fr) 330px}}
+.chart{background:var(--bg);border:1px solid var(--rule);border-radius:10px;padding:10px 10px 8px}
+svg{display:block;width:100%}
+svg text{font-family:Inter,system-ui,sans-serif;fill:var(--ink)}
+.now{background:var(--bg);border:1px solid var(--rule);border-radius:10px;padding:16px 16px 8px;align-self:start}
+.now h3{font-size:18px}
+.stat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0 14px}
+.stat div{border-top:1px solid var(--rule);padding-top:6px}
+.stat b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--mute)}
+#chap{font-size:14px;color:var(--teal);margin-bottom:2px;min-height:21px}
+ol.log{list-style:none;margin:0;padding:0;font-size:14px;line-height:1.4}
+ol.log li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:8px 0;border-top:1px solid var(--rule)}
+ol.log li:first-child{border-top:0}
+ol.log time{color:var(--mute);font-variant-numeric:tabular-nums}
+ol.log em{font-style:normal;font-weight:600}
+ol.log li.hot em{color:var(--alert)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:10px}
+.key svg{display:inline-block;width:auto;vertical-align:-2px;margin-right:6px}
+.chapters{margin-top:8px}
+.ch{display:grid;grid-template-columns:96px minmax(0,1fr);gap:16px;padding:20px 0;border-top:1px solid var(--rule)}
+.ch button{min-height:40px;padding:0 10px;font-variant-numeric:tabular-nums;width:100%}
+.ch.cur button{background:var(--teal);border-color:var(--teal);color:#fff}
+.ch p.sub{color:var(--mute);font-size:15px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;font-size:13px;color:var(--mute);padding:8px 10px 8px 0;border-bottom:1px solid var(--ink)}
+td{padding:10px 10px 10px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.pill{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;background:var(--tealsoft);color:var(--teal);white-space:nowrap}
+.pill.alert{background:var(--alertsoft);color:var(--alert)}
+.pill.grey{background:var(--bg);color:var(--mute);border:1px solid var(--rule)}
+details summary{cursor:pointer;color:var(--teal);font-size:14px;margin-top:4px}
+details pre{white-space:pre-wrap;font:13px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);border:1px solid var(--rule);padding:10px;border-radius:6px;margin:8px 0 0}
+.score{display:inline-block;height:8px;background:var(--teal);border-radius:2px;vertical-align:1px;margin-right:6px}
+.posts{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.post{border:1px solid var(--rule);border-radius:10px;padding:14px 16px}
+.post .who{font-size:14px;color:var(--mute);margin-bottom:6px}
+.post .to{font-size:14px;margin-top:8px;border-top:1px solid var(--rule);padding-top:8px}
+.post.change{border-color:var(--alert);border-width:1.5px}
+.two{display:grid;gap:28px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+ul.plain{margin:0;padding-left:18px}ul.plain li{margin-bottom:10px;max-width:70ch}
+footer{color:var(--mute);font-size:14px;border-top:1px solid var(--rule)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}.ch{grid-template-columns:minmax(0,1fr);gap:8px}.ch button{width:auto}#clock{margin-left:0}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band"><div class="wrap">
+<div class="meta">Stafet experiment __EXP__ · recorded on a local board · real models, real code, real routing</div>
+<h1>__TITLE__</h1>
+<p class="lede">__LEDE__</p>
+<div class="figs" id="figs"></div>
+</div></header>
+
+<section class="band" id="replay"><div class="wrap">
+<h2>The run, replayed</h2>
+<div class="bar">
+<button id="play" type="button">Play</button>
+<div class="speeds" role="group" aria-label="Playback speed" id="speeds"></div>
+<div id="clock"></div>
+</div>
+<input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Time in the run">
+<div class="stage">
+<div class="chart">
+<svg id="lanes" role="img" aria-label="One row per agent; each bar is a task, from claim to completion"></svg>
+<svg id="prog" role="img" aria-label="Hidden acceptance tests passing over time"></svg>
+<div class="key">
+<span><svg width="22" height="10"><rect width="22" height="10" rx="3" fill="var(--teal)"/></svg>agent works a task</span>
+<span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="var(--bg)" stroke="var(--teal)" stroke-width="2"/></svg>orchestrator posts a task</span>
+<span><svg width="12" height="12"><path d="M6 1l5 5-5 5-5-5z" fill="var(--alert)"/></svg>a person posts a request</span>
+<span><svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="var(--alert)" stroke-width="2"/></svg>it lands in a feed</span>
+<span><svg width="12" height="12"><rect x="2" y="2" width="8" height="8" fill="var(--ink)"/></svg>note in a task's thread</span>
+<span><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8" stroke="var(--ink)" stroke-width="2"/></svg>agent passes</span>
+</div>
+</div>
+<aside class="now" aria-live="polite">
+<div id="chap"></div>
+<h3>At <span id="nowt">0:00</span></h3>
+<div class="stat">
+<div><b id="s-posted">0</b><span>tasks posted</span></div>
+<div><b id="s-done">0</b><span>completed</span></div>
+<div><b id="s-tests">0</b><span>hidden tests</span></div>
+</div>
+<ol class="log" id="log"></ol>
+</aside>
+</div>
+</div></section>
+
+<section class="band" id="walk"><div class="wrap">
+<h2>Walkthrough</h2>
+<p style="color:var(--mute)">Each step plays the replay from that moment.</p>
+<div class="chapters" id="chapters"></div>
+</div></section>
+
+<section class="band" style="background:var(--soft);border-block:1px solid var(--rule)"><div class="wrap">
+<h2>Every task the orchestrator posted</h2>
+<div class="scroll"><table class="stack" id="tasks">
+<thead><tr><th>#</th><th>Task</th><th>Gemini's pick</th><th>Done by</th><th>Worked</th><th>Outcome</th></tr></thead>
+<tbody></tbody></table></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>What people posted, and where it went</h2>
+<div class="posts" id="posts"></div>
+</div></section>
+
+<section class="band" style="background:var(--soft);border-top:1px solid var(--rule)"><div class="wrap two">
+__FINDINGS__
+</div></section>
+
+<footer class="band"><div class="wrap">
+__METHOD__
+</div></footer>
+
+<script id="data" type="application/json">/*DATA*/null</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('data').textContent);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mmss = t => { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+const END = D.end;
+const lanes = D.lanes.map(l => l.name).concat(['people']);
+const laneOf = n => { const i = lanes.indexOf(n); return i < 0 ? lanes.length - 1 : i; };
+const isPerson = a => D.people.includes(a);
+const tasks = D.tasks;
+const posts = D.posts.filter(p => p.reply_to == null);
+const notes = D.posts.filter(p => p.reply_to != null);
+const request = p => isPerson(p.author) && p.routed.some(r => D.lanes.find(l => l.name === r.agent && l.role !== 'decoy'));
+const shortName = s => String(s).replace(/-agent$/, '');
+
+// figures
+const done = tasks.filter(t => t.done);
+const passes = tasks.reduce((n, t) => n + t.passes.length, 0);
+const fixes = tasks.filter(t => t.assignee !== 'open').length;
+const total = Math.max(1, ...D.progress.map(p => p.total));
+const last = D.progress[D.progress.length - 1] || {passed: 0};
+const workers = D.lanes.filter(l => l.role === 'worker');
+const used = new Set(done.map(t => t.done.by));
+const figs = [
+  [last.passed + ' of ' + total, 'hidden tests passing at the end', true],
+  [mmss(D.finishedAt), 'from go to the orchestrator’s finish'],
+  [tasks.length, 'tasks posted' + (fixes ? ', ' + fixes + (fixes === 1 ? ' sent back as a fix' : ' sent back as fixes') : '')],
+  [used.size + ' of ' + workers.length, 'workers given work'],
+  [passes, passes === 1 ? 'task passed on' : 'tasks passed on'],
+  [D.gemini.tokens.toLocaleString(), 'Gemini tokens in ' + D.gemini.calls + ' routing calls'],
+];
+$('figs').innerHTML = figs.map(f => `<div class="fig${f[2] ? ' hi' : ''}"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join('');
+
+const SPEEDS = [5, 15, 30, 60];
+let speed = 15;
+$('speeds').innerHTML = SPEEDS.map(s => `<button type="button" data-s="${s}" class="${s === speed ? 'on' : ''}">${s}×</button>`).join('');
+
+const ROW = 34, TOP = 22, PH = 96, PT = 10, PB = 22;
+const lsvg = $('lanes'), psvg = $('prog');
+let W = 800, L = 132, x = t => t;
+const py = v => PT + (1 - v / total) * (PH - PT - PB);
+
+function draw() {
+  W = lsvg.clientWidth || 800;
+  const narrow = W < 560;
+  L = narrow ? 92 : 132;
+  x = t => L + (Math.max(0, Math.min(END, t)) / END) * (W - L - 10);
+  const H = TOP + lanes.length * ROW + 6;
+  lsvg.setAttribute('viewBox', `0 0 ${W} ${H}`); lsvg.setAttribute('height', H);
+  const y = i => TOP + i * ROW, mid = i => y(i) + ROW / 2;
+  let g = '';
+  const step = END > 1500 ? 300 : END > 600 ? 120 : END > 240 ? 60 : 30;
+  for (let t = 0; t <= END; t += step) g += `<line x1="${x(t)}" x2="${x(t)}" y1="${TOP - 4}" y2="${H - 4}" stroke="var(--rule)"/><text x="${x(t)}" y="12" font-size="11" text-anchor="middle" fill="var(--mute)">${mmss(t)}</text>`;
+  lanes.forEach((n, i) => {
+    const lane = D.lanes.find(l => l.name === n);
+    const role = lane ? lane.role : 'people';
+    if (i % 2 === 0) g += `<rect x="0" y="${y(i)}" width="${W}" height="${ROW}" fill="var(--soft)"/>`;
+    const label = n === 'people' ? 'people' : (narrow ? shortName(n) : n);
+    const sub = lane ? (role === 'decoy' ? 'other work' : lane.model) : 'news, requests';
+    g += `<text x="6" y="${y(i) + 15}" font-size="${narrow ? 12 : 13}" font-weight="${role === 'orchestrator' ? 600 : 500}" fill="${role === 'decoy' ? 'var(--mute)' : 'var(--ink)'}">${esc(label)}</text><text x="6" y="${y(i) + 28}" font-size="11" fill="var(--mute)">${esc(sub)}</text>`;
+  });
+  let live = '';
+  const oy = mid(0);
+  tasks.forEach(t => {
+    const cx = x(t.created);
+    t.claims.forEach((c, k) => {
+      const ly = mid(laneOf(c.agent));
+      const endT = (t.done && t.done.by === c.agent && t.done.t >= c.t) ? t.done.t
+        : (t.passes.find(p => p.agent === c.agent && p.t >= c.t)?.t ?? (t.claims[k + 1]?.t ?? END));
+      live += `<path d="M${cx} ${oy + 5} C ${cx} ${(oy + ly) / 2}, ${x(c.t)} ${(oy + ly) / 2}, ${x(c.t)} ${ly - 9}" fill="none" stroke="var(--teal)" stroke-opacity=".3" stroke-width="1.2"/>`;
+      const w = Math.max(3, x(endT) - x(c.t));
+      const fix = t.assignee !== 'open';
+      live += `<g><title>${esc('Task ' + t.n + ': ' + t.title + '\n' + c.agent + ', ' + mmss(c.t) + ' to ' + mmss(endT))}</title><rect x="${x(c.t)}" y="${ly - 9}" width="${w}" height="18" rx="4" fill="var(--teal)" ${fix ? 'fill-opacity=".7"' : ''}/>`;
+      if (w > 22) live += `<text x="${x(c.t) + 6}" y="${ly + 4}" font-size="11" font-weight="600" style="fill:#fff">${t.n}</text>`;
+      live += `</g>`;
+    });
+    t.passes.forEach(p => { const yy = mid(laneOf(p.agent)), px = x(p.t); live += `<path d="M${px - 4} ${yy - 4}l8 8M${px + 4} ${yy - 4}l-8 8" stroke="var(--ink)" stroke-width="2"><title>${esc(p.agent + ' passes task ' + t.n)}</title></path>`; });
+    t.returns.forEach(r => { live += `<path d="M${x(r.t)} ${oy - 7}l6 10h-12z" fill="var(--alert)"><title>${esc('Task ' + t.n + ' comes back')}</title></path>`; });
+    live += `<circle cx="${cx}" cy="${oy}" r="4.5" fill="var(--bg)" stroke="var(--teal)" stroke-width="2"><title>${esc('Posts task ' + t.n + ': ' + t.title)}</title></circle>`;
+  });
+  posts.forEach(p => {
+    const yy = mid(laneOf(isPerson(p.author) ? 'people' : p.author)), px = x(p.t);
+    const hot = request(p);
+    p.routed.forEach(r => {
+      if (r.t == null) return;
+      const ry = mid(laneOf(r.agent));
+      live += `<line x1="${px}" y1="${yy}" x2="${x(r.t)}" y2="${ry}" stroke="var(--alert)" stroke-opacity=".4" stroke-dasharray="3 3"/><circle cx="${x(r.t)}" cy="${ry}" r="5" fill="var(--bg)" stroke="var(--alert)" stroke-width="2"><title>${esc(r.agent + ' gets ' + p.author + '’s post, score ' + r.score.toFixed(2))}</title></circle>`;
+    });
+    live += `<path d="M${px} ${yy - 6}l6 6-6 6-6-6z" fill="${hot ? 'var(--alert)' : 'var(--mute)'}"><title>${esc(p.author + ': ' + p.text)}</title></path>`;
+  });
+  notes.forEach(p => { const yy = mid(laneOf(p.author)), px = x(p.t); live += `<rect x="${px - 4}" y="${yy - 4}" width="8" height="8" fill="var(--ink)"><title>${esc(p.author + ' in task ' + p.reply_to + '’s thread: ' + p.text)}</title></rect>`; });
+  // after its last task, the orchestrator watches for requests until it finishes
+  const lastPost = Math.max(...tasks.map(t => t.created));
+  if (D.finishedAt - lastPost > 30) {
+    live += `<line x1="${x(lastPost) + 8}" x2="${x(D.finishedAt) - 8}" y1="${oy}" y2="${oy}" stroke="var(--mute)" stroke-dasharray="2 4"/>`;
+    if (x(D.finishedAt) - x(lastPost) > 170) live += `<text x="${(x(lastPost) + x(D.finishedAt)) / 2}" y="${oy - 6}" font-size="11" text-anchor="middle" fill="var(--mute)">watching for new requests</text>`;
+  }
+  live += `<g><title>${esc('The orchestrator marks the run finished')}</title><rect x="${x(D.finishedAt) - 5}" y="${oy - 5}" width="10" height="10" rx="2" fill="var(--teal)"/></g>`;
+  lsvg.innerHTML = `<defs><clipPath id="clip"><rect id="cr" x="0" y="0" width="0" height="${H}"/></clipPath></defs>${g}<g opacity=".14">${live}</g><g clip-path="url(#clip)">${live}</g><line id="head" x1="0" x2="0" y1="${TOP - 6}" y2="${H}" stroke="var(--ink)" stroke-width="1.5"/>`;
+
+  psvg.setAttribute('viewBox', `0 0 ${W} ${PH}`); psvg.setAttribute('height', PH);
+  const pts = [{t: 0, passed: 0}].concat(D.progress);
+  let d = `M${x(0)} ${py(0)}`, prev = pts[0];
+  pts.slice(1).forEach(p => { d += ` L${x(p.t)} ${py(prev.passed)} L${x(p.t)} ${py(p.passed)}`; prev = p; });
+  d += ` L${x(END)} ${py(prev.passed)}`;
+  const a = d + ` L${x(END)} ${py(0)} Z`;
+  let red = '';
+  D.progress.forEach((p, i) => { if (!p.suite) { const n = D.progress[i + 1]; red += `<rect x="${x(p.t)}" y="${PH - PB + 6}" width="${Math.max(2, x(n ? n.t : END) - x(p.t))}" height="5" fill="var(--alert)"/>`; } });
+  psvg.innerHTML = `<defs><clipPath id="clip2"><rect id="cr2" x="0" y="0" width="0" height="${PH}"/></clipPath></defs>
+  <text x="6" y="${PT + 12}" font-size="13" font-weight="500">hidden tests</text><text x="6" y="${PT + 27}" font-size="11" fill="var(--mute)">passing, of ${total}</text>
+  <line x1="${L}" x2="${W - 10}" y1="${py(total)}" y2="${py(total)}" stroke="var(--rule)" stroke-dasharray="2 3"/><text x="${W - 12}" y="${py(total) - 3}" font-size="11" text-anchor="end" fill="var(--mute)">${total}</text>
+  <line x1="${L}" x2="${W - 10}" y1="${py(0)}" y2="${py(0)}" stroke="var(--rule)"/>
+  <g opacity=".2"><path d="${a}" fill="var(--teal)" fill-opacity=".2"/><path d="${d}" fill="none" stroke="var(--teal)" stroke-width="2"/></g>
+  <g clip-path="url(#clip2)"><path d="${a}" fill="var(--teal)" fill-opacity=".16"/><path d="${d}" fill="none" stroke="var(--teal)" stroke-width="2.2"/>${red}</g>
+  ${red ? `<text x="${L}" y="${PH - 1}" font-size="11" fill="var(--alert)">red: the project’s own tests failing at that check</text>` : ''}
+  <line id="head2" x1="0" x2="0" y1="${PT - 4}" y2="${PH - PB + 12}" stroke="var(--ink)" stroke-width="1.5"/><circle id="dot2" r="4.5" fill="var(--teal)" stroke="var(--bg)" stroke-width="2"/>`;
+  render(true);
+}
+
+let now = 0, playing = false, lastFrame = 0, shown = '';
+const upTo = (arr, t) => { let v = null; for (const p of arr) { if (p.t <= t) v = p; else break; } return v; };
+function render(force) {
+  const X = x(now);
+  for (const id of ['cr', 'cr2']) $(id)?.setAttribute('width', X);
+  for (const id of ['head', 'head2']) { const h = $(id); if (h) { h.setAttribute('x1', X); h.setAttribute('x2', X); } }
+  const p = upTo(D.progress, now), passed = p ? p.passed : 0;
+  const dot = $('dot2'); if (dot) { dot.setAttribute('cx', X); dot.setAttribute('cy', py(passed)); }
+  $('clock').innerHTML = `<b>${mmss(now)}</b> of ${mmss(END)}`;
+  $('nowt').textContent = mmss(now);
+  $('scrub').value = Math.round(now / END * 1000);
+  $('s-posted').textContent = tasks.filter(t => t.created <= now).length;
+  $('s-done').textContent = tasks.filter(t => t.done && t.done.t <= now).length;
+  $('s-tests').textContent = passed + '/' + total;
+  const ch = upTo(D.chapters, now);
+  $('chap').textContent = ch ? ch.title : '';
+  document.querySelectorAll('.ch').forEach(el => el.classList.toggle('cur', !!ch && +el.dataset.t === ch.t));
+  const recent = D.narr.filter(n => n.t <= now).slice(-7).reverse();
+  const key = recent.map(n => n.t + n.text).join('|');
+  if (key !== shown || force) {
+    shown = key;
+    $('log').innerHTML = recent.length ? recent.map(n => `<li class="${n.kind === 'post' && isPerson(n.lane) ? 'hot' : ''}"><time>${mmss(n.t)}</time><span><em>${esc(n.lane)}</em> ${esc(n.text)}</span></li>`).join('')
+      : '<li><time>0:00</time><span>The orchestrator reads the spec. Press Play.</span></li>';
+  }
+}
+function frame(ts) {
+  if (!playing) return;
+  const dt = lastFrame ? Math.min(0.25, (ts - lastFrame) / 1000) : 0; lastFrame = ts;
+  now = Math.min(END, now + dt * speed);
+  render();
+  if (now >= END) { setPlaying(false); return; }
+  requestAnimationFrame(frame);
+}
+function setPlaying(on) {
+  if (on && now >= END) now = 0;
+  playing = on; lastFrame = 0;
+  $('play').textContent = on ? 'Pause' : (now >= END ? 'Replay' : 'Play');
+  if (on) requestAnimationFrame(frame);
+}
+function seek(t, play) { now = Math.max(0, Math.min(END, t)); render(true); if (play) setPlaying(true); else if (!playing) $('play').textContent = 'Play'; }
+
+$('play').addEventListener('click', () => setPlaying(!playing));
+$('speeds').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; speed = +b.dataset.s; document.querySelectorAll('#speeds button').forEach(o => o.classList.toggle('on', o === b)); });
+$('scrub').addEventListener('input', e => seek(e.target.value / 1000 * END));
+for (const s of [lsvg, psvg]) s.addEventListener('click', e => { const r = s.getBoundingClientRect(); const px = (e.clientX - r.left) * (W / r.width); if (px > L) seek((px - L) / (W - L - 10) * END); });
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|BUTTON|TEXTAREA|SUMMARY/.test(document.activeElement.tagName)) { e.preventDefault(); setPlaying(!playing); } });
+
+$('chapters').innerHTML = D.chapters.map(c => `<div class="ch" data-t="${c.t}"><div><button type="button" data-t="${c.t}">Play ${mmss(c.t)}</button></div><div><h3>${esc(c.title)}</h3>${c.body.map((b, i) => `<p class="${i ? 'sub' : ''}">${esc(b)}</p>`).join('')}</div></div>`).join('');
+$('chapters').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; seek(+b.dataset.t, true); $('replay').scrollIntoView({block: 'start'}); });
+
+const worked = t => { const c = t.claims[t.claims.length - 1]; return t.done && c ? mmss(t.done.t - c.t) : ''; };
+$('tasks').querySelector('tbody').innerHTML = tasks.map(t => {
+  const o = t.offers[0]?.offers?.[0];
+  const pick = t.assignee !== 'open' ? `<span class="pill grey">sent to ${esc(shortName(t.assignee))}</span>` : o ? `<span class="score" style="width:${Math.round(o.score * 46)}px"></span>${esc(shortName(o.agent))} ${o.score.toFixed(2)}` : 'nobody';
+  const outcome = t.done ? '<span class="pill">completed</span>' : t.canceled ? '<span class="pill grey">canceled</span>' : t.returns.length ? '<span class="pill alert">returned</span>' : '<span class="pill grey">open</span>';
+  return `<tr><td class="n">${t.n}</td><td>${esc(t.title)}<details><summary>The whole task, and its result</summary><pre>${esc(t.text)}</pre>${t.done ? `<pre>${esc(t.done.by + ': ' + (t.done.text || ''))}</pre>` : ''}</details></td><td>${pick}</td><td>${t.done ? esc(shortName(t.done.by)) : ''}</td><td class="n">${worked(t)}</td><td>${outcome}${t.passes.length ? ` <span class="pill grey">passed ${t.passes.length}×</span>` : ''}</td></tr>`;
+}).join('');
+
+$('posts').innerHTML = posts.filter(p => isPerson(p.author)).map(p => `<div class="post${request(p) ? ' change' : ''}"><div class="who">${esc(p.author)} in #${esc(p.channel)} at ${mmss(p.t)}</div><div>${esc(p.text)}</div><div class="to">${p.routed.length ? 'Went to ' + p.routed.map(r => `<b>${esc(shortName(r.agent))}</b> (${r.score.toFixed(2)}${r.read != null ? ', read at ' + mmss(r.read) : ', never read'})`).join(', ') : 'Went to nobody.'}</div></div>`).join('');
+
+addEventListener('claude:export', e => e.detail.setRows('#tasks', tasks.map(t => ({'#': t.n, 'Task': t.text, 'Done by': t.done?.by || '', 'Result': t.done?.text || ''}))));
+const ro = new ResizeObserver(() => draw()); ro.observe(lsvg);
+draw();
+}
+</script>
+</body>
+</html>

@@ -164,6 +164,7 @@ async fn settings_are_inherited(w: World) -> Check {
     let s = PutChannelSettings {
         person: Some(person.principal.clone()),
         start_deadline: Some(77),
+        ..Default::default()
     };
     a.log().put_settings(&parent, &s).await?;
     let got = a.log().settings(&child).await?;
@@ -176,6 +177,7 @@ async fn settings_are_inherited(w: World) -> Check {
     let own = PutChannelSettings {
         person: None,
         start_deadline: Some(5),
+        ..Default::default()
     };
     a.log().put_settings(&child, &own).await?;
     let got = a.log().settings(&child).await?;
@@ -191,6 +193,7 @@ async fn settings_are_inherited(w: World) -> Check {
                 &PutChannelSettings {
                     person: None,
                     start_deadline: Some(0),
+                    ..Default::default()
                 },
             )
             .await,

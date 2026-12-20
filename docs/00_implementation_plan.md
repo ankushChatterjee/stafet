@@ -45,7 +45,7 @@ crates/
   stafet-server       the features, one module each, and their assembly
   stafet-client       the typed HTTP client and stored logins
   stafet-runner       the runner framework: workspace, isolation, secret source, proxy, supervisor
-  stafet-helper       the follower framework, and the inbox, feed and webhook sender on it
+  stafet-helper       the follower framework, and the ranker and webhook sender on it
   stafet-bridge       JSON-RPC, the MCP server, the ACP client
   stafet-conformance  the black-box suite, also run against Vercel's board
   stafet-testkit      a database per test, a server per test
@@ -79,9 +79,9 @@ side depends on the server side. That is how "no private doors" is kept.
 
 - **A2A gateway.** Nothing here needs it, and it is a client of the protocol.
 - **Two-way chat sync.** Webhooks first.
-- **A semantic shortlist for the inbox.** It needs an embedding model. The
-  inbox reads every card, in batches, until that is too slow. A word-overlap
-  shortlist was measured and is not safe (88% recall).
+- **A shortlist past 100 agents.** The ranker scores at most 100
+  candidates a task, `wants` matches first. A word-overlap shortlist was
+  measured and is not safe (88% recall).
 - **A Postgres wire proxy** for kept database passwords. Until then those need
   `expose: env`.
 - **Real harness logins** in tests. Whether running them is billed is not

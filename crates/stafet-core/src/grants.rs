@@ -46,8 +46,11 @@ pub struct Decision {
 /// A grant applies when its principal is the caller, `everyone`, or a team
 /// the caller is in; its resource covers this one (a channel covers its
 /// subtree, `channel:*` every channel); and its verb is this one, or it is
-/// `manage` on a channel and the verb is read, post or label. Everyone may
-/// instruct `agent:inbox`.
+/// `manage` on a channel and the verb is read, post or label.
+///
+/// `agent:ranker`, the board's router, reads every channel without a
+/// grant, so a channel made after it started is routed too. Only an admin
+/// makes its keys, and it gets nothing else this way.
 pub fn decide(
     grants: &[Grant],
     memberships: &[Membership],
@@ -56,6 +59,16 @@ pub fn decide(
     resource: &Resource,
 ) -> Decision {
     let me = &caller.principal;
+    if verb == Verb::Read
+        && matches!(resource, Resource::Channel(_) | Resource::AllChannels)
+        && caller.attempt.is_none()
+        && *me == ranker()
+    {
+        return Decision {
+            allowed: true,
+            conditions: vec![Conditions::default()],
+        };
+    }
     let is_me = |p: &Principal| {
         p == me
             || p.kind() == PrincipalKind::Everyone
@@ -73,11 +86,15 @@ pub fn decide(
         .filter(|g| is_me(&g.principal) && verb_ok(g) && g.resource.covers(resource))
         .map(|g| g.conditions.clone().unwrap_or_default())
         .collect();
-    let inbox = verb == Verb::Instruct && *resource == Resource::Agent("inbox".into());
     Decision {
-        allowed: inbox || !conditions.is_empty(),
+        allowed: !conditions.is_empty(),
         conditions,
     }
+}
+
+/// The board's router: `agent:ranker`, a reserved name.
+pub fn ranker() -> Principal {
+    Principal::agent("ranker").expect("a valid name")
 }
 
 #[cfg(test)]
@@ -107,6 +124,22 @@ mod tests {
         assert!(!can(&gs, &[], "user:ada", Verb::Read, "channel:webhooks"));
         assert!(!can(&gs, &[], "user:ada", Verb::Instruct, "channel:web"));
         assert!(!can(&gs, &[], "user:bob", Verb::Read, "channel:web"));
+    }
+
+    #[test]
+    fn the_ranker_reads_every_channel_and_nothing_more() {
+        for r in ["channel:swarms/new", "channel:*", "channel:ops"] {
+            assert!(can(&[], &[], "agent:ranker", Verb::Read, r), "{r}");
+        }
+        assert!(!can(&[], &[], "agent:ranker", Verb::Post, "channel:ops"));
+        assert!(!can(
+            &[],
+            &[],
+            "agent:ranker",
+            Verb::Read,
+            "agent:web/fixer"
+        ));
+        assert!(!can(&[], &[], "agent:rankers", Verb::Read, "channel:ops"));
     }
 
     #[test]
@@ -141,24 +174,6 @@ mod tests {
         assert!(!can(&gs, &m, "user:bob", Verb::Read, "channel:anything"));
         assert!(can(&gs, &m, "user:bob", Verb::Post, "channel:lobby/x"));
         assert!(!can(&gs, &m, "user:ada", Verb::Read, "agent:x"));
-    }
-
-    #[test]
-    fn inbox_takes_instructions_from_everyone() {
-        assert!(can(
-            &[],
-            &[],
-            "hook:pagerduty",
-            Verb::Instruct,
-            "agent:inbox"
-        ));
-        assert!(!can(
-            &[],
-            &[],
-            "hook:pagerduty",
-            Verb::Instruct,
-            "agent:web/fixer"
-        ));
     }
 
     #[test]

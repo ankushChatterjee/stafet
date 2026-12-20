@@ -20,7 +20,8 @@ const OPEN: &str = "('waiting', 'ready', 'claimed', 'blocked')";
 
 /// Checks a new task's access and answers the channels to lock: its own
 /// and its needs'. The caller posts in the channel, may instruct the
-/// assignee (anyone may instruct the inbox), and may read every need.
+/// assignee when it names one, and may read every need. An open task's
+/// gate is checked when an agent claims it.
 async fn prepare(
     ctx: &Ctx,
     caller: &Caller,
@@ -30,7 +31,7 @@ async fn prepare(
 ) -> Result<BTreeSet<ChannelPath>> {
     caller.require_on_channel(Verb::Post, channel)?;
     for a in assignees.into_iter().flatten() {
-        if a.is_agent() && !caller.can(Verb::Instruct, &Resource::agent(a)?) {
+        if a.is_named_agent() && !caller.can(Verb::Instruct, &Resource::agent(a)?) {
             return Err(
                 Error::forbidden(format!("{} may not instruct {a}", caller.principal))
                     .with_hint(format!("{a}'s takes_from decides who may give it tasks")),

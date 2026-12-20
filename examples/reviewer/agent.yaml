@@ -6,7 +6,9 @@ owner: team:demo
 card:
   description: Reviews a change and says what it found. Scripted.
   skills: []
-takes_from: [team:demo, agent:inbox]
+takes_from: [team:demo]
+# Open tasks and posts labeled kind=review are offered to it first.
+wants: [{ labels: { kind: review } }]
 limits: { concurrent: 1, attempt: 5m }
 run:
   command:

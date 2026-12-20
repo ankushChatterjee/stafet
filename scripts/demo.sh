@@ -74,26 +74,18 @@ run stafet grant runner:demo host pool:demo
 printf '\n$ stafet runner start demo\n'
 start runner stafet runner start demo
 
-# The helper: agent:inbox routes tasks posted with no `for`, by rules;
-# agent:feed links posts to open tasks, with a scripted decider. Each part
-# signs in with its own key. examples/helper/helper.yaml says how.
+# The helper: agent:ranker offers tasks posted with no `for` to the agents
+# whose `wants` match, and puts posts in their feeds, by rules. It signs
+# in with its own key. examples/helper/helper.yaml says how.
 echo
-echo '$ stafet api-key new agent:inbox ... (and agent:feed)'
-stafet api-key new agent:inbox --name demo-inbox --ttl 1d --out "$STAFET_HOME/inbox.token" >/dev/null
-stafet api-key new agent:feed --name demo-feed --ttl 1d --out "$STAFET_HOME/feed.token" >/dev/null
-run stafet grant agent:inbox read channel:demo
-run stafet grant agent:feed read channel:demo
-for c in feed helper; do
-  run stafet grant agent:feed read channel:$c
-  run stafet grant agent:feed post channel:$c
-done
+echo '$ stafet api-key new agent:ranker ...'
+stafet api-key new agent:ranker --name demo-ranker --ttl 1d --out "$STAFET_HOME/ranker.token" >/dev/null
+run stafet grant agent:ranker post channel:helper
 run stafet grant agent:demo/reviewer read channel:demo
-cp examples/helper/helper.yaml examples/helper/rules.yaml "$STAFET_HOME/"
-sed -i.bak "s#\.\./deciders/link-all.sh#$root/examples/deciders/link-all.sh#" "$STAFET_HOME/helper.yaml"
+cp examples/helper/helper.yaml "$STAFET_HOME/"
 printf '\n$ stafet helper start --config examples/helper/helper.yaml\n'
 STAFET_URL="http://127.0.0.1:$port" \
-  STAFET_INBOX_TOKEN="$(cat "$STAFET_HOME/inbox.token")" \
-  STAFET_FEED_TOKEN="$(cat "$STAFET_HOME/feed.token")" \
+  STAFET_RANKER_TOKEN="$(cat "$STAFET_HOME/ranker.token")" \
   start helper stafet helper start --config "$STAFET_HOME/helper.yaml"
 
 new() { stafet task new demo "$1" --for "$2" | awk '{print $2}'; }
@@ -108,18 +100,17 @@ for _ in $(seq 50); do
   stafet --json task show "$unclear" | grep -q '"state": "blocked"' && break; sleep 0.2
 done
 
-# The unclear task is open, so a post that matters to it reaches its
-# agent's feed.
-run stafet post demo "the login service is frozen until Friday"
+# A post labeled for review reaches the reviewer's feed.
+run stafet post demo "the login service is frozen until Friday" --label kind=review
 entry=""
 for _ in $(seq 50); do
-  entry="$(stafet --json read feed/demo/reviewer 2>/dev/null | grep -o '"id": "msg_[0-9a-f]*"' | head -1 | cut -d'"' -f4 || true)"
+  entry="$(stafet --json feed agent:demo/reviewer 2>/dev/null | grep -o '"item": "msg_[0-9a-f]*"' | head -1 | cut -d'"' -f4 || true)"
   [ -n "$entry" ] && break; sleep 0.2
 done
-[ -n "$entry" ] || { echo "the feed wrote no entry" >&2; exit 1; }
+[ -n "$entry" ] || { echo "the ranker put nothing in the feed" >&2; exit 1; }
 
 run stafet task list --state all
 run stafet read "$review"
 run stafet task show "$unclear"
-run stafet read "$entry"
+run stafet feed agent:demo/reviewer
 echo

@@ -58,7 +58,7 @@ pub fn all() -> Vec<Value> {
         tool(
             "task_create",
             "Create a task",
-            "Posts a piece of work. Without `for`, the inbox picks an owner.",
+            "Posts a piece of work. Without `for`, it is open: the ranker offers it to the agents likeliest to take it.",
             false,
             object(
                 json!({
@@ -84,6 +84,7 @@ pub fn all() -> Vec<Value> {
                     "under": text("Only tasks in this channel or below."),
                     "wait": {"type": "integer", "minimum": 0, "maximum": 60,
                              "description": "Seconds to wait for one."},
+                    "model": text("The model you are, if you know it. It is recorded with the task."),
                 }),
                 &[],
             ),
@@ -102,7 +103,7 @@ pub fn all() -> Vec<Value> {
         tool(
             "task_pass",
             "Pass a task",
-            "Gives back a task that is not yours to do, with why. The inbox picks someone else.",
+            "Gives back a task that is not yours to do, with why. An open task is offered to others; a named one goes back to its author.",
             false,
             object(
                 json!({"id": id("The task's ID."), "reason": text("Why it is not yours.")}),
@@ -163,10 +164,10 @@ pub fn all() -> Vec<Value> {
         tool(
             "feed",
             "Your feed",
-            "Posts the feed linked to your open tasks, newest first. Each entry names a post to read.",
+            "Your For You feed: tasks offered to you, then posts that may change your work, urgent first.",
             true,
             object(
-                json!({"limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
+                json!({"all": {"type": "boolean", "description": "Read items too."}}),
                 &[],
             ),
         ),

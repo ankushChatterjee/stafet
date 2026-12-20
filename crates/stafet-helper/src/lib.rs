@@ -1,10 +1,8 @@
 //! `stafet helper`: the board's clients that act on their own, each a
-//! [`follower`] or a claim loop under its own identity.
+//! [`follower`] under its own identity.
 //!
-//! - the inbox ([`inbox`]) claims tasks assigned to `agent:inbox` and
-//!   assigns each an owner;
-//! - the feed ([`feed`]) links posts to the agents whose open tasks they
-//!   change;
+//! - the ranker ([`ranker`]) fills every agent's For You feed: an order of
+//!   agents for each open task, and the posts that matter to each;
 //! - the sender ([`sender`]) posts subscribed events to webhooks.
 //!
 //! [`run`] starts the parts a [`HelperConfig`] turns on. Each part signs in
@@ -14,26 +12,19 @@
 //! url: https://stafet.example.com
 //! state_dir: /var/lib/stafet-helper   # the sender's backoff state
 //! notices: helper                     # where an event given up on is recorded
-//! inbox:
-//!   credential: { file: /etc/stafet/inbox.token }
-//!   decider: { rules: /etc/stafet/rules.yaml }
-//! feed:
-//!   credential: { env: STAFET_FEED_TOKEN }
-//!   decider: { command: [/usr/local/bin/decide], timeout: 120 }
+//! ranker:
+//!   credential: { env: STAFET_RANKER_TOKEN }
+//!   scorer: { gemini: { key_file: ~/.config/stafet/gemini.key } }   # or: rules
 //! sender:
 //!   credential: { env: STAFET_SENDER_TOKEN }
 //!   allow_private: false
 //! ```
 
 pub mod board;
-pub mod claim;
 pub mod config;
-pub mod decider;
-pub mod feed;
 pub mod follower;
-pub mod inbox;
+pub mod ranker;
 pub mod sender;
-
 use std::sync::Arc;
 
 pub use config::HelperConfig;
@@ -53,19 +44,30 @@ pub enum Error {
 /// finish what it is doing. A part that stops with an error stops the rest.
 pub async fn run(config: HelperConfig, stop: CancellationToken) -> Result<(), Error> {
     let mut parts = tokio::task::JoinSet::new();
-    if let Some(i) = config.inbox.as_ref().filter(|i| i.enabled) {
-        let inbox = Arc::new(inbox::Inbox::new(config.client(&i.credential)?, i)?);
-        let (n, s) = (i.concurrent, stop.clone());
-        parts.spawn(async move {
-            claim::run(inbox, n, s).await;
-            Ok::<_, Error>(())
-        });
-    }
-    if let Some(f) = config.feed.as_ref().filter(|f| f.enabled) {
-        let fw = follower::Follow::new(config.client(&f.credential)?, config.notices.clone());
-        let feed = Arc::new(feed::Feed::new(fw.client.clone(), f)?);
+    if let Some(r) = config.ranker.as_ref().filter(|r| r.enabled) {
+        let fw = follower::Follow::new(config.client(&r.credential)?, config.notices.clone());
+        let scorer: Option<Arc<dyn ranker::Scorer>> = match &r.scorer {
+            config::ScorerConfig::Rules => None,
+            config::ScorerConfig::Gemini(g) => Some(Arc::new(
+                ranker::Gemini::new(
+                    g.key_file.clone(),
+                    g.model.clone(),
+                    std::time::Duration::from_secs(g.timeout),
+                    g.url.clone(),
+                    g.calibration.clone(),
+                )
+                .map_err(Error::Config)?,
+            )),
+        };
+        let set = ranker::Settings {
+            post_min: r.post_min,
+            concurrent: r.concurrent,
+            log: r.log.clone(),
+        };
+        let rk =
+            Arc::new(ranker::Ranker::new(fw.client.clone(), scorer, set).map_err(Error::Config)?);
         let s = stop.clone();
-        parts.spawn(async move { follower::run(fw, feed, s).await.map_err(Error::Part) });
+        parts.spawn(async move { follower::run(fw, rk, s).await.map_err(Error::Part) });
     }
     if let Some(sc) = config.sender.as_ref().filter(|s| s.enabled) {
         let client = config.client(&sc.credential)?;

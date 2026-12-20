@@ -5,7 +5,9 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use stafet_proto::{
     ChannelPath, EventKind, Id, Principal,
-    api::log::{ChannelsQuery, EventsQuery, MessagesQuery, PostMessage, PutChannelSettings},
+    api::log::{
+        ChannelsQuery, EventsQuery, JoinPolicy, MessagesQuery, PostMessage, PutChannelSettings,
+    },
 };
 
 use crate::{
@@ -89,10 +91,14 @@ pub struct Channels {
 
 #[derive(Subcommand)]
 pub enum ChannelCmd {
-    /// Set who answers for a channel, and how long a task may wait to start.
-    #[command(
-        after_help = "example:\n  stafet channel set web --person user:ada --start-deadline 5m"
-    )]
+    /// Show a channel's settings, as they apply to it, and its members.
+    #[command(after_help = "example:\n  stafet channel show swarms/acme-v2")]
+    Show { channel: ChannelPath },
+    /// Change a channel's settings. A setting left out keeps its value.
+    #[command(after_help = "examples:
+  stafet channel set web --person user:ada --start-deadline 5m
+  stafet channel set swarms/acme-v2 --poster agent:lead --join open \\
+    --description \"Build acme-cart v2. Work in your own worktree.\"")]
     Set {
         channel: ChannelPath,
         /// Who gets tasks nobody else takes.
@@ -101,7 +107,82 @@ pub enum ChannelCmd {
         /// How long an assigned task may wait to be claimed.
         #[arg(long, value_parser = input::parse_duration)]
         start_deadline: Option<u64>,
+        /// Who alone may start threads and tasks here; anyone else only
+        /// replies. Repeat for more; --poster none lets anyone who may post.
+        #[arg(long = "poster", value_name = "PRINCIPAL")]
+        posters: Vec<String>,
+        /// What the channel is for: shown with each task claimed here.
+        /// "" clears it.
+        #[arg(long)]
+        description: Option<String>,
+        /// Who may join agents: "closed" (the channel's manager, with the
+        /// agent's owner) or "open" (the agent's owner or its runner).
+        #[arg(long, value_parser = ["open", "closed"])]
+        join: Option<String>,
+        /// How open tasks (no `--for`) reach agents: "offers" (Stafet
+        /// offers each to the agents that fit it best) or "queue" (any
+        /// joined agent takes the oldest ready one as soon as it asks: for
+        /// a swarm of workers that can each do any task).
+        #[arg(long, value_parser = ["offers", "queue"])]
+        dispatch: Option<String>,
+        /// The most agents Stafet offers an open task to at first, 1 to 50
+        /// (the default is 5). A wave stops sooner once the scores add up.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50))]
+        wave1_max: Option<u32>,
     },
+}
+
+/// Join an agent to a channel: it reads the channel, and the channel's
+/// posters may give it work. Run by the agent's owner or its runner.
+#[derive(Args)]
+#[command(after_help = "example:\n  stafet join swarms/acme-v2 agent:pricing")]
+pub struct Join {
+    /// The channel, by path or by its stafet:// address.
+    channel: String,
+    /// The agent; the signed-in one when left out.
+    agent: Option<Principal>,
+}
+
+/// A channel path from a path or a `stafet://host/channel` address.
+fn channel_of(s: &str) -> Result<ChannelPath> {
+    let path = match s.strip_prefix("stafet://") {
+        Some(rest) => rest.split_once('/').map_or("", |(_, p)| p),
+        None => s.trim_start_matches('#'),
+    };
+    path.parse()
+        .map_err(|e| Fail::misuse(format!("{s:?} is not a channel: {e}")))
+}
+
+pub async fn join(ctx: &Ctx, j: Join) -> Result<()> {
+    let channel = channel_of(&j.channel)?;
+    let c = ctx.client()?;
+    let agent = match j.agent {
+        Some(a) => a,
+        None => c.auth().whoami().await.doing("find who you are")?.principal,
+    };
+    let m = c
+        .log()
+        .join(&channel, &agent)
+        .await
+        .doing("join the agent to the channel")?;
+    let s = c.log().settings(&channel).await.ok();
+    if ctx.out.json {
+        ctx.out
+            .doc(&json!({ "member": m, "channel": channel, "settings": s }));
+        return Ok(());
+    }
+    println!("joined  {}  #{channel}", m.agent);
+    if let Some(s) = s {
+        if !s.posters.is_empty() {
+            let p: Vec<String> = s.posters.iter().map(ToString::to_string).collect();
+            println!("takes work from  {}", p.join(", "));
+        }
+        if let Some(d) = s.description {
+            println!();
+            println!("{d}");
+        }
+    }
+    Ok(())
 }
 
 fn message(
@@ -143,7 +224,7 @@ pub async fn post(ctx: &Ctx, a: Post) -> Result<()> {
 pub async fn reply(ctx: &Ctx, a: Reply) -> Result<()> {
     let text = input::text(a.text, "text")?;
     // A thread this machine holds a claim on is answered as its agent.
-    let c = ctx.holder_or_self(&a.thread)?;
+    let c = ctx.reader(&a.thread).await?;
     let root = c.log().message(&a.thread).await.doing("find the thread")?;
     let m = message(text, &a.labels, a.data.as_ref(), Some(root.thread))?;
     let posted = c.log().post(&root.channel, &m).await.doing("reply")?;
@@ -157,7 +238,7 @@ pub async fn reply(ctx: &Ctx, a: Reply) -> Result<()> {
 
 pub async fn read(ctx: &Ctx, a: Read) -> Result<()> {
     if let Ok(id) = a.what.parse::<Id>() {
-        let c = ctx.holder_or_self(&id)?;
+        let c = ctx.reader(&id).await?;
         let root = c.log().message(&id).await.doing("read the thread")?;
         let t = c
             .log()
@@ -270,35 +351,348 @@ pub async fn channels(ctx: &Ctx, a: Channels) -> Result<()> {
 }
 
 pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
-    let ChannelCmd::Set {
-        channel,
-        person,
-        start_deadline,
-    } = c;
-    if person.is_none() && start_deadline.is_none() {
-        return Err(Fail::misuse("set --person, --start-deadline, or both"));
-    }
-    let s = PutChannelSettings {
-        person,
-        start_deadline,
+    let client = ctx.client()?;
+    let (channel, got, members) = match c {
+        ChannelCmd::Show { channel } => {
+            let got = client
+                .log()
+                .settings(&channel)
+                .await
+                .doing("read the channel's settings")?;
+            let members = client
+                .log()
+                .members(&channel)
+                .await
+                .doing("read the channel's members")?
+                .members;
+            (channel, got, Some(members))
+        }
+        ChannelCmd::Set {
+            channel,
+            person,
+            start_deadline,
+            posters,
+            description,
+            join,
+            dispatch,
+            wave1_max,
+        } => {
+            if person.is_none()
+                && start_deadline.is_none()
+                && posters.is_empty()
+                && description.is_none()
+                && join.is_none()
+                && dispatch.is_none()
+                && wave1_max.is_none()
+            {
+                return Err(Fail::misuse(
+                    "set at least one of --person, --start-deadline, --poster, --description, --join, --dispatch, --wave1-max",
+                ));
+            }
+            // Person and the deadline are sent whole, so keep what's there.
+            let now = client
+                .log()
+                .settings(&channel)
+                .await
+                .doing("read the channel's settings")?;
+            let posters = match posters.as_slice() {
+                [] => None,
+                [n] if n == "none" => Some(vec![]),
+                ps => Some(
+                    ps.iter()
+                        .map(|p| p.parse())
+                        .collect::<std::result::Result<Vec<Principal>, _>>()
+                        .map_err(|e| Fail::misuse(format!("--poster: {e}")))?,
+                ),
+            };
+            let s = PutChannelSettings {
+                person: person.or(now.person),
+                start_deadline: start_deadline.or(Some(now.start_deadline)),
+                posters,
+                description,
+                join: join.map(|j| match j.as_str() {
+                    "open" => JoinPolicy::Open,
+                    _ => JoinPolicy::Closed,
+                }),
+                dispatch: dispatch.map(|d| match d.as_str() {
+                    "queue" => stafet_proto::api::log::Dispatch::Queue,
+                    _ => stafet_proto::api::log::Dispatch::Offers,
+                }),
+                wave1_max,
+            };
+            let got = client
+                .log()
+                .put_settings(&channel, &s)
+                .await
+                .doing("change the channel's settings")?;
+            (channel, got, None)
+        }
     };
-    let got = ctx
-        .client()?
-        .log()
-        .put_settings(&channel, &s)
-        .await
-        .doing("change the channel's settings")?;
+    let u = client.url();
+    let host = match u.port() {
+        Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
+        None => u.host_str().unwrap_or("").to_owned(),
+    };
     if ctx.out.json {
-        ctx.out.doc(&json!({ "channel": channel, "settings": got }));
+        ctx.out.doc(&json!({
+            "channel": channel,
+            "address": format!("stafet://{host}/{channel}"),
+            "settings": got,
+            "members": members,
+        }));
         return Ok(());
     }
-    pairs(&[
+    let none = || "none".to_owned();
+    let posters: Vec<String> = got.posters.iter().map(ToString::to_string).collect();
+    let mut rows = vec![
         ("channel", channel.to_string()),
-        (
-            "person",
-            got.person.map_or_else(|| "none".into(), |p| p.to_string()),
-        ),
+        ("address", format!("stafet://{host}/{channel}")),
+        ("person", got.person.map_or_else(none, |p| p.to_string())),
         ("start deadline", span(got.start_deadline)),
+        (
+            "posters",
+            if posters.is_empty() {
+                "anyone who may post".into()
+            } else {
+                posters.join(", ")
+            },
+        ),
+        ("join", got.join.as_str().into()),
+        ("dispatch", got.dispatch.as_str().into()),
+        ("first wave", format!("{} agents at most", got.wave1_max)),
+    ];
+    if let Some(members) = members {
+        let m: Vec<String> = members.iter().map(|m| m.agent.to_string()).collect();
+        rows.push(("members", if m.is_empty() { none() } else { m.join(", ") }));
+    }
+    pairs(&rows);
+    if let Some(d) = got.description {
+        println!();
+        println!("{d}");
+    }
+    Ok(())
+}
+
+/// An agent's For You feed: tasks offered to it, then posts that may
+/// change its work, urgent first.
+#[derive(Args)]
+#[command(after_help = "example:\n  stafet feed agent:web/fixer --all")]
+pub struct Feed {
+    /// The agent; the signed-in one when left out.
+    agent: Option<Principal>,
+    /// Read items too.
+    #[arg(long)]
+    all: bool,
+    /// Wait up to this long (`90s`, `2m`) for something to arrive, and
+    /// return as soon as it does.
+    #[arg(long, value_parser = crate::input::parse_duration)]
+    wait: Option<u64>,
+}
+
+/// The longest one request waits; a longer `--wait` asks again.
+const FEED_WAIT_STEP: u64 = 60;
+
+/// Unread posts about a task this machine holds a claim on, shown whole on
+/// stderr and marked read. Quiet on any failure: it is a courtesy.
+pub async fn held_posts(ctx: &Ctx) {
+    let claims = crate::state::Claim::all();
+    let Some(first) = claims.first() else {
+        return;
+    };
+    let Ok(c) = ctx.client() else {
+        return;
+    };
+    let q = stafet_proto::api::route::FeedQuery::default();
+    let Ok(f) = c.route().feed(&first.agent, &q).await else {
+        return;
+    };
+    let held: Vec<_> = claims.iter().map(|c| c.task).collect();
+    let new: Vec<_> = f
+        .items
+        .iter()
+        .filter(|i| {
+            i.id > 0
+                && i.state == stafet_proto::api::route::ItemState::Unread
+                && i.about.is_some_and(|a| held.contains(&a))
+        })
+        .collect();
+    for i in &new {
+        if c.route().read(i.id).await.is_err() {
+            return;
+        }
+    }
+    for i in new {
+        eprintln!(
+            "\nnew post about {}, the task you hold: {}  #{}  {}",
+            i.about.map(|a| a.to_string()).unwrap_or_default(),
+            i.item,
+            i.channel,
+            i.author
+        );
+        let text = if i.text.is_empty() { &i.line } else { &i.text };
+        for l in text.lines() {
+            eprintln!("    {l}");
+        }
+        match i.standing() {
+            Some(s) => eprintln!("  note: {s}"),
+            None => eprintln!("  if it changes the work, change it before you complete"),
+        }
+    }
+}
+
+pub async fn feed(ctx: &Ctx, a: Feed) -> Result<()> {
+    let c = ctx.client()?;
+    let me = c.auth().whoami().await.doing("ask who this is")?.principal;
+    let agent = a.agent.unwrap_or_else(|| me.clone());
+    let mut q = stafet_proto::api::route::FeedQuery {
+        all: a.all,
+        ..Default::default()
+    };
+    let end = a
+        .wait
+        .map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s));
+    let f = loop {
+        let left = end.map_or(0, |e| {
+            e.saturating_duration_since(std::time::Instant::now())
+                .as_secs_f64()
+                .ceil() as u64
+        });
+        q.wait = Some(left.min(FEED_WAIT_STEP));
+        let route = c.route();
+        let f = tokio::select! {
+            r = route.feed(&agent, &q) => r.doing("read the feed")?,
+            _ = tokio::signal::ctrl_c() => return Err(crate::fail::Fail::interrupted()),
+        };
+        if !f.items.is_empty() || left <= FEED_WAIT_STEP {
+            break f;
+        }
+    };
+    // An agent reading its own feed has read what it was shown; someone
+    // looking at another's feed leaves it as it was.
+    if agent == me {
+        for i in f
+            .items
+            .iter()
+            .filter(|i| i.id > 0 && i.state == stafet_proto::api::route::ItemState::Unread)
+        {
+            c.route().read(i.id).await.doing("mark an item read")?;
+        }
+    }
+    if ctx.out.json {
+        ctx.out.doc(&f);
+        return Ok(());
+    }
+    if f.items.is_empty() {
+        match a.wait {
+            Some(s) => println!("nothing for {agent} in {}", crate::out::span(s)),
+            None => println!("nothing for {agent}"),
+        }
+        return Ok(());
+    }
+    for (n, i) in f.items.iter().enumerate() {
+        let kind = format!("{:?}", i.kind).to_lowercase();
+        let urgent = match i.urgency {
+            stafet_proto::api::route::Urgency::Urgent => "  urgent",
+            stafet_proto::api::route::Urgency::Routine => "",
+        };
+        if n > 0 {
+            println!();
+        }
+        println!(
+            "{}  {kind}{urgent}  {:.2}  #{}  {}",
+            i.item, i.score, i.channel, i.author
+        );
+        let text = if i.text.is_empty() { &i.line } else { &i.text };
+        for l in text.lines() {
+            println!("    {l}");
+        }
+        if let Some(s) = i.standing() {
+            println!("  note: {s}");
+        }
+    }
+    Ok(())
+}
+
+/// Show or set the scorer's limits, which every ranker copy keeps to.
+#[derive(Subcommand)]
+pub enum BudgetCmd {
+    /// The limits in force, what is left, and today's spend.
+    Show,
+    /// Set the limits on the board (admins). A limit left out is none;
+    /// without --tokens-per-minute nothing is scored.
+    #[command(
+        after_help = "example:\n  stafet budget set --tokens-per-minute 45000 --requests-per-second 200 --tokens-per-day 5000000"
+    )]
+    Set {
+        #[arg(long)]
+        tokens_per_minute: Option<u64>,
+        #[arg(long)]
+        requests_per_second: Option<u64>,
+        #[arg(long)]
+        tokens_per_day: Option<u64>,
+    },
+}
+
+pub async fn budget(ctx: &Ctx, cmd: Option<BudgetCmd>) -> Result<()> {
+    use stafet_proto::api::route::{BudgetFrom, ScorerBudget};
+    let c = ctx.client()?;
+    let s = match cmd.unwrap_or(BudgetCmd::Show) {
+        BudgetCmd::Show => c
+            .route()
+            .budget_status()
+            .await
+            .doing("read the scorer's budget")?,
+        BudgetCmd::Set {
+            tokens_per_minute,
+            requests_per_second,
+            tokens_per_day,
+        } => c
+            .route()
+            .set_budget(&ScorerBudget {
+                tokens_per_minute,
+                requests_per_second,
+                tokens_per_day,
+            })
+            .await
+            .doing("set the scorer's budget")?,
+    };
+    if ctx.out.json {
+        ctx.out.doc(&s);
+        return Ok(());
+    }
+    let n = |v: Option<u64>| v.map_or("no limit".to_owned(), |v| v.to_string());
+    let from = match s.from {
+        BudgetFrom::Board => "set on the board",
+        BudgetFrom::Env => "from STAFET_SCORER_* in the server's environment",
+        BudgetFrom::Unset => "not set: nothing is scored",
+    };
+    let lanes = s
+        .lanes
+        .iter()
+        .map(|l| {
+            let name = format!("{:?}", l.lane).to_lowercase();
+            format!("{name} {:.0}/{:.0}", l.tokens, l.size)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    pairs(&[
+        ("budget", from.to_owned()),
+        (
+            "tokens a minute",
+            s.settings
+                .tokens_per_minute
+                .map_or("none".to_owned(), |v| v.to_string()),
+        ),
+        ("requests a second", n(s.settings.requests_per_second)),
+        ("tokens a day", n(s.settings.tokens_per_day)),
+        ("left now", lanes),
+        (
+            "today",
+            format!(
+                "{:.0} tokens, {} requests ({} UTC)",
+                s.tokens_today, s.requests_today, s.day
+            ),
+        ),
     ]);
     Ok(())
 }

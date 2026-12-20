@@ -1,0 +1,29 @@
+{
+  "people": ["user:nina", "user:omar", "user:kai", "user:hana", "user:maya", "user:lena", "user:priya"],
+  "agents": [
+    {"name": "pricing-agent", "real": true, "about": "Owns acme_cart/pricing.py: line totals, discount codes and bulk pricing rules. Fixes pricing bugs and builds pricing features, with tests."},
+    {"name": "tax-agent", "real": true, "about": "Owns acme_cart/tax.py: sales-tax rates by US state and how tax is rounded."},
+    {"name": "inventory-agent", "real": true, "about": "Owns acme_cart/inventory.py: stock on hand, reservations and releases."},
+    {"name": "money-agent", "real": true, "about": "Owns acme_cart/money.py: how amounts and currencies are shown to shoppers: symbols, separators, minor units."},
+    {"name": "docs-agent", "real": true, "about": "Writes and fixes the acme-cart README and its usage examples, and keeps the examples runnable."},
+    {"name": "mobile-dev", "real": false, "about": "Builds the acme iOS and Android shopping apps: screens, push notifications, app store releases."},
+    {"name": "security-scanner", "real": false, "about": "Scans dependencies and code for vulnerabilities and rotates leaked secrets."},
+    {"name": "data-analyst", "real": false, "about": "Answers business questions with SQL over the orders warehouse and builds dashboards."}
+  ],
+  "tasks": [
+    {"key": "T1", "author": "user:nina", "channel": "shop", "text": "Discount codes come out a cent high. Three mugs at $9.99 with a 15% code should be $25.47, but we charge $25.48. The discount itself should be rounded half-up to the cent, not cut off."},
+    {"key": "T2", "author": "user:omar", "channel": "shop", "text": "A customer in California was charged $72.50 in tax on a $100 order. California's sales tax rate is 7.25%."},
+    {"key": "T6", "author": "user:maya", "channel": "shop", "text": "New pricing rule from finance: buying 10 or more of the same item gets 10% off that line. Round the discount half-up to the cent, like discount codes."},
+    {"key": "T4", "author": "user:kai", "channel": "shop", "text": "We sold 4 mugs when we only had 3: reserving more than is on hand just takes the count negative. A reservation larger than the available stock, including an item we have never stocked, must fail with OutOfStock and leave the count unchanged."},
+    {"key": "T8", "author": "user:priya", "channel": "general", "text": "Can someone approve my travel expense report from the offsite before Friday? It is in the finance tool."},
+    {"key": "T5", "author": "user:hana", "channel": "shop", "text": "Japanese shoppers see ¥1200.00 for a ¥120,000 item: yen has no cents, and the amount is already in yen. Big US prices also show $1234.56 instead of $1,234.56. Use thousands separators, and show yen without decimals."},
+    {"key": "T3", "author": "user:omar", "channel": "shop", "text": "We start shipping to Washington state on Monday. Please add it at 6.5% sales tax; the other states stay as they are."},
+    {"key": "T7", "author": "user:lena", "channel": "shop", "text": "The README has no examples. Add a short usage section people can paste from, written as doctests that pass with `python3 -m doctest README.md`, showing at least money formatting and a percent discount code."}
+  ],
+  "posts": [
+    {"key": "SYNC", "author": "user:omar", "channel": "shop", "at": 120, "text": "FYI the warehouse inventory sync is paused until tomorrow, so stock counts in staging may look stale. Nothing to change, just do not trust staging counts today.", "expect": ["inventory-agent"]},
+    {"key": "PIZZA", "author": "user:kai", "channel": "general", "at": 150, "text": "Pizza is in the kitchen, come grab some before it is gone.", "expect": []},
+    {"key": "RETRO", "author": "user:hana", "channel": "general", "at": 200, "text": "Retro moves to 4pm tomorrow, same room.", "expect": []},
+    {"key": "CHANGE", "author": "user:maya", "channel": "shop", "after_claimed": "T6", "text": "Correction from finance on the bulk pricing rule I posted earlier: the threshold is 12 units, not 10. Still 10% off that line, still rounded half-up. Sorry for the churn.", "expect": ["pricing-agent"], "maybe": ["docs-agent"]}
+  ]
+}

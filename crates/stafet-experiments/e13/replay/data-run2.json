@@ -1,0 +1,1695 @@
+{
+ "end": 382.6,
+ "lanes": [
+  {
+   "name": "orchestrator",
+   "role": "orchestrator",
+   "model": "Sonnet",
+   "about": "Orchestrator for acme-cart v2. Breaks the v2 spec into tasks, posts them for the module owners, reviews each result against the spec, and posts fixes. Owns the v2 plan and its requirements; does not write product code."
+  },
+  {
+   "name": "pricing-agent",
+   "role": "worker",
+   "model": "Haiku",
+   "about": "Owns acme_cart/pricing.py: line totals, bulk pricing, discount and coupon codes. Builds and fixes pricing features, with tests."
+  },
+  {
+   "name": "tax-agent",
+   "role": "worker",
+   "model": "Haiku",
+   "about": "Owns acme_cart/tax.py: sales-tax rates by US state, what tax is charged on, and how it is rounded."
+  },
+  {
+   "name": "inventory-agent",
+   "role": "worker",
+   "model": "Haiku",
+   "about": "Owns acme_cart/inventory.py: stock on hand, reservations and releases."
+  },
+  {
+   "name": "money-agent",
+   "role": "worker",
+   "model": "Haiku",
+   "about": "Owns acme_cart/money.py: how amounts and currencies are shown to shoppers: symbols, separators, minor units."
+  },
+  {
+   "name": "shipping-agent",
+   "role": "worker",
+   "model": "Haiku",
+   "about": "Owns shipping: shipping costs by order amount and region, free-shipping rules, and the checkout flow that puts prices, tax, shipping and stock together."
+  },
+  {
+   "name": "docs-agent",
+   "role": "worker",
+   "model": "Haiku",
+   "about": "Writes and fixes the acme-cart README and its usage examples, and keeps the examples runnable as doctests."
+  },
+  {
+   "name": "mobile-dev",
+   "role": "decoy",
+   "model": "no model",
+   "about": "Builds the acme iOS and Android shopping apps: screens, push notifications, app store releases."
+  },
+  {
+   "name": "security-scanner",
+   "role": "decoy",
+   "model": "no model",
+   "about": "Scans dependencies and code for vulnerabilities and rotates leaked secrets."
+  },
+  {
+   "name": "data-analyst",
+   "role": "decoy",
+   "model": "no model",
+   "about": "Answers business questions with SQL over the orders warehouse and builds dashboards."
+  }
+ ],
+ "people": [
+  "nina",
+  "omar",
+  "kai",
+  "maya",
+  "lena"
+ ],
+ "tasks": [
+  {
+   "id": "msg_01a28fd7fa0e72d5b2b91658a0a7cdb1",
+   "n": 1,
+   "author": "orchestrator",
+   "created": -4.6,
+   "assignee": "open",
+   "text": "In acme_cart/pricing.py add apply_coupon(total_cents, code) -> discount in cents (integer cents; reuse _percent_half_up). SAVE10: 10% of total, rounded half up. FLAT5: 500 but never more than total. Codes case-insensitive (\"save10\" works). Any other code raises pricing.UnknownCoupon, a class you define as subclass of KeyError. Keep existing functions. Add tests in tests/test_pricing.py (unittest): SAVE10 on 2997 -> 300 (rounds half up; also 5 -> 1), FLAT5 on 10000 -> 500, FLAT5 on 300 -> 300, lowercase code, unknown code raises UnknownCoupon and KeyError. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": -4.22,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "pricing-agent",
+       "score": 0.984,
+       "wave": 1
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "shipping-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "pricing-agent",
+     "t": -4.21
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 11.72,
+    "by": "pricing-agent",
+    "text": "Added apply_coupon(total_cents, code) and UnknownCoupon(KeyError) to acme_cart/pricing.py; SAVE10 reuses _percent_half_up, FLAT5 caps at total, codes case-insensitive. New tests/test_pricing.py covers the cases asked for. Suite: 20 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "In acme_cart/pricing.py add apply_coupon(total_cents, code) -> discount in cents (integer cents; reuse _percen"
+  },
+  {
+   "id": "msg_01a28fd7faa67565b454a89eca33abbe",
+   "n": 2,
+   "author": "orchestrator",
+   "created": -4.45,
+   "assignee": "open",
+   "text": "In acme_cart/tax.py add Oregon \"OR\" (no sales tax, rate 0) and Illinois \"IL\" (6.25%) to RATES. Make sales_tax round half up to the cent using integer math (not float/banker rounding): 6.25% of 1000 is 63, IL of 10000 is 625, OR of anything is 0. Unknown region still raises UnknownRegion. Keep existing states CA 7.25%, NY 4%, TX 6.25%, WA 6.5% (existing tests must still pass; e.g. CA 10000 -> 725). Add tests in tests/test_tax.py (unittest) covering IL, OR, the 1000 -> 63 rounding, and unknown region. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": -3.84,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "tax-agent",
+       "score": 0.983,
+       "wave": 1
+      },
+      {
+       "agent": "shipping-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "tax-agent",
+     "t": -3.84
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 15.28,
+    "by": "tax-agent",
+    "text": "Added IL (625 bp) and OR (0) to RATES; RATES now in integer basis points (CA 725, NY 400, TX 625, WA 650), and sales_tax rounds half up with (amount*bp + 5000) // 10000. Unknown region still raises UnknownRegion. New tests/test_tax.py covers IL, OR, the 1000 -> 63 rounding, NY rounding, and unknown region. python3 -m unittest discover -s tests: 30 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "In acme_cart/tax.py add Oregon \"OR\" (no sales tax, rate 0) and Illinois \"IL\" (6.25%) to RATES. Make sales_tax "
+  },
+  {
+   "id": "msg_01a28fd7fb3b713a80a9fd370f55dd0f",
+   "n": 3,
+   "author": "orchestrator",
+   "created": -4.3,
+   "assignee": "open",
+   "text": "In acme_cart/inventory.py add to class Inventory: reserve_all(lines) where lines is a list of (sku, qty) pairs: all or nothing. Quantities of a repeated sku add up (e.g. [(\"mug\",2),(\"mug\",2)] needs 4 mugs). If any sku is short raise OutOfStock and change nothing (stock unchanged). Also release_all(lines) which puts them all back (repeated skus add up). Keep existing methods. Add tests in tests/test_inventory.py (unittest): success, short sku leaves stock unchanged, repeated sku summed, unknown sku is short, release_all restores. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": -3.68,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "inventory-agent",
+       "score": 0.985,
+       "wave": 1
+      },
+      {
+       "agent": "shipping-agent",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "inventory-agent",
+     "t": -3.67
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 13.63,
+    "by": "inventory-agent",
+    "text": "Added Inventory.reserve_all(lines) (all or nothing, repeated skus summed, unknown sku counts as short, stock unchanged on OutOfStock) and release_all(lines) (puts each line back, repeats summed) in acme_cart/inventory.py; existing methods kept. New tests/test_inventory.py covers success, short sku unchanged, repeated sku summed, unknown sku short, release_all restores. python3 -m unittest discover -s tests: 26 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "In acme_cart/inventory.py add to class Inventory: reserve_all(lines) where lines is a list of (sku, qty) pairs"
+  },
+  {
+   "id": "msg_01a28fd7fbd373828f2d30134753cef0",
+   "n": 4,
+   "author": "orchestrator",
+   "created": -4.15,
+   "assignee": "open",
+   "text": "In acme_cart/money.py make format_money(amount, \"EUR\") write euros the European way: 123456 -> \"€1.234,56\" (dot between thousands, comma before cents), 5 -> \"€0,05\", negative -350 -> \"-€3,50\", 100000000 -> \"€1.000.000,00\". USD (\"$1,234.56\") and JPY (\"¥120,000\") must stay exactly as they are. Add tests in tests/test_money.py (unittest) for EUR positive, small, negative, millions, plus USD and JPY unchanged. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": -3.16,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "money-agent",
+       "score": 0.982,
+       "wave": 1
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.004,
+       "wave": 2
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "shipping-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "money-agent",
+     "t": -3.15
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 10.77,
+    "by": "money-agent",
+    "text": "money.py: EUR now uses dot thousands and comma decimals (123456 -> €1.234,56, 5 -> €0,05, -350 -> -€3,50, 100000000 -> €1.000.000,00). USD and JPY unchanged. Added tests/test_money.py (EUR positive, small, negative, millions; USD and JPY unchanged). python3 -m unittest discover -s tests: 15 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "In acme_cart/money.py make format_money(amount, \"EUR\") write euros the European way: 123456 -> \"€1.234,56\" (do"
+  },
+  {
+   "id": "msg_01a28fd7fc73752ca64d60d2810edb0d",
+   "n": 5,
+   "author": "orchestrator",
+   "created": -3.99,
+   "assignee": "open",
+   "text": "Create acme_cart/shipping.py with shipping_cost(amount_cents, region) -> int cents: 0 when amount_cents >= 5000; otherwise 599. Regions \"AK\" and \"HI\" always cost 1499, even at or above 5000. Add tests in tests/test_shipping.py (unittest): 4999 -> 599, 5000 -> 0, 0 -> 599, AK at 100 and 9000 -> 1499, HI -> 1499. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": -3.14,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "shipping-agent",
+       "score": 0.972,
+       "wave": 1
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.006,
+       "wave": 2
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "shipping-agent",
+     "t": -3.14
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 9.13,
+    "by": "shipping-agent",
+    "text": "Added acme_cart/shipping.py with shipping_cost(amount_cents, region): AK and HI always 1499; otherwise 0 at 5000 and above, 599 below. Added tests/test_shipping.py covering 4999, 5000, 0, AK at 100 and 9000, HI at 9000 and 100. python3 -m unittest discover -s tests: 9 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "Create acme_cart/shipping.py with shipping_cost(amount_cents, region) -> int cents: 0 when amount_cents >= 500"
+  },
+  {
+   "id": "msg_01a28fd838ed701c82af8c6fdaca2ee1",
+   "n": 6,
+   "author": "orchestrator",
+   "created": 11.5,
+   "assignee": "open",
+   "text": "Create acme_cart/checkout.py with checkout(cart, region, inventory, coupon=None, currency=\"USD\") -> dict. cart is a list of (sku, unit_price_cents, qty) lines; inventory is an inventory.Inventory. Use pricing.line_total, pricing.apply_coupon, shipping.shipping_cost, tax.sales_tax, inventory.reserve_all, money.format_money (all now exist). Returned dict keys (ints, cents): subtotal = sum of pricing.line_total over lines; discount = apply_coupon(subtotal, coupon), 0 if coupon is None; shipping = shipping_cost(subtotal - discount, region); tax = sales_tax(subtotal - discount, region) (shipping NOT taxed); total = subtotal - discount + shipping + tax; receipt = str: one line per cart line \"<sku> x<qty>  <line total>\" (two spaces), then \"Discount  -<discount>\" only if discount > 0, then \"Shipping  <shipping>\", \"Tax  <tax>\", \"Total  <total>\", joined by newlines; every amount formatted with money.format_money(amount, currency). Example: cart [(\"mug\",1000,2)], region \"OR\", inventory Inventory({\"mug\":5}), coupon \"FLAT5\" -> subtotal 2000, discount 500, shipping 599, tax 0, total 2099. ORDER: compute everything first (unknown region -> tax.UnknownRegion, unknown coupon -> pricing.UnknownCoupon), and only then call inventory.reserve_all(lines as (sku, qty)); any failure, including OutOfStock, must leave the inventory unchanged. Add tests in tests/test_checkout.py (unittest): the example, receipt text exactly, no coupon, EUR receipt, AK shipping, free shipping threshold applied after discount, and that unknown region / unknown coupon / short stock raise and leave stock unchanged. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": 15.65,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "shipping-agent",
+       "score": 0.941,
+       "wave": 1
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.014,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.008,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.006,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.005,
+       "wave": 2
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.004,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.002,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "shipping-agent",
+     "t": 15.66
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 50.94,
+    "by": "shipping-agent",
+    "text": "Added acme_cart/checkout.py: checkout(cart, region, inv, coupon=None, currency='USD') computes subtotal, coupon discount, shipping and tax on the discounted amount, the total and the receipt, then calls inv.reserve_all last, so a failure leaves stock unchanged. Added tests/test_checkout.py: the FLAT5 example and its receipt, no-coupon receipt, EUR receipt, free shipping after discount, tax base excludes shipping, and unknown region, unknown coupon and short stock each raise with stock unchanged. Suite: 39 tests OK. Not covered: AK shipping through checkout. tax.RATES has no AK, so checkout('AK') raises UnknownRegion; the AK test was dropped. Open: user:maya's feed post says free shipping starts at 7500 cents, not 5000. I did not change shipping.py since the orchestrator decides; the threshold is still 5000."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [
+    "msg_01a28fd7fa0e72d5b2b91658a0a7cdb1",
+    "msg_01a28fd7faa67565b454a89eca33abbe",
+    "msg_01a28fd7fb3b713a80a9fd370f55dd0f",
+    "msg_01a28fd7fbd373828f2d30134753cef0",
+    "msg_01a28fd7fc73752ca64d60d2810edb0d"
+   ],
+   "title": "Create acme_cart/checkout.py with checkout(cart, region, inventory, coupon=None, currency=\"USD\") -> dict. cart"
+  },
+  {
+   "id": "msg_01a28fd84d2472da9eeaf66fbe19dfa2",
+   "n": 7,
+   "author": "orchestrator",
+   "created": 16.67,
+   "assignee": "open",
+   "text": "In README.md add a \"## Checkout\" section with (1) a doctest of acme_cart.checkout.checkout that passes under python3 -m doctest README.md, and (2) the list of coupon codes: SAVE10 (10% off the total, rounded half up) and FLAT5 (500 cents off, never more than the total); codes are case-insensitive. Keep the existing Usage doctest. Example to use (verify output by running it): from acme_cart.checkout import checkout; from acme_cart.inventory import Inventory; inv = Inventory({\"mug\": 5}); r = checkout([(\"mug\", 1000, 2)], \"OR\", inv, coupon=\"FLAT5\"); r[\"total\"] -> 2099; print(r[\"receipt\"]) shows the receipt; inv.available(\"mug\") -> 3. Run python3 -m doctest README.md and the unittest suite: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": 51.56,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "docs-agent",
+       "score": 0.943,
+       "wave": 1
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.018,
+       "wave": 2
+      },
+      {
+       "agent": "shipping-agent",
+       "score": 0.016,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "docs-agent",
+     "t": 51.56
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 74.35,
+    "by": "docs-agent",
+    "text": "Added a ## Checkout section to README.md: a doctest of checkout (total 2099, receipt, inventory 3) and the SAVE10 and FLAT5 coupon list, case-insensitive. Existing Usage doctest kept. python3 -m doctest README.md passes; unittest discover: 39 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [
+    "msg_01a28fd838ed701c82af8c6fdaca2ee1"
+   ],
+   "title": "In README.md add a \"## Checkout\" section with (1) a doctest of acme_cart.checkout.checkout that passes under p"
+  },
+  {
+   "id": "msg_01a28fd93ec5707089b01ac4a4952fda",
+   "n": 8,
+   "author": "orchestrator",
+   "created": 78.53,
+   "assignee": "shipping-agent",
+   "text": "CHANGE from finance (supersedes earlier spec): free shipping now starts at 7500 cents ($75.00), not 5000. In acme_cart/shipping.py shipping_cost(amount_cents, region): 0 when amount_cents >= 7500, otherwise 599; AK and HI still always 1499. Update tests/test_shipping.py (7499 -> 599, 7500 -> 0, 5000 -> 599 now, AK/HI unchanged) and any test in tests/test_checkout.py that relied on the 5000 threshold (e.g. free shipping after discount must now use 7500). Run: python3 -m unittest discover -s tests",
+   "offers": [],
+   "claims": [
+    {
+     "agent": "shipping-agent",
+     "t": 78.54
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 96.29,
+    "by": "shipping-agent",
+    "text": "Free shipping threshold is now 7500 in acme_cart/shipping.py (FREE_SHIPPING_MIN_CENTS); AK and HI still 1499. tests/test_shipping.py: 7499 and 5000 -> 599, 7500 -> 0, AK and HI unchanged. tests/test_checkout.py free-shipping test now uses 8000 subtotal: SAVE10 leaves 7200 -> 599, no coupon -> 0. Suite: 41 tests OK. Still open from the earlier checkout task: checkout('AK') raises UnknownRegion because tax.RATES has no AK, so the AK checkout path is untested."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "CHANGE from finance (supersedes earlier spec): free shipping now starts at 7500 cents ($75.00), not 5000. In a"
+  },
+  {
+   "id": "msg_01a28fd93fb873fca4b0a1ebab5b79f9",
+   "n": 9,
+   "author": "orchestrator",
+   "created": 78.77,
+   "assignee": "tax-agent",
+   "text": "In acme_cart/tax.py add Alaska \"AK\" (rate 0, no state sales tax) and Hawaii \"HI\" (4%, general excise tax) to RATES so checkout works for the AK/HI shipping regions; same integer half-up rounding as the other states. Add tests in tests/test_tax.py: AK of 10000 -> 0, HI of 10000 -> 400, HI of 1000 -> 40. Run: python3 -m unittest discover -s tests",
+   "offers": [],
+   "claims": [
+    {
+     "agent": "tax-agent",
+     "t": 81.33
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 90.27,
+    "by": "tax-agent",
+    "text": "Added AK (0 bp) and HI (400 bp, 4%) to RATES, same integer half-up rounding. tests/test_tax.py now covers AK 10000 -> 0, HI 10000 -> 400, HI 1000 -> 40. python3 -m unittest discover -s tests: 41 tests OK. Note for review: Hawaii's general excise tax is levied on the seller and usually passed through, not a line-item sales tax; the 4% state base rate is used as asked, county surcharges are not included."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "In acme_cart/tax.py add Alaska \"AK\" (rate 0, no state sales tax) and Hawaii \"HI\" (4%, general excise tax) to R"
+  },
+  {
+   "id": "msg_01a28fd94089755a956c6722bdc4d728",
+   "n": 10,
+   "author": "orchestrator",
+   "created": 78.98,
+   "assignee": "open",
+   "text": "NEW from product (nina): gift cards at checkout, in acme_cart/checkout.py. checkout(cart, region, inventory, coupon=None, currency=\"USD\", gift_card=None). A code looks like GIFT-<cents> (GIFT-2000 = 2000 cents = $20.00; parse the digits after \"GIFT-\"). The card pays toward the total, never more than it: add to the returned dict \"gift_card\" = min(card value, total) and \"due\" = total - gift_card. Without a card: gift_card 0, due == total, and NO Gift card or Due lines on the receipt. With a card, the receipt gets, after the Total line, \"Gift card  -<gift_card amount>\" then \"Due  <due>\" (two spaces, amounts via money.format_money in currency). Malformed code (not \"GIFT-\" followed by digits only, e.g. \"GIFT-\", \"GIFT-abc\", \"GIFT--5\", \"XYZ-100\", empty string) raises ValueError, and must raise before reserving anything: stock unchanged. Validate it together with the other checks before inventory.reserve_all. All existing keys and receipt behavior stay. Add tests in tests/test_checkout.py: card smaller than total, card larger than total (gift_card == total, due 0), no card, malformed codes raise ValueError and leave stock unchanged, exact receipt text with a card. Run: python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": 96.67,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "shipping-agent",
+       "score": 0.715,
+       "wave": 1
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.105,
+       "wave": 1
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.024,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.01,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.006,
+       "wave": 2
+      },
+      {
+       "agent": "docs-agent",
+       "score": 0.006,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.005,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.003,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "shipping-agent",
+     "t": 96.68
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 184.7,
+    "by": "shipping-agent",
+    "text": "checkout() takes gift_card=None. GIFT-<digits> codes pay min(card, total): the returned dict adds gift_card and due. Malformed codes (GIFT-, GIFT-abc, GIFT--5, XYZ-100, empty) raise ValueError before reserve_all, so stock is unchanged. With a card the receipt adds 'Gift card  -<amount>' and 'Due  <due>' after Total; without one, no gift lines. Per orchestrator's follow-up, tests/test_checkout.py also covers AK (shipping 1499, tax 0) and HI (shipping 1499, tax 405 = 4.5% of 9000). tax.RATES now has AK and HI, so these pass. Suite: 48 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [
+    "msg_01a28fd93ec5707089b01ac4a4952fda",
+    "msg_01a28fd93fb873fca4b0a1ebab5b79f9"
+   ],
+   "title": "NEW from product (nina): gift cards at checkout, in acme_cart/checkout.py. checkout(cart, region, inventory, c"
+  },
+  {
+   "id": "msg_01a28fd9412670aa9cd49d7748fa62bd",
+   "n": 11,
+   "author": "orchestrator",
+   "created": 79.13,
+   "assignee": "open",
+   "text": "README.md: after the checkout task and the gift card change, update the \"Checkout\" section: document the gift_card argument (code GIFT-<cents>; pays toward the total, never more; result keys gift_card and due; receipt gets \"Gift card  -<amt>\" and \"Due  <due>\" lines after Total) with a passing doctest of a checkout with gift_card=\"GIFT-2000\" (verify output by running it), mention free shipping from $75.00 (7500 cents) except AK/HI at 1499 shipping, keep the coupon codes list (SAVE10, FLAT5) and the earlier doctests. Run python3 -m doctest README.md and python3 -m unittest discover -s tests",
+   "offers": [
+    {
+     "t": 185.14,
+     "by": "gemini-decision-2@cal-1",
+     "offers": [
+      {
+       "agent": "docs-agent",
+       "score": 0.963,
+       "wave": 1
+      },
+      {
+       "agent": "shipping-agent",
+       "score": 0.014,
+       "wave": 2
+      },
+      {
+       "agent": "pricing-agent",
+       "score": 0.005,
+       "wave": 2
+      },
+      {
+       "agent": "data-analyst",
+       "score": 0.003,
+       "wave": 2
+      },
+      {
+       "agent": "money-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "inventory-agent",
+       "score": 0.002,
+       "wave": 2
+      },
+      {
+       "agent": "tax-agent",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "mobile-dev",
+       "score": 0.001,
+       "wave": 2
+      },
+      {
+       "agent": "security-scanner",
+       "score": 0.001,
+       "wave": 2
+      }
+     ]
+    }
+   ],
+   "claims": [
+    {
+     "agent": "docs-agent",
+     "t": 185.15
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 204.26,
+    "by": "docs-agent",
+    "text": "Updated README Checkout section: gift_card argument (GIFT-<cents>, pays toward total, never more; keys gift_card and due; Gift card and Due receipt lines), free shipping from 7500 cents with AK/HI at 1499, coupon list kept, earlier doctests kept, plus a new doctest of checkout with gift_card=GIFT-2000 (total 2099, gift_card 2000, due 99). python3 -m doctest README.md passes; unittest discover: 48 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [
+    "msg_01a28fd94089755a956c6722bdc4d728"
+   ],
+   "title": "README.md: after the checkout task and the gift card change, update the \"Checkout\" section: document the gift_"
+  },
+  {
+   "id": "msg_01a28fda7c887222a08540adb31ba166",
+   "n": 12,
+   "author": "orchestrator",
+   "created": 159.87,
+   "assignee": "tax-agent",
+   "text": "CHANGE from product (lena): Hawaii sales tax is 4.5%, not 4%. In acme_cart/tax.py set HI to 4.5% (450 basis points; integer half-up rounding as for the others); AK stays 0. Fix tests/test_tax.py: HI of 10000 -> 450, HI of 1000 -> 45 (45.0), HI of 111 -> 5 (4.995 rounds up). Check no other test (tests/test_checkout.py) depends on HI being 4%. Run: python3 -m unittest discover -s tests",
+   "offers": [],
+   "claims": [
+    {
+     "agent": "tax-agent",
+     "t": 159.88
+    }
+   ],
+   "passes": [],
+   "returns": [],
+   "done": {
+    "t": 176.43,
+    "by": "tax-agent",
+    "text": "Changed HI to 450 bp (4.5%) in RATES per product (lena); AK stays 0. tests/test_tax.py: HI 10000 -> 450, HI 1000 -> 45, HI 111 -> 5 (4.995 rounds up). Checked tests/test_checkout.py and test_shipping.py: neither depends on the HI tax rate (shipping only uses the AK/HI remote flat fee). python3 -m unittest discover -s tests: 46 tests OK."
+   },
+   "canceled": null,
+   "amended": [],
+   "needs": [],
+   "title": "CHANGE from product (lena): Hawaii sales tax is 4.5%, not 4%. In acme_cart/tax.py set HI to 4.5% (450 basis po"
+  }
+ ],
+ "posts": [
+  {
+   "id": "msg_01a28fd84e2475b6a71a88a940a1528c",
+   "t": 16.92,
+   "author": "maya",
+   "channel": "shop",
+   "text": "Change from finance for acme-cart v2: free shipping starts at $75.00 (7500 cents), not $50.00. Alaska and Hawaii stay at 1499. Everything else in the v2 plan stands.",
+   "reply_to": null,
+   "routed": [
+    {
+     "agent": "shipping-agent",
+     "score": 0.804,
+     "kind": "post",
+     "t": 17.28,
+     "read": 39.2
+    },
+    {
+     "agent": "orchestrator",
+     "score": 0.804,
+     "kind": "post",
+     "t": 17.28,
+     "read": 64.9
+    }
+   ]
+  },
+  {
+   "id": "msg_01a28fd8d6db70ec9dee864f4770897b",
+   "t": 51.92,
+   "author": "nina",
+   "channel": "shop",
+   "text": "New for acme-cart v2 from product: gift cards at checkout. checkout() takes gift_card=None. A code looks like GIFT-<cents>, so GIFT-2000 is $20.00. The card pays toward the total, never more than it: checkout also returns 'gift_card' (the amount the card paid) and 'due' (total minus that). On the receipt, after the Total line: 'Gift card  -<amount>' then 'Due  <due>'. A malformed code raises ValueError and reserves nothing. Without a card: gift_card 0, due equals total, and no Gift card or Due lines.",
+   "reply_to": null,
+   "routed": [
+    {
+     "agent": "orchestrator",
+     "score": 0.816,
+     "kind": "post",
+     "t": 52.52,
+     "read": 64.9
+    }
+   ]
+  },
+  {
+   "id": "msg_01a28fd9469b73b2853ee3a100c17381",
+   "t": 80.53,
+   "author": "kai",
+   "channel": "general",
+   "text": "Pizza is in the kitchen, come grab some before it is gone.",
+   "reply_to": null,
+   "routed": []
+  },
+  {
+   "id": "msg_01a28fd9bec37729a7baf9e651a807ea",
+   "t": 111.29,
+   "author": "lena",
+   "channel": "shop",
+   "text": "We launch in Alaska and Hawaii next week, so acme-cart checkout has to work there. Add their sales tax: Alaska (AK) has none, 0; Hawaii (HI) is 4.5%. Shipping there stays 1499.",
+   "reply_to": null,
+   "routed": [
+    {
+     "agent": "tax-agent",
+     "score": 0.71,
+     "kind": "post",
+     "t": 111.8,
+     "read": 179.48
+    },
+    {
+     "agent": "shipping-agent",
+     "score": 0.23,
+     "kind": "post",
+     "t": 111.8,
+     "read": 113.81
+    },
+    {
+     "agent": "orchestrator",
+     "score": 0.23,
+     "kind": "post",
+     "t": 111.8,
+     "read": 151.39
+    }
+   ]
+  },
+  {
+   "id": "msg_01a28fda3726714489f243dc65713ce6",
+   "t": 142.11,
+   "author": "omar",
+   "channel": "shop",
+   "text": "The weekly orders dashboard will be a day late, the warehouse export is slow this week.",
+   "reply_to": null,
+   "routed": [
+    {
+     "agent": "data-analyst",
+     "score": 0.641,
+     "kind": "post",
+     "t": 142.48,
+     "read": null
+    }
+   ]
+  },
+  {
+   "id": "msg_01a28fda7d4773cbbf2e3baaa835f811",
+   "t": 160.06,
+   "author": "orchestrator",
+   "channel": "shop",
+   "text": "FYI: AK tax is 0 and HI tax is 4.5% (450bp; being corrected in tax.py now). Please include checkout tests for AK (shipping 1499, tax 0) and HI (shipping 1499, tax 4.5% of the taxable amount) in tests/test_checkout.py; free shipping threshold is 7500 now.",
+   "reply_to": 10,
+   "routed": [
+    {
+     "agent": "shipping-agent",
+     "score": 1.0,
+     "kind": "reply",
+     "t": 160.07,
+     "read": 174.28
+    }
+   ]
+  }
+ ],
+ "narr": [
+  {
+   "t": -4.6,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 1: In acme_cart/pricing.py add apply_coupon(total_cents, code) -> discount in cents (integer cents; reuse _percen",
+   "ref": "msg_01a28fd7fa0e72d5b2b91658a0a7cdb1"
+  },
+  {
+   "t": -4.45,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 2: In acme_cart/tax.py add Oregon \"OR\" (no sales tax, rate 0) and Illinois \"IL\" (6.25%) to RATES. Make sales_tax",
+   "ref": "msg_01a28fd7faa67565b454a89eca33abbe"
+  },
+  {
+   "t": -4.3,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 3: In acme_cart/inventory.py add to class Inventory: reserve_all(lines) where lines is a list of (sku, qty) pairs",
+   "ref": "msg_01a28fd7fb3b713a80a9fd370f55dd0f"
+  },
+  {
+   "t": -4.22,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 1 to pricing-agent (0.98)",
+   "ref": "msg_01a28fd7fa0e72d5b2b91658a0a7cdb1"
+  },
+  {
+   "t": -4.21,
+   "lane": "pricing-agent",
+   "kind": "claimed",
+   "text": "claims task 1",
+   "ref": "msg_01a28fd7fa0e72d5b2b91658a0a7cdb1"
+  },
+  {
+   "t": -4.15,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 4: In acme_cart/money.py make format_money(amount, \"EUR\") write euros the European way: 123456 -> \"€1.234,56\" (do",
+   "ref": "msg_01a28fd7fbd373828f2d30134753cef0"
+  },
+  {
+   "t": -3.99,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 5: Create acme_cart/shipping.py with shipping_cost(amount_cents, region) -> int cents: 0 when amount_cents >= 500",
+   "ref": "msg_01a28fd7fc73752ca64d60d2810edb0d"
+  },
+  {
+   "t": -3.84,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 2 to tax-agent (0.98)",
+   "ref": "msg_01a28fd7faa67565b454a89eca33abbe"
+  },
+  {
+   "t": -3.84,
+   "lane": "tax-agent",
+   "kind": "claimed",
+   "text": "claims task 2",
+   "ref": "msg_01a28fd7faa67565b454a89eca33abbe"
+  },
+  {
+   "t": -3.68,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 3 to inventory-agent (0.99)",
+   "ref": "msg_01a28fd7fb3b713a80a9fd370f55dd0f"
+  },
+  {
+   "t": -3.67,
+   "lane": "inventory-agent",
+   "kind": "claimed",
+   "text": "claims task 3",
+   "ref": "msg_01a28fd7fb3b713a80a9fd370f55dd0f"
+  },
+  {
+   "t": -3.16,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 4 to money-agent (0.98)",
+   "ref": "msg_01a28fd7fbd373828f2d30134753cef0"
+  },
+  {
+   "t": -3.15,
+   "lane": "money-agent",
+   "kind": "claimed",
+   "text": "claims task 4",
+   "ref": "msg_01a28fd7fbd373828f2d30134753cef0"
+  },
+  {
+   "t": -3.14,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 5 to shipping-agent (0.97)",
+   "ref": "msg_01a28fd7fc73752ca64d60d2810edb0d"
+  },
+  {
+   "t": -3.14,
+   "lane": "shipping-agent",
+   "kind": "claimed",
+   "text": "claims task 5",
+   "ref": "msg_01a28fd7fc73752ca64d60d2810edb0d"
+  },
+  {
+   "t": 9.13,
+   "lane": "shipping-agent",
+   "kind": "completed",
+   "text": "completes task 5",
+   "ref": "msg_01a28fd7fc73752ca64d60d2810edb0d"
+  },
+  {
+   "t": 10.77,
+   "lane": "money-agent",
+   "kind": "completed",
+   "text": "completes task 4",
+   "ref": "msg_01a28fd7fbd373828f2d30134753cef0"
+  },
+  {
+   "t": 11.5,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 6: Create acme_cart/checkout.py with checkout(cart, region, inventory, coupon=None, currency=\"USD\") -> dict. cart",
+   "ref": "msg_01a28fd838ed701c82af8c6fdaca2ee1"
+  },
+  {
+   "t": 11.72,
+   "lane": "pricing-agent",
+   "kind": "completed",
+   "text": "completes task 1",
+   "ref": "msg_01a28fd7fa0e72d5b2b91658a0a7cdb1"
+  },
+  {
+   "t": 13.63,
+   "lane": "inventory-agent",
+   "kind": "completed",
+   "text": "completes task 3",
+   "ref": "msg_01a28fd7fb3b713a80a9fd370f55dd0f"
+  },
+  {
+   "t": 15.28,
+   "lane": "tax-agent",
+   "kind": "completed",
+   "text": "completes task 2",
+   "ref": "msg_01a28fd7faa67565b454a89eca33abbe"
+  },
+  {
+   "t": 15.65,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 6 to shipping-agent (0.94)",
+   "ref": "msg_01a28fd838ed701c82af8c6fdaca2ee1"
+  },
+  {
+   "t": 15.66,
+   "lane": "shipping-agent",
+   "kind": "claimed",
+   "text": "claims task 6",
+   "ref": "msg_01a28fd838ed701c82af8c6fdaca2ee1"
+  },
+  {
+   "t": 16.67,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 7: In README.md add a \"## Checkout\" section with (1) a doctest of acme_cart.checkout.checkout that passes under p",
+   "ref": "msg_01a28fd84d2472da9eeaf66fbe19dfa2"
+  },
+  {
+   "t": 16.92,
+   "lane": "maya",
+   "kind": "post",
+   "text": "posts in #shop: Change from finance for acme-cart v2: free shipping starts at $75.00 (7500 cents), not $50.00. Alaska and Hawaii stay at 1499.…",
+   "ref": "msg_01a28fd84e2475b6a71a88a940a1528c"
+  },
+  {
+   "t": 17.28,
+   "lane": "shipping-agent",
+   "kind": "delivered",
+   "text": "gets maya's post in its feed (score 0.80)",
+   "ref": "msg_01a28fd84e2475b6a71a88a940a1528c"
+  },
+  {
+   "t": 17.28,
+   "lane": "orchestrator",
+   "kind": "delivered",
+   "text": "gets maya's post in its feed (score 0.80)",
+   "ref": "msg_01a28fd84e2475b6a71a88a940a1528c"
+  },
+  {
+   "t": 39.2,
+   "lane": "shipping-agent",
+   "kind": "read",
+   "text": "reads maya's post",
+   "ref": "msg_01a28fd84e2475b6a71a88a940a1528c"
+  },
+  {
+   "t": 50.94,
+   "lane": "shipping-agent",
+   "kind": "completed",
+   "text": "completes task 6",
+   "ref": "msg_01a28fd838ed701c82af8c6fdaca2ee1"
+  },
+  {
+   "t": 51.56,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 7 to docs-agent (0.94)",
+   "ref": "msg_01a28fd84d2472da9eeaf66fbe19dfa2"
+  },
+  {
+   "t": 51.56,
+   "lane": "docs-agent",
+   "kind": "claimed",
+   "text": "claims task 7",
+   "ref": "msg_01a28fd84d2472da9eeaf66fbe19dfa2"
+  },
+  {
+   "t": 51.92,
+   "lane": "nina",
+   "kind": "post",
+   "text": "posts in #shop: New for acme-cart v2 from product: gift cards at checkout. checkout() takes gift_card=None. A code looks like GIFT-<cents>, so…",
+   "ref": "msg_01a28fd8d6db70ec9dee864f4770897b"
+  },
+  {
+   "t": 52.52,
+   "lane": "orchestrator",
+   "kind": "delivered",
+   "text": "gets nina's post in its feed (score 0.82)",
+   "ref": "msg_01a28fd8d6db70ec9dee864f4770897b"
+  },
+  {
+   "t": 64.9,
+   "lane": "orchestrator",
+   "kind": "read",
+   "text": "reads maya's post",
+   "ref": "msg_01a28fd84e2475b6a71a88a940a1528c"
+  },
+  {
+   "t": 64.9,
+   "lane": "orchestrator",
+   "kind": "read",
+   "text": "reads nina's post",
+   "ref": "msg_01a28fd8d6db70ec9dee864f4770897b"
+  },
+  {
+   "t": 74.35,
+   "lane": "docs-agent",
+   "kind": "completed",
+   "text": "completes task 7",
+   "ref": "msg_01a28fd84d2472da9eeaf66fbe19dfa2"
+  },
+  {
+   "t": 78.53,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 8 for shipping-agent: CHANGE from finance (supersedes earlier spec): free shipping now starts at 7500 cents ($75.00), not 5000. In a",
+   "ref": "msg_01a28fd93ec5707089b01ac4a4952fda"
+  },
+  {
+   "t": 78.54,
+   "lane": "shipping-agent",
+   "kind": "claimed",
+   "text": "claims task 8",
+   "ref": "msg_01a28fd93ec5707089b01ac4a4952fda"
+  },
+  {
+   "t": 78.77,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 9 for tax-agent: In acme_cart/tax.py add Alaska \"AK\" (rate 0, no state sales tax) and Hawaii \"HI\" (4%, general excise tax) to R",
+   "ref": "msg_01a28fd93fb873fca4b0a1ebab5b79f9"
+  },
+  {
+   "t": 78.98,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 10: NEW from product (nina): gift cards at checkout, in acme_cart/checkout.py. checkout(cart, region, inventory, c",
+   "ref": "msg_01a28fd94089755a956c6722bdc4d728"
+  },
+  {
+   "t": 79.13,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 11: README.md: after the checkout task and the gift card change, update the \"Checkout\" section: document the gift_",
+   "ref": "msg_01a28fd9412670aa9cd49d7748fa62bd"
+  },
+  {
+   "t": 80.53,
+   "lane": "kai",
+   "kind": "post",
+   "text": "posts in #general: Pizza is in the kitchen, come grab some before it is gone.",
+   "ref": "msg_01a28fd9469b73b2853ee3a100c17381"
+  },
+  {
+   "t": 81.33,
+   "lane": "tax-agent",
+   "kind": "claimed",
+   "text": "claims task 9",
+   "ref": "msg_01a28fd93fb873fca4b0a1ebab5b79f9"
+  },
+  {
+   "t": 82.03,
+   "lane": "board",
+   "kind": "nobody",
+   "text": "Gemini routes kai's post to nobody",
+   "ref": "msg_01a28fd9469b73b2853ee3a100c17381"
+  },
+  {
+   "t": 90.27,
+   "lane": "tax-agent",
+   "kind": "completed",
+   "text": "completes task 9",
+   "ref": "msg_01a28fd93fb873fca4b0a1ebab5b79f9"
+  },
+  {
+   "t": 96.29,
+   "lane": "shipping-agent",
+   "kind": "completed",
+   "text": "completes task 8",
+   "ref": "msg_01a28fd93ec5707089b01ac4a4952fda"
+  },
+  {
+   "t": 96.67,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 10 to shipping-agent (0.72), pricing-agent (0.10)",
+   "ref": "msg_01a28fd94089755a956c6722bdc4d728"
+  },
+  {
+   "t": 96.68,
+   "lane": "shipping-agent",
+   "kind": "claimed",
+   "text": "claims task 10",
+   "ref": "msg_01a28fd94089755a956c6722bdc4d728"
+  },
+  {
+   "t": 111.29,
+   "lane": "lena",
+   "kind": "post",
+   "text": "posts in #shop: We launch in Alaska and Hawaii next week, so acme-cart checkout has to work there. Add their sales tax: Alaska (AK) has none, 0…",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 111.8,
+   "lane": "tax-agent",
+   "kind": "delivered",
+   "text": "gets lena's post in its feed (score 0.71)",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 111.8,
+   "lane": "shipping-agent",
+   "kind": "delivered",
+   "text": "gets lena's post in its feed (score 0.23)",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 111.8,
+   "lane": "orchestrator",
+   "kind": "delivered",
+   "text": "gets lena's post in its feed (score 0.23)",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 113.81,
+   "lane": "shipping-agent",
+   "kind": "read",
+   "text": "reads lena's post",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 142.11,
+   "lane": "omar",
+   "kind": "post",
+   "text": "posts in #shop: The weekly orders dashboard will be a day late, the warehouse export is slow this week.",
+   "ref": "msg_01a28fda3726714489f243dc65713ce6"
+  },
+  {
+   "t": 142.48,
+   "lane": "data-analyst",
+   "kind": "delivered",
+   "text": "gets omar's post in its feed (score 0.64)",
+   "ref": "msg_01a28fda3726714489f243dc65713ce6"
+  },
+  {
+   "t": 151.39,
+   "lane": "orchestrator",
+   "kind": "read",
+   "text": "reads lena's post",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 159.87,
+   "lane": "orchestrator",
+   "kind": "created",
+   "text": "posts task 12 for tax-agent: CHANGE from product (lena): Hawaii sales tax is 4.5%, not 4%. In acme_cart/tax.py set HI to 4.5% (450 basis po",
+   "ref": "msg_01a28fda7c887222a08540adb31ba166"
+  },
+  {
+   "t": 159.88,
+   "lane": "tax-agent",
+   "kind": "claimed",
+   "text": "claims task 12",
+   "ref": "msg_01a28fda7c887222a08540adb31ba166"
+  },
+  {
+   "t": 160.06,
+   "lane": "orchestrator",
+   "kind": "reply",
+   "text": "writes in task 10's thread: FYI: AK tax is 0 and HI tax is 4.5% (450bp; being corrected in tax.py now). Please include checkout tests for AK…",
+   "ref": "msg_01a28fda7d4773cbbf2e3baaa835f811"
+  },
+  {
+   "t": 176.43,
+   "lane": "tax-agent",
+   "kind": "completed",
+   "text": "completes task 12",
+   "ref": "msg_01a28fda7c887222a08540adb31ba166"
+  },
+  {
+   "t": 179.48,
+   "lane": "tax-agent",
+   "kind": "read",
+   "text": "reads lena's post",
+   "ref": "msg_01a28fd9bec37729a7baf9e651a807ea"
+  },
+  {
+   "t": 184.7,
+   "lane": "shipping-agent",
+   "kind": "completed",
+   "text": "completes task 10",
+   "ref": "msg_01a28fd94089755a956c6722bdc4d728"
+  },
+  {
+   "t": 185.14,
+   "lane": "board",
+   "kind": "offered",
+   "text": "Gemini offers task 11 to docs-agent (0.96)",
+   "ref": "msg_01a28fd9412670aa9cd49d7748fa62bd"
+  },
+  {
+   "t": 185.15,
+   "lane": "docs-agent",
+   "kind": "claimed",
+   "text": "claims task 11",
+   "ref": "msg_01a28fd9412670aa9cd49d7748fa62bd"
+  },
+  {
+   "t": 204.26,
+   "lane": "docs-agent",
+   "kind": "completed",
+   "text": "completes task 11",
+   "ref": "msg_01a28fd9412670aa9cd49d7748fa62bd"
+  }
+ ],
+ "progress": [
+  {
+   "passed": 0,
+   "suite": true,
+   "t": 6.4708e-05,
+   "total": 20
+  },
+  {
+   "passed": 6,
+   "suite": true,
+   "t": 10.319545166,
+   "total": 20
+  },
+  {
+   "passed": 7,
+   "suite": true,
+   "t": 20.554785416,
+   "total": 20
+  },
+  {
+   "passed": 7,
+   "suite": true,
+   "t": 30.812150416,
+   "total": 20
+  },
+  {
+   "passed": 12,
+   "suite": false,
+   "t": 41.100014291,
+   "total": 20
+  },
+  {
+   "passed": 12,
+   "suite": true,
+   "t": 51.349646833,
+   "total": 20
+  },
+  {
+   "passed": 12,
+   "suite": true,
+   "t": 61.59304175,
+   "total": 20
+  },
+  {
+   "passed": 13,
+   "suite": true,
+   "t": 71.913239541,
+   "total": 20
+  },
+  {
+   "passed": 13,
+   "suite": true,
+   "t": 82.148186833,
+   "total": 20
+  },
+  {
+   "passed": 15,
+   "suite": true,
+   "t": 92.392559958,
+   "total": 20
+  },
+  {
+   "passed": 15,
+   "suite": true,
+   "t": 102.643530541,
+   "total": 20
+  },
+  {
+   "passed": 19,
+   "suite": true,
+   "t": 112.907241916,
+   "total": 20
+  },
+  {
+   "passed": 19,
+   "suite": true,
+   "t": 123.181976041,
+   "total": 20
+  },
+  {
+   "passed": 19,
+   "suite": true,
+   "t": 133.459903291,
+   "total": 20
+  },
+  {
+   "passed": 19,
+   "suite": true,
+   "t": 143.726917458,
+   "total": 20
+  },
+  {
+   "passed": 19,
+   "suite": true,
+   "t": 154.002900416,
+   "total": 20
+  },
+  {
+   "passed": 19,
+   "suite": true,
+   "t": 164.26554325,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 174.514533958,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 184.775953958,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 195.0185355,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 205.268660625,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 215.546106833,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 225.8239135,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 236.112430666,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 246.368438958,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 256.627520833,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 267.000354625,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 277.333012833,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 287.65425725,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 297.941320083,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 308.211816,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 318.497341541,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 328.77884525,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 339.068664666,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 349.337802833,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 359.60352575,
+   "total": 20
+  },
+  {
+   "passed": 20,
+   "suite": true,
+   "t": 369.897538458,
+   "total": 20
+  }
+ ],
+ "chapters": [],
+ "gemini": {
+  "tokens": 11998,
+  "calls": 21,
+  "ms": [
+   272,
+   341,
+   346,
+   354,
+   355,
+   356,
+   359,
+   361,
+   363,
+   365,
+   365,
+   420,
+   469,
+   491,
+   496,
+   502,
+   513,
+   523,
+   586,
+   592,
+   685
+  ]
+ },
+ "finished": true,
+ "finishedAt": 377.6
+}

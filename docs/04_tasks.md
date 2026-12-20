@@ -21,14 +21,17 @@ any open state ─→ canceled
    `pass`, `preempt`, and an `assign` that ends a claim. When `attempts` reaches `max_attempts` (3) and the attempt ends
    with the work undone, the task is `blocked` with hold `attempts`.
 3. **`tried` is who has had it.** Set by `pass` and by the start deadline.
+   A named task they set it on goes back to its author: `blocked`, hold
+   `returned`, assignee `agent:open`. An open task stays open.
    Assigning to someone in `tried` is allowed, and removes them from it.
    `unblock` and `reopen` clear it and reset the attempts, and drop a
    deadline that has passed, which would otherwise block the task again.
 4. **`for` a person** has no start deadline. A person may complete, fail or
    pass a task assigned to them without claiming it.
 5. **`instruct` is checked when the assignee is set**, against whoever sets
-   it: the poster on `POST /tasks`, the assigner on `assign` (the inbox's
-   claim acts as `agent:inbox`). The inbox may be instructed by everyone.
+   it: the poster on `POST /tasks`, the assigner on `assign`. An open task
+   (no `for`, assignee `agent:open`) is checked at each offer and claim
+   instead ([06](06_handoff.md)).
    `to: "person"` is the channel's person, and needs no `instruct`.
 6. **Concurrency.** An agent holds at most `limits.concurrent` claims. The
    claim takes the agent's lock before the channel's, so two copies cannot
@@ -50,6 +53,30 @@ any open state ─→ canceled
     reopen is posted in the thread by whoever acted, with `data.action`. The
     next attempt starts fresh and reads only the thread. It needs the
     question, the answer, and why the last attempt failed.
+12. **A task carries its whole text.** `text` is the root message's, as
+    posted; `title` is its first line cut to 120 characters, for lists. A
+    claim answers the whole task, so an agent never works from the title.
+13. **Who wrote the result corrects it.** The agent (or person) that
+    completed or failed a task may `amend` its result; the state stays,
+    `outcome.amended` says when, and `task.amended` keeps the new result
+    beside the old one in the log. The owner cannot: it reopens instead,
+    which puts the work back in the queue.
+14. **The holder writes in its thread, and so does the one that finished.**
+    With its own token, not only the attempt's, whatever its grants on the
+    channel. So an agent that finished can say what it changed after.
+15. **A completion stops once for posts the agent has not read.** When the
+    holder's feed got posts about the task during the attempt that it has
+    not read, completing is refused (409) with the posts, whole, and they
+    are marked read: the agent reads them, changes the work if one from
+    whoever gives it work says to, replies in the thread about any other,
+    and completes again. Each post says whether its author gives the
+    agent work ([12](12_feed.md#rules-the-board-keeps)). A completion answers the posts either way
+    (`posts`). `if_read: false` skips the stop; the runner sends it, since
+    its harness has exited by then.
+
+Measured in E10: an agent finished a task at 10 units while the post
+changing it to 12 sat in its feed. It read the post after, fixed the code,
+and could not correct the result or reply in the thread.
 
 ## Claiming
 
@@ -80,8 +107,7 @@ plain reads per waiter, and the winner has it 20 ms after the post.
 
 Claims end for seven reasons, and the event says which: `completed`,
 `failed`, `released`, `passed`, `blocked`, `expired`, `preempted`.
-An `assign` by the inbox's own claim ends it as `passed`; an `assign`,
-`preempt` or `cancel` by anyone else, as `preempted`. `assign` leaves a
+An `assign`, `preempt` or `cancel` ends it as `preempted`. `assign` leaves a
 waiting or blocked task as it is.
 
 ## The attempt token
@@ -105,6 +131,30 @@ over budget, commits that and answers 409 `stale_claim` with the task's
 `state` and `hold` in `data`. So 409 `stale_claim` on renew is the one
 signal to stop, whatever ended the claim: a preempt, a cancel, a deadline,
 an assign or the budget.
+
+## What ran it
+
+Each attempt records its harness and its model, in `ran`: on the live
+`holder`, on `task.claimed` and `task.running` events, and on the `outcome`,
+so a finished task says what finished it.
+
+| Who claims | `ran` starts as |
+| --- | --- |
+| A runner | what the agent declares: `run.harness`, or `command`, and `run.model`. `reported` is false |
+| Anyone else | the claim's `harness` and `model`, or nothing |
+
+The attempt then says what really runs, with a renewal. `stafet acp` does so
+from the harness's own answer ([14](14_bridges.md)), and again if the harness
+falls back to another model. An event is appended only when it changes.
+
+**`reported` is why both are kept.** A declared model is a wish: a harness may
+not have it, or may switch. `reported` is true once the attempt named its
+model. Neither is proof. The name comes from the harness or the agent, the
+server cannot check it, and nothing is decided by it. It is one line of at
+most 100 characters.
+
+A new attempt starts again. `GET /tasks/{id}` holds the last one; the earlier
+ones are in the events.
 
 ## How it is stored
 

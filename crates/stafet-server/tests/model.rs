@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 use stafet_core::{self as core, Actor, AgentCtx, Command};
 use stafet_proto::{
     ChannelPath, ErrorCode, Id, Limits, Principal, Task, TaskState, Timestamp,
-    api::{log::ChannelSettings, tasks::AssignTo},
+    api::log::ChannelSettings,
 };
 use stafet_testkit::{Resp, TestCaller};
 
-const AGENTS: [&str; 3] = ["agent:a", "agent:b", "agent:inbox"];
+const AGENTS: [&str; 3] = ["agent:a", "agent:b", "agent:c"];
 const LIMIT: u32 = 2;
 
 /// A small deterministic generator, so a failure can be replayed by seed.
@@ -41,7 +41,7 @@ fn ctx(now: Timestamp, by: Option<Actor>, t: &Task, model: &BTreeMap<Id, Task>) 
         person: Some(p("user:ada")),
         ..ChannelSettings::default()
     };
-    if t.assignee.is_agent() {
+    if t.assignee.is_named_agent() {
         let live = model
             .values()
             .filter(|x| {
@@ -72,9 +72,15 @@ struct Token {
 
 #[tokio::test]
 async fn random_operations_agree_with_the_model() {
+    // No ranker runs, and an open task never gets old enough to be
+    // claimed without one: claiming one is refused on both sides.
+    stafet_server::route::set_timing(stafet_core::route::Timing {
+        degraded_secs: 100_000,
+        ..Default::default()
+    });
     let s = server(300).await;
-    for a in ["a", "b", "inbox"] {
-        agent(&s, a, &["user:ada", "agent:inbox"], LIMIT).await;
+    for a in ["a", "b", "c"] {
+        agent(&s, a, &["user:ada"], LIMIT).await;
     }
     let ada = poster(&s, "user:ada", "m").await;
     ada.put("/channels/m/settings", &json!({"person": "user:ada"}))
@@ -101,6 +107,7 @@ async fn random_operations_agree_with_the_model() {
                 id: got.id,
                 channel: channel.clone(),
                 title: "t".into(),
+                text: got.text.clone(),
                 owner: p("user:ada"),
                 assignee: p(who),
                 needs: vec![],
@@ -143,7 +150,7 @@ async fn random_operations_agree_with_the_model() {
                         a,
                         "/tasks/claim".into(),
                         json!({"id": id}),
-                        Command::Claim,
+                        Command::Claim { ran: None },
                     )
                 }
                 n @ 3..=7 => {
@@ -168,6 +175,8 @@ async fn random_operations_agree_with_the_model() {
                             json!({"spent_usd": 0.25}),
                             Command::Renew {
                                 spent_usd: Some(0.25),
+                                harness: None,
+                                model: None,
                             },
                         ),
                         4 => (
@@ -192,17 +201,6 @@ async fn random_operations_agree_with_the_model() {
                             )
                         }
                         6 => ("release", json!({}), Command::Release { reason: None }),
-                        _ if tok.caller.principal.is_inbox() && rng.below(2) == 0 => {
-                            let to = ["agent:a", "agent:b"][rng.below(2)];
-                            (
-                                "assign",
-                                json!({"to": to}),
-                                Command::Assign {
-                                    to: AssignTo::Principal(p(to)),
-                                    reason: None,
-                                },
-                            )
-                        }
                         _ => (
                             "pass",
                             json!({"reason": "no"}),
@@ -233,7 +231,7 @@ async fn random_operations_agree_with_the_model() {
                         ),
                         9 => ("unblock", json!({}), Command::Unblock { text: None }),
                         10 => {
-                            let to = ["agent:a", "agent:b", "agent:inbox", "person"][rng.below(4)];
+                            let to = ["agent:a", "agent:b", "agent:c", "person"][rng.below(4)];
                             (
                                 "assign",
                                 json!({"to": to}),
@@ -256,7 +254,7 @@ async fn random_operations_agree_with_the_model() {
                     (ada.clone(), a, path(action), body, cmd)
                 }
             };
-        let claiming = matches!(cmd, Command::Claim);
+        let claiming = matches!(cmd, Command::Claim { .. });
         let r = caller.post(&path, &body).await;
         let got: Result<Task, ErrorCode> = match (claiming, r.status) {
             (true, 200) if r.body["task"].is_null() => Err(ErrorCode::Unknown),

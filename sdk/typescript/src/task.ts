@@ -2,6 +2,14 @@ import type { Stafet } from './client.js';
 import { seg } from './client.js';
 import type { Agent, FailKind, HoldKind, Message, Task } from './types.js';
 
+/** What a renewal may say. `harness` and `model` are what runs the attempt now. */
+export interface Renewal {
+  spentUsd?: number;
+  progress?: string;
+  harness?: string;
+  model?: string;
+}
+
 /** The changes to one task. The server decides who may make each. */
 export class TaskRef {
   constructor(
@@ -34,8 +42,8 @@ export class TaskRef {
   }
 
   /** Extends the lease. 409 `stale_claim` means stop: the claim is over. */
-  async renew(o: { spentUsd?: number; progress?: string } = {}): Promise<{ lease_until: string | null }> {
-    return this.act('renew', { spent_usd: o.spentUsd, progress: o.progress });
+  async renew(o: Renewal = {}): Promise<{ lease_until: string | null }> {
+    return this.act('renew', { spent_usd: o.spentUsd, progress: o.progress, harness: o.harness, model: o.model });
   }
 
   complete(text: string, o: { data?: unknown } = {}): Promise<Task> {
@@ -52,7 +60,7 @@ export class TaskRef {
     return this.act('release', { reason });
   }
 
-  /** Not this agent's: back to the inbox, with this agent marked as tried. */
+  /** Not this agent's: marked tried; a named task goes back to its author. */
   pass(reason: string): Promise<Task> {
     return this.act('pass', { reason });
   }
@@ -105,8 +113,8 @@ export class Claim extends TaskRef {
     if (o.progress !== undefined) this.progress = o.progress;
   }
 
-  override renew(o: { spentUsd?: number; progress?: string } = {}): Promise<{ lease_until: string | null }> {
-    return super.renew({ spentUsd: o.spentUsd ?? this.spentUsd, progress: o.progress ?? this.progress });
+  override renew(o: Renewal = {}): Promise<{ lease_until: string | null }> {
+    return super.renew({ ...o, spentUsd: o.spentUsd ?? this.spentUsd, progress: o.progress ?? this.progress });
   }
 
   override async complete(text: string, o: { data?: unknown } = {}): Promise<Task> {

@@ -63,26 +63,6 @@ log exit 0
 exit 0
 "#;
 
-/// Links a post to a task when their IDs end in the same digit: about one
-/// in sixteen, so the feed writes entries without flooding.
-const FEED_SH: &str = r#"#!/bin/sh
-doc="$(cat)"
-ids() { grep -o '"id":"[a-z]*_[0-9a-z]*"' | cut -d'"' -f4; }
-posts="$(printf '%s' "$doc" | sed 's/"tasks":.*//' | ids)"
-tasks="$(printf '%s' "$doc" | sed 's/.*"tasks"://' | ids)"
-sep=""
-printf '{"links":['
-for p in $posts; do
-  for t in $tasks; do
-    if [ "${p#"${p%?}"}" = "${t#"${t%?}"}" ]; then
-      printf '%s{"post":"%s","task":"%s","reason":"same last digit"}' "$sep" "$p" "$t"
-      sep=","
-    fi
-  done
-done
-printf ']}\n'
-"#;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Ok,
@@ -250,11 +230,7 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
     let dir = &run.dir;
     let agent_sh = dir.join("agent.sh");
     std::fs::write(&agent_sh, AGENT_SH).unwrap();
-    let feed_sh = dir.join("feed.sh");
-    std::fs::write(&feed_sh, FEED_SH).unwrap();
-    for f in [&agent_sh, &feed_sh] {
-        chmod_x(f);
-    }
+    chmod_x(&agent_sh);
     ok(a.put("/teams/e2", &json!({"members": ["user:exp"]})).await);
     ok(
         a.put("/channels/e2/settings", &json!({"person": "user:boss"}))
@@ -266,7 +242,9 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
         let body = json!({
             "owner": "team:e2",
             "card": {"description": format!("scripted agent {i}"), "skills": []},
-            "takes_from": ["team:e2", "agent:inbox"],
+            "takes_from": ["team:e2"],
+            // A task labeled for it is offered to it first.
+            "wants": [{"channel": "e2", "labels": {"route": format!("a{i:02}")}}],
             "limits": {"concurrent": 2},
             "run": {
                 "command": ["bash", agent_sh.display().to_string(), run.marker],
@@ -274,7 +252,7 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
             }
         });
         ok(a.put(&format!("/agents/{name}"), &body).await);
-        // So the feed may offer it posts.
+        // So the ranker may offer it tasks and posts.
         ok(a.put(
             "/grants",
             &json!({"principal": name, "verb": "read", "resource": "channel:e2"}),
@@ -283,10 +261,7 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
         names.push(name);
     }
     let grants = [
-        ("agent:inbox", "read", "channel:e2"),
-        ("agent:feed", "read", "channel:e2"),
-        ("agent:feed", "read", "channel:feed"),
-        ("agent:feed", "post", "channel:feed"),
+        ("agent:ranker", "read", "channel:e2"),
         ("agent:sender", "read", "channel:e2"),
     ];
     for (p, v, r) in grants {
@@ -296,7 +271,7 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
         )
         .await);
     }
-    for p in ["agent:inbox", "agent:feed", "agent:sender"] {
+    for p in ["agent:ranker", "agent:sender"] {
         for v in ["read", "post"] {
             ok(a.put(
                 "/grants",
@@ -363,29 +338,17 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
         }));
     }
 
-    // Helpers: two copies of inbox, feed and sender.
-    let mut rules = String::from("rules:\n");
-    for c in 0..CHANNELS {
-        for i in 0..AGENTS {
-            rules.push_str(&format!(
-                "  - {{ channel: e2/c{c}, labels: {{ route: a{i:02} }}, assign: agent:e2/a{i:02} }}\n"
-            ));
-        }
-    }
-    std::fs::write(dir.join("rules.yaml"), rules).unwrap();
-    let inbox = run.board.key("agent:inbox").await;
-    let feed = run.board.key("agent:feed").await;
+    // Helpers: two copies of the ranker (by rules) and the sender.
+    let ranker = run.board.key("agent:ranker").await;
     let sender = run.board.key("agent:sender").await;
-    for (n, t) in [("inbox", &inbox), ("feed", &feed), ("sender", &sender)] {
+    for (n, t) in [("ranker", &ranker), ("sender", &sender)] {
         std::fs::write(dir.join(format!("{n}.token")), t).unwrap();
     }
     for i in 0..2 {
         let state = dir.join(format!("helper{i}-state"));
         let yaml = format!(
             "url: {url}\nstate_dir: {state}\nnotices: helper\n\
-             inbox:\n  credential: {{ file: {d}/inbox.token }}\n  decider: {{ rules: {d}/rules.yaml }}\n\
-             feed:\n  credential: {{ file: {d}/feed.token }}\n  decider:\n    command: [{d}/feed.sh]\n\
-             \x20 window_ms: 500\n  backfill: 50\n\
+             ranker:\n  credential: {{ file: {d}/ranker.token }}\n  scorer: rules\n\
              sender:\n  credential: {{ file: {d}/sender.token }}\n  allow_private: true\n  timeout: 5\n  refresh: 2\n",
             url = run.board.url,
             state = state.display(),
@@ -903,10 +866,10 @@ async fn check(
     }
     let extra = got_set.difference(&want_set).count();
 
-    // F6: one feed entry per (post, task).
+    // F6: one feed item per (agent, post, kind).
     let feed = sqlx::query(
-        "select data->>'post' as p, data->>'task' as t, count(*) as n from messages
-         where channel like 'feed/%' group by 1, 2",
+        "select agent as p, item::text as t, count(*) as n from feed_items
+         group by agent, item, kind",
     )
     .fetch_all(&mut *conn)
     .await

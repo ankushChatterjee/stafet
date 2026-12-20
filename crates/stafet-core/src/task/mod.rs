@@ -11,7 +11,7 @@ mod needs;
 mod rules;
 
 use stafet_proto::{
-    ApiError, ChannelPath, Check, ClaimEnd, ErrorCode, EventKind, Hold, Id, Limits, Principal,
+    ApiError, ChannelPath, Check, ClaimEnd, ErrorCode, EventKind, Hold, Id, Limits, Principal, Ran,
     Task, TaskEventData, TaskState, Timestamp,
     api::log::ChannelSettings,
     api::tasks::{AssignTo, CheckResult, FailKind},
@@ -60,6 +60,10 @@ pub struct Ctx {
     /// Whether every need (the new ones, for [`Command::SetNeeds`]) is
     /// completed.
     pub needs_done: bool,
+    /// For a claim of an open task: whether the board lets this agent
+    /// take it now (an offer it can see, its `takes_from`, its channel).
+    /// The route feature decides; the rule only reads the answer.
+    pub offered: bool,
 }
 
 impl Ctx {
@@ -71,6 +75,7 @@ impl Ctx {
             agent: None,
             lease_secs: DEFAULT_LEASE_SECS,
             needs_done: true,
+            offered: false,
         }
     }
 }
@@ -80,10 +85,16 @@ impl Ctx {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// The actor claims it for itself (an agent, through `via`, or a person).
-    Claim,
+    Claim {
+        /// What will run it, as far as the claimer knows.
+        ran: Option<Ran>,
+    },
     Renew {
         /// What this attempt has spent in total.
         spent_usd: Option<f64>,
+        /// What this attempt says runs it; an absent half is left as it was.
+        harness: Option<String>,
+        model: Option<String>,
     },
     Complete {
         text: String,
@@ -122,6 +133,17 @@ pub enum Command {
     },
     Reopen {
         reason: Option<String>,
+    },
+    /// The agent that completed or failed it changes its result.
+    Amend {
+        text: String,
+        data: Option<Value>,
+    },
+    /// Nobody allowed claimed it: blocked, back with its author. Only the
+    /// board sends it (the route feature's clock, or its scorer saying no
+    /// agent here does this).
+    Return {
+        reason: String,
     },
     /// A need was completed: the `needs` clock is due now. Sent by the
     /// kernel to each dependent, in its own channel's transaction.
@@ -193,6 +215,44 @@ pub fn is_live(task: &Task, epoch: u64, now: Timestamp) -> bool {
             .is_some_and(|h| h.epoch == epoch && h.lease_until.is_none_or(|l| now < l))
 }
 
+/// Whether `who` may write in task `t`'s thread whatever its grants on
+/// the channel: it holds the live claim, or it ended the task's last
+/// attempt and so may correct or explain its result.
+pub fn may_write_in_thread(t: &Task, who: &Principal, now: Timestamp) -> bool {
+    let holds = t.state == TaskState::Claimed
+        && t.holder
+            .as_ref()
+            .is_some_and(|h| h.agent == *who && h.lease_until.is_none_or(|l| now < l));
+    holds || t.outcome.as_ref().is_some_and(|o| o.by == *who)
+}
+
+/// Longest harness or model name kept.
+pub const MAX_RAN_CHARS: usize = 100;
+
+/// What a claimer says runs it, checked. `None` when it says nothing.
+pub fn ran(harness: Option<String>, model: Option<String>) -> Result<Option<Ran>, Refusal> {
+    let harness = ran_name("harness", harness)?;
+    let model = ran_name("model", model)?;
+    Ok((harness.is_some() || model.is_some()).then(|| Ran {
+        reported: model.is_some(),
+        harness,
+        model,
+    }))
+}
+
+/// These names are shown in lists and logs, so they are one short line.
+fn ran_name(what: &str, name: Option<String>) -> Result<Option<String>, Refusal> {
+    let Some(n) = name else { return Ok(None) };
+    let n = n.trim();
+    if n.is_empty() || n.chars().count() > MAX_RAN_CHARS || n.chars().any(char::is_control) {
+        return Err(Refusal::new(
+            ErrorCode::Invalid,
+            format!("{what} is a name of 1 to {MAX_RAN_CHARS} characters on one line"),
+        ));
+    }
+    Ok(Some(n.to_owned()))
+}
+
 /// Applies `cmd` to `task`. Refused commands change nothing.
 pub fn apply(task: &Task, cmd: Command, ctx: &Ctx) -> Result<Transition, Refusal> {
     if let Some(by) = &ctx.by
@@ -227,8 +287,10 @@ pub struct NewTask {
     pub id: Id,
     pub channel: ChannelPath,
     pub title: String,
+    /// The root message's text.
+    pub text: String,
     pub owner: Principal,
-    /// `agent:inbox` when the request named nobody.
+    /// `agent:open` when the request named nobody.
     pub assignee: Principal,
     pub needs: Vec<Id>,
     pub deadline: Option<Timestamp>,
@@ -262,6 +324,7 @@ pub fn create(new: NewTask, ctx: &Ctx) -> Result<Transition, Refusal> {
         id: new.id,
         channel: new.channel,
         title: new.title,
+        text: new.text,
         state,
         assigned_by: new.owner.clone(),
         owner: new.owner,
@@ -281,6 +344,7 @@ pub fn create(new: NewTask, ctx: &Ctx) -> Result<Transition, Refusal> {
         outcome: None,
         created_at: ctx.now,
         updated_at: ctx.now,
+        revision: 1,
     };
     task.due = next_due(&task, ctx);
     let events = vec![event(&task, EventKind::TaskCreated)];
@@ -300,6 +364,8 @@ fn event(t: &Task, kind: EventKind) -> TaskEvent {
             hold: t.hold.clone(),
             ended: None,
             clock: None,
+            ran: None,
+            revision: t.revision,
         },
     }
 }

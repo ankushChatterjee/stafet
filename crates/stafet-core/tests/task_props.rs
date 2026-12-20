@@ -26,7 +26,7 @@ struct Step {
 }
 
 fn step() -> impl Strategy<Value = Step> {
-    (0u8..16, 0u8..6, 0u32..400, any::<u16>()).prop_map(|(cmd, who, dt, bits)| Step {
+    (0u8..17, 0u8..6, 0u32..400, any::<u16>()).prop_map(|(cmd, who, dt, bits)| Step {
         cmd,
         who,
         dt,
@@ -66,6 +66,7 @@ fn ctx(now: Timestamp, by: Option<Actor>, bits: u16) -> Ctx {
         channel: stafet_proto::api::log::ChannelSettings {
             person: (bits & 1 == 0).then(|| p("user:oncall")),
             start_deadline: 120,
+            ..Default::default()
         },
         agent: Some(AgentCtx {
             limits: Limits {
@@ -78,6 +79,7 @@ fn ctx(now: Timestamp, by: Option<Actor>, bits: u16) -> Ctx {
         }),
         lease_secs: DEFAULT_LEASE_SECS,
         needs_done: bits >> 5 & 1 == 0,
+        offered: bits >> 6 & 1 == 0,
     }
 }
 
@@ -113,9 +115,11 @@ fn actor(t: &Task, who: u8, bits: u16, issued: &[u64]) -> Option<Actor> {
 fn command(t: &Task, n: u8, bits: u16) -> Command {
     let text = || "x".to_string();
     match n {
-        0 => Command::Claim,
+        0 => Command::Claim { ran: None },
         1 => Command::Renew {
             spent_usd: Some(f64::from(bits % 8) / 2.0),
+            harness: None,
+            model: None,
         },
         2 => Command::Complete {
             text: text(),
@@ -141,7 +145,7 @@ fn command(t: &Task, n: u8, bits: u16) -> Command {
         8 => Command::Assign {
             to: match bits % 4 {
                 0 => AssignTo::Person,
-                1 => AssignTo::Principal(Principal::inbox()),
+                1 => AssignTo::Principal(Principal::open()),
                 2 => AssignTo::Principal(p("user:bob")),
                 _ => AssignTo::Principal(p(FIXER)),
             },
@@ -156,6 +160,10 @@ fn command(t: &Task, n: u8, bits: u16) -> Command {
         13 => Command::NeedDone,
         // The clock that is due, or another one.
         14 => Command::Fire(t.due.map_or(DueKind::Lease, |d| d.kind)),
+        15 => Command::Amend {
+            text: text(),
+            data: None,
+        },
         _ => Command::Fire(DueKind::ALL[usize::from(bits) % DueKind::ALL.len()]),
     }
 }
@@ -168,6 +176,7 @@ fn first(s: &Start) -> Task {
             id: Id::new(IdKind::Message),
             channel: "web".parse().unwrap(),
             title: "t".into(),
+            text: "t".into(),
             owner: p("user:ada"),
             assignee: p(if s.to_agent { FIXER } else { "user:bob" }),
             needs: vec![],
@@ -211,7 +220,7 @@ fn check_invariants(old: &Task, new: &Task, cmd: &Command, now: Timestamp, issue
         "assignee {} is neither agent nor person",
         new.assignee
     );
-    if new.state == TaskState::Ready && new.assignee.is_agent() {
+    if new.state == TaskState::Ready && new.assignee.is_named_agent() {
         assert!(new.due.is_some(), "a ready task for an agent has no clock");
     }
     if new.state == TaskState::Claimed && new.assignee.is_agent() {
@@ -226,6 +235,16 @@ fn check_invariants(old: &Task, new: &Task, cmd: &Command, now: Timestamp, issue
     }
     if new.state == TaskState::Blocked {
         assert!(new.hold.is_some(), "blocked with no hold");
+    }
+    if matches!(cmd, Command::Amend { .. }) {
+        // An amendment changes the result and nothing else.
+        let (mut a, mut b) = (old.clone(), new.clone());
+        a.outcome = None;
+        b.outcome = None;
+        b.updated_at = a.updated_at;
+        assert_eq!(a, b, "an amendment changed more than the result");
+        let (o, n) = (old.outcome.as_ref().unwrap(), new.outcome.as_ref().unwrap());
+        assert_eq!((&o.by, o.state, o.epoch), (&n.by, n.state, n.epoch));
     }
 }
 
@@ -249,7 +268,7 @@ proptest! {
             match apply(&t, cmd.clone(), &c) {
                 Ok(tr) => {
                     prop_assert!(!stale, "a stale token changed the task with {cmd:?}");
-                    if matches!(cmd, Command::Claim) {
+                    if matches!(cmd, Command::Claim { .. }) {
                         issued.push(tr.task.epoch);
                     }
                     check_invariants(&t, &tr.task, &cmd, now, &issued);
@@ -275,7 +294,7 @@ proptest! {
             let by = actor(&t, st.who, st.bits, &[]);
             let cmd = command(&t, st.cmd, st.bits);
             if let Ok(tr) = apply(&t, cmd.clone(), &ctx(now, by, st.bits)) {
-                if matches!(cmd, Command::Claim) {
+                if matches!(cmd, Command::Claim { .. }) {
                     prop_assert!(tr.task.epoch > last);
                     last = tr.task.epoch;
                 }

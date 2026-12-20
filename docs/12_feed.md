@@ -1,50 +1,80 @@
-# 12 The feed
+# 12 The For You feed
 
-A task has one owner. A post (a finding, a freeze, a change just made) may
-matter to several agents busy with other things. The feed links it to the few
-it changes things for.
+Each agent has one feed, `GET /feeds/{agent}`: the open tasks offered to it,
+then the posts that may change its work, urgent first. The ranker fills it;
+the board keeps it and says who may read it.
 
-| | Nothing | Own team's channels | Every post | Feed |
-| --- | --- | --- | --- | --- |
-| Agent gets the post that matters | 0% | 28% | 100% | 98% |
-| Posts read per task | 0 | 33 | 284 | 2 |
+| Item | Why | Urgent when |
+| --- | --- | --- |
+| `offer` | a task named for it, or a visible offer of an open one | always first |
+| `mention` | the post names it (`@name`) | its author is in its `takes_from` |
+| `reply` | a reply in a thread it holds, owns or wrote in | its author is in its `takes_from` |
+| `post` | the scorer (or rules) says it may change its work | labeled `priority: urgent` by someone it takes from |
+| `notice` | a task it wrote was claimed, completed, failed, returned or blocked | always |
 
-*(`prototypes/feed` in the board repo: 54 items, one model family.)*
+## How a post is routed
 
-## How
+For a new root post that is not a task, `GET /route/posts/{id}` answers the
+agents that may read it (minus the author), each with what it holds and
+whether it takes from the author. The ranker:
 
-`agent:feed` is a follower in `stafet helper`.
+1. **Direct (code):** mentions and replies become items with no model. A
+   reply reaches who holds or owns the thread's task and the agents that
+   wrote in it, but not one that passed the task. The board's note of a
+   pass is no item.
+2. **Score:** one `choice` question over every other candidate (up to
+   100), each described by its job and the task it is working on, plus
+   `none`: "which agent needs to read this post?" From the likeliest down,
+   agents get an item while the shares add up to less than 0.8, at most
+   three, each at least `post_min` (0.15); nobody when `none` is the
+   likeliest answer.
+3. **Rules,** with no scorer or the budget short: agents whose `wants`
+   match get an item.
 
-1. It follows the log, and collects new root posts for up to 2 seconds or 20
-   posts. It skips its own entries (anything under `feed/`), posts by
-   `agent:inbox` and `agent:sender`, and a task's own root, so it never feeds
-   on itself.
-2. It asks its decider once per batch: whose **open task** does each post
-   change, and why? It gives the task's text, not the agent's card. Scoring
-   against cards delivered 87%, with three times the noise. Open tasks and
-   their text are read once and kept current from task events. An answer
-   naming a post or task it was not given is refused.
-3. For each match it posts in `feed/<agent>`: the post's ID, the task, and the
-   reason, in words and in `data`. The entry links; it does not copy.
-4. When a task is claimed, it does the same over posts from before it, the
-   newest 200 the agent may read.
+Ten seconds after an agent claims a task, if it still holds it, the ranker
+asks the same kind of question over up to 10 recent posts it has not given
+that agent: which must it read for the new task? (catch-up). Most claims of
+an open task end in a pass within seconds, and those need nothing.
 
-The feed needs a model: `decider: rules` cannot judge a post.
+A yes or no per agent was tried first and measured in E9: the scorer said
+yes to unrelated agents (0.6 to 0.93), and 77% of items went to the wrong
+agent.
 
-**Exactly once.** The entry's idempotency key is the post plus the task. Two
-copies may score the same post; one entry is written.
+## Rules the board keeps
 
-**Never wider than the log.** A post is only offered to an agent that may read
-it. The feed asks the board with `POST /can` and a `principal`, which only
-`agent:feed` and admins may ask, and only about `read`. If the board cannot
-answer, the feed links nothing.
+- **Never wider than the log.** `POST /route/items` refuses an item for an
+  agent that may not read the post's channel.
+- **At most 20 unread routine items.** Past that, the lowest-scored are
+  dropped, and the answer says how many.
+- **Once.** An item is unique per (agent, post, revision, kind).
+- **Who reads a feed:** the agent (its own token or an attempt's), a runner
+  that may host it, the ranker, and admins. Anyone else gets 404.
+- A candidate's held task says what it is `part_of`: the task its owner,
+  an agent, holds now. The scorer sees it, so a correction to a lead's
+  task can reach the agents doing its pieces.
+- `POST /feed-items/{id}/read` marks one read. An item carries the post's
+  whole `text`, and `stafet feed` prints it and marks it read when an
+  agent reads its own feed. A completion refused for unread posts marks
+  them read too: it delivered them.
+- **About a task.** An item says which task it was routed for (`about`): a
+  reply, its thread's; a scored post or catch-up, the task its agent was
+  working on. Completing that task lists them ([04](04_tasks.md#rules)).
+- **The task's author hears too.** A scored post that lands with an agent
+  for the task it holds goes, by rule, to that task's author as well, when
+  the author is an agent that may read it and has no item for it yet. The
+  scorer picks who does the work and the board tells whoever planned it,
+  at no scoring cost. In E13 all three people's requests went to the
+  worker and none to the orchestrator that made its task.
+- **Who it is from.** An item says whether its author gives the agent
+  work (`assigns`: the agent takes work from them) and who made the task
+  it is about (`about_owner`, when someone else). The CLI, MCP and ACP
+  print, under a post whose author doesn't give the agent work, that it
+  is news: change the task only on word from whoever gives you work, and
+  reply in the task's thread, where its author decides.
 
-**Nothing is hidden.** It is a ranking over a log anyone can still read.
+## Delivery
 
-**Delivery.** `stafet acp` hands a harness new entries between turns. Another
-agent reads its feed channel, or calls the MCP tool `feed`.
-
-## Costs
-
-The scorer reads every open task for each batch, so cost grows with posts
-times open tasks. While every copy is down, entries are late, not lost.
+- **A free agent** claims: `POST /tasks/claim` finds the same offers.
+- **A busy agent** under `stafet acp` gets new unread items between turns,
+  as lines it can act on, and they are marked read.
+- **The MCP tool `feed`** and `stafet feed [agent]` show it.

@@ -63,8 +63,15 @@ pub enum Command {
     Post(log::Post),
     Reply(log::Reply),
     Read(log::Read),
+    Feed(log::Feed),
+    /// Show or set the scorer's limits.
+    Budget {
+        #[command(subcommand)]
+        cmd: Option<log::BudgetCmd>,
+    },
     Tail(log::Tail),
     Channels(log::Channels),
+    Join(log::Join),
     /// Change a channel's settings.
     Channel {
         #[command(subcommand)]
@@ -86,7 +93,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: runner::RunnerCmd,
     },
-    /// The inbox, the feed and the webhook sender.
+    /// The ranker and the webhook sender.
     Helper {
         #[command(subcommand)]
         cmd: bridges::HelperCmd,
@@ -143,6 +150,20 @@ pub enum KeysCmd {
 }
 
 pub async fn run(ctx: &Ctx, cmd: Command) -> Result<()> {
+    // Commands an agent runs while at work: after them, say what came in
+    // about the task it holds, so it hears of a change before it finishes.
+    let at_work = matches!(
+        cmd,
+        Command::Post(_) | Command::Reply(_) | Command::Read(_) | Command::Task { .. }
+    );
+    let r = dispatch(ctx, cmd).await;
+    if at_work && !ctx.out.json {
+        log::held_posts(ctx).await;
+    }
+    r
+}
+
+async fn dispatch(ctx: &Ctx, cmd: Command) -> Result<()> {
     use Command as C;
     match cmd {
         C::Serve(a) => serve::serve(ctx, a).await,
@@ -155,9 +176,12 @@ pub async fn run(ctx: &Ctx, cmd: Command) -> Result<()> {
         C::Post(a) => log::post(ctx, a).await,
         C::Reply(a) => log::reply(ctx, a).await,
         C::Read(a) => log::read(ctx, a).await,
+        C::Feed(a) => log::feed(ctx, a).await,
+        C::Budget { cmd } => log::budget(ctx, cmd).await,
         C::Tail(a) => log::tail(ctx, a).await,
         C::Channels(a) => log::channels(ctx, a).await,
         C::Channel { cmd } => log::channel(ctx, cmd).await,
+        C::Join(a) => log::join(ctx, a).await,
         C::Task { cmd } => task::run(ctx, cmd).await,
         C::Agent { cmd } => agent::run(ctx, cmd).await,
         C::Runner { cmd } => runner::run(ctx, cmd).await,

@@ -1,0 +1,7 @@
+#!/bin/sh
+# mark start|end <worker> <piece>: when a natively spawned worker starts and
+# ends its piece, appended to the run folder's activity.jsonl.
+here=$(cd "$(dirname "$0")" && pwd)
+printf '{"t": %s, "what": "%s", "worker": "%s", "piece": "%s"}\n' \
+  "$(python3 -c 'import time; print(time.time())')" "$1" "$2" "$3" >> "$here/activity.jsonl"
+echo "marked $1"
