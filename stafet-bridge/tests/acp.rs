@@ -339,7 +339,7 @@ async fn a_harness_that_names_no_model_is_not_spoken_for() {
 /// The task, with what a person approved on it.
 fn approved(title: &str) -> Value {
     let mut t = task("claimed");
-    t["approvals"] = json!([{"request": {"kind": "delete", "title": title},
+    t["approvals"] = json!([{"asked": "may I?", "request": {"kind": "delete", "title": title},
                              "by": "user:ada", "at": "2026-12-17T08:00:00Z"}]);
     t
 }

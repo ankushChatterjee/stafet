@@ -75,6 +75,10 @@ pub fn task(t: &Task) {
     if let Some(b) = t.budget_usd {
         rows.push(("budget", format!("${:.2} of ${b:.2} spent", t.spent_usd)));
     }
+    for a in &t.approvals {
+        let asked = a.asked.lines().next().unwrap_or_default();
+        rows.push(("approved", format!("by {}: {asked}", a.by)));
+    }
     if let Some(h) = &t.hold {
         rows.push(("hold", format!("{}: {}", kind_word(h.kind), h.text)));
     }

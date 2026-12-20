@@ -27,8 +27,8 @@ any open state ─→ canceled
    `unblock` and `reopen` clear it and reset the attempts, and drop a
    deadline that has passed, which would otherwise block the task again.
    **An `approval` or `budget` hold is a person's.** No agent clears one,
-   owner or not. `approve` keeps the hold's `request` on the task, and the
-   next attempt may do exactly that ([14](14_bridges.md)). `unblock` on the
+   owner or not. `approve` records on the task who approved what, with the
+   hold's `request` if it has one, and the next attempt may do exactly that ([14](14_bridges.md)). `unblock` on the
    same hold lets the work go on without it. `reopen` forgets approvals.
 4. **`for` a person** has no start deadline. A person may complete, fail or
    pass a task assigned to them without claiming it.

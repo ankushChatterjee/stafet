@@ -168,10 +168,14 @@ pub struct ApprovalRequest {
     pub input: Value,
 }
 
-/// A request a person approved, kept on its task.
+/// That a person approved something on a task, and what.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Approval {
-    pub request: ApprovalRequest,
+    /// The hold's text, as the person was shown it.
+    pub asked: String,
+    /// What the next run may do, when the hold carried a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ApprovalRequest>,
     pub by: Principal,
     pub at: Timestamp,
 }

@@ -40,7 +40,7 @@ replaced against this page and the conformance suite. Types are in
   "deadline" | null, "due": { "at", "kind": "start|lease|attempt|deadline|needs" } | null,
   "check": { "command": ["…"] } | null, "budget_usd" | null, "spent_usd",
   "hold": { "kind": "question|attempts|deadline|budget|approval", "text", "request"?: Request } | null,
-  "approvals"?: [ { "request": Request, "by", "at" } ],   // Request: { "kind", "title", "input"? }
+  "approvals"?: [ { "asked", "request"?: Request, "by", "at" } ],   // Request: { "kind", "title", "input"? }
   "outcome": { "state", "text", "data", "by", "via", "epoch", "at", "ran"?: Ran, "amended"?: "…" } | null,
   "created_at", "updated_at" }
 
@@ -102,7 +102,7 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `POST /tasks/{id}/pass` `{reason}` | H | This agent marked tried. A named task goes back to its author (blocked, hold `returned`); an open one stays open |
 | `POST /tasks/{id}/block` `{kind, text, request?}` | H, owner, P manage | Waits for a person. `request` only with `approval`, at most 64 KB; the hold's text is then made from it |
 | `POST /tasks/{id}/unblock` `{text?}` | owner, assignee person, P manage. An `approval` or `budget` hold: only a user | Ready again, with attempts reset. Grants nothing |
-| `POST /tasks/{id}/approve` `{text?}` | a user who is the owner, in the owner's team, the assignee, or has P manage | On an `approval` hold: keeps its `request` in `approvals`, then as `unblock` |
+| `POST /tasks/{id}/approve` `{text?}` | a user who is the owner, in the owner's team, the assignee, or has P manage | On an `approval` hold: adds to `approvals` the hold's text as `asked`, and its `request`, then as `unblock` |
 | `POST /tasks/{id}/assign` `{to, reason?}` | owner, P manage | Needs `instruct` on an agent. `to: "person"` is the channel's person. Ends a live claim |
 | `POST /tasks/{id}/needs` `{needs: []}` | owner, P manage | Not while claimed or finished. Cycles refused |
 | `POST /tasks/{id}/preempt` `{reason}` | owner, P manage | Ends a live claim; ready again |

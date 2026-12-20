@@ -510,15 +510,13 @@ fn approve(t: &mut Task, ctx: &Ctx, ev: &mut Vec<TaskEvent>) -> Result<(), Refus
     let Some(hold) = hold else {
         return Err(Refusal::state(t, "approve"));
     };
-    if let Some(request) = hold.request.clone()
-        && !t.approvals.iter().any(|a| a.request == request)
-    {
-        t.approvals.push(Approval {
-            request,
-            by: by.principal.clone(),
-            at: ctx.now,
-        });
-    }
+    let approval = Approval {
+        asked: hold.text.clone(),
+        request: hold.request.clone(),
+        by: by.principal.clone(),
+        at: ctx.now,
+    };
+    t.approvals.push(approval);
     start_over(t, ctx);
     push(
         ev,

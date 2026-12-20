@@ -402,7 +402,16 @@ async fn prompt(
 async fn approvals(board: Option<&BoardSide>) -> Vec<ApprovalRequest> {
     let Some(b) = board else { return vec![] };
     match b.client.tasks().get(&b.task).await {
-        Ok(t) => t.approvals.into_iter().map(|a| a.request).collect(),
+        Ok(t) => {
+            // Approved twice is still good once a run.
+            let mut approved: Vec<ApprovalRequest> = vec![];
+            for r in t.approvals.into_iter().filter_map(|a| a.request) {
+                if !approved.contains(&r) {
+                    approved.push(r);
+                }
+            }
+            approved
+        }
         Err(e) => {
             tracing::warn!(error = %e, "reading the task's approvals");
             vec![]

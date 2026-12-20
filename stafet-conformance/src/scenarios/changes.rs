@@ -161,7 +161,7 @@ async fn approval_takes_a_person(w: World) -> Check {
                 .map(|a| a.request)
                 .collect::<Vec<_>>(),
         ),
-        (TaskState::Ready, vec![request]),
+        (TaskState::Ready, vec![Some(request)]),
         "approved by a person:",
     )?;
     refused(
@@ -171,6 +171,23 @@ async fn approval_takes_a_person(w: World) -> Check {
             .await,
         ErrorCode::WrongState,
         "approving a ready task",
+    )?;
+    // One without a request still says on the task who approved what.
+    let q = BlockRequest {
+        kind: HoldKind::Approval,
+        text: "may I publish?".into(),
+        request: None,
+    };
+    boss.client.tasks().block(&t.id, &q).await?;
+    let done = boss
+        .client
+        .tasks()
+        .approve(&t.id, &ApproveRequest::default())
+        .await?;
+    eq(
+        done.approvals.last().map(|a| (a.asked.as_str(), &a.by)),
+        Some(("may I publish?", &boss.principal)),
+        "the record of an approval:",
     )
 }
 
