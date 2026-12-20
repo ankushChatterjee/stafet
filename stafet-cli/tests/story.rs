@@ -345,3 +345,28 @@ async fn a_subscription_is_set_from_the_command_line() {
         listed.stdout
     );
 }
+
+/// `task complete` and `task reply` are what agents try first.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_names_agents_guess_work() {
+    let s = TestServer::start().await;
+    let person = admin(&s).await;
+    let agent = agent_machine(&person, &s, "echo").await;
+    let made = person
+        .run(&[
+            "--json",
+            "task",
+            "new",
+            "demo",
+            "say hello",
+            "--for",
+            "agent:demo/echo",
+        ])
+        .await
+        .ok();
+    let id = id_of(&made);
+    agent.run(&["task", "claim"]).await.ok();
+    agent.run(&["task", "reply", &id, "on it"]).await.ok();
+    let done = agent.run(&["task", "complete", &id, "hello"]).await.ok();
+    assert!(done.stdout.starts_with("completed"), "{}", done.stdout);
+}

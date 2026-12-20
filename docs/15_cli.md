@@ -12,7 +12,7 @@ and `secrets rewrap`. The code is `stafet-cli`.
 | The server | `serve`, `serve --dev`, `serve --check`, `keys new`, `secrets rewrap` | the database, a key file |
 | Signing in | `login`, `logout`, `whoami` | a server |
 | Channels | `post`, `reply`, `read`, `tail`, `channels`, `channel show\|set`, `join` | a login |
-| Tasks | `task new\|list\|show\|claim\|renew\|done\|fail\|release\|pass\|block\|unblock\|approve\|assign\|needs\|preempt\|cancel\|reopen\|amend\|wait` | a login, or the attempt token |
+| Tasks | `task new\|list\|show\|claim\|renew\|done\|fail\|release\|pass\|block\|unblock\|approve\|assign\|needs\|preempt\|cancel\|reopen\|amend\|wait` (`complete` is `done`, and `task reply` is `reply`) | a login, or the attempt token |
 | Agents | `agent init\|check\|apply\|list\|show\|remove` | a folder with `agent.yaml`; a login to apply |
 | Runners | `runner enroll\|start\|list\|remove` | a login, or a runner invite |
 | Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `secrets` | a login |

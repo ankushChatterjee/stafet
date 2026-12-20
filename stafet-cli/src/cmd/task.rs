@@ -50,6 +50,9 @@ pub enum TaskCmd {
         after_help = "example:\n  stafet task new web \"fix the flaky login test\" --for agent:web/fixer"
     )]
     New(New),
+    /// `stafet reply`, under the name agents try.
+    #[command(hide = true)]
+    Reply(super::log::Reply),
     /// List tasks, open ones by default.
     #[command(after_help = "example:\n  stafet task list --under web --state ready")]
     List(List),
@@ -80,6 +83,7 @@ pub enum TaskCmd {
     #[command(
         after_help = "example:\n  stafet task done msg_0193b2c0f0a07000800000000000000a \"fixed in #412\""
     )]
+    #[command(visible_alias = "complete")]
     Done {
         id: Id,
         /// The result; read from standard input when left out or `-`.
@@ -310,6 +314,7 @@ fn deadline(s: &str) -> Result<Timestamp> {
 pub async fn run(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
     match cmd {
         TaskCmd::New(a) => new(ctx, a).await,
+        TaskCmd::Reply(a) => super::log::reply(ctx, a).await,
         TaskCmd::List(a) => list(ctx, a).await,
         TaskCmd::Show { id } => {
             let t = ctx
