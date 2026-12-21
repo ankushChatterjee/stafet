@@ -1,0 +1,20 @@
+[package]
+name = "stafet-policy"
+description = "Who may take a task: Cedar policies over facts the server stamps. Pure: no I/O, no clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+stafet-proto.workspace = true
+cedar-policy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

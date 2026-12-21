@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc aa782adec3b9aea5d5e8b5a495c332f293c1ef92f55de29d64d0dc072f818efb # shrinks to c = Case { owner: "svc:ci", channel: "payments", opener: "user:ada", author: Agent { name: Principal { kind: Agent, name: "helper" }, owner: Account { principal: Principal { kind: User, name: "ada" }, teams: [Principal { kind: Team, name: "payments" }] } }, origin: "svc:ci" }
+cc 366b3a8cc4525f0a519b7e1d2fcb67e3a4f8d551c2dcd61e3ae227ff70ace810 # shrinks to c = Case { owner: "user:bob", channel: "payments-eu", opener: "user:ada", author: Account(Account { principal: Principal { kind: User, name: "ada" }, teams: [Principal { kind: Team, name: "payments" }] }), origin: "user:ada" }, m = 256, fi = 0
+cc 52b3aee95cf2f8714f15e7467b9e52cd7888c2d0d72a4515a216bb30f03d79eb # shrinks to v = Vetted { effect: Permit, action: Take, principal: Agent(Principal { kind: Agent, name: "a" }), path: None }, w = Writer { admin: false, accounts: [], teams: [], manages: [] }, owner = 0
+cc 83b1257dd96c67c53fa9a8df8cca40201a386ee8ec70a7ec52a5a01dbc870b99 # shrinks to v = Vetted { effect: Forbid, action: Take, principal: Any, path: Some(ChannelPath("payments")) }, w = Writer { admin: false, accounts: [], teams: [], manages: [] }
+cc cc043efd95c0ef4e8d4a40b6dd1bd86f713382529517a0b572ac422ef5825e4a # shrinks to v = Vetted { effect: Permit, action: Take, principal: Team(Principal { kind: Team, name: "payments" }), path: Some(ChannelPath("data")) }, w = Writer { admin: false, accounts: [], teams: [Principal { kind: Team, name: "payments" }], manages: [] }, owner = 0

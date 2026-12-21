@@ -13,6 +13,7 @@ members = [
     "stafet-cli",
     "stafet-conformance",
     "stafet-testkit",
+    "stafet-policy",
     "research/stafet-experiments",
 ]
 
@@ -42,6 +43,8 @@ stafet-helper = { path = "stafet-helper" }
 stafet-bridge = { path = "stafet-bridge" }
 stafet-conformance = { path = "stafet-conformance" }
 stafet-testkit = { path = "stafet-testkit" }
+stafet-policy = { path = "stafet-policy" }
+cedar-policy = "4.16"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v7", "serde"] }
