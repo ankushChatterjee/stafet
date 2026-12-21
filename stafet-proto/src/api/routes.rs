@@ -75,3 +75,6 @@ pub const SUBSCRIPTION_KEY: &str = "/subscriptions/{name}/key";
 pub const CURSOR: &str = "/cursors/{name}";
 pub const FILES: &str = "/files";
 pub const FILE: &str = "/files/{id}";
+
+pub const POLICIES: &str = "/policies";
+pub const POLICY: &str = "/policies/{id}";

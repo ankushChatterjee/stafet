@@ -19,6 +19,7 @@ stafet-server.workspace = true
 stafet-helper.workspace = true
 stafet-bridge.workspace = true
 stafet-conformance.workspace = true
+stafet-policy.workspace = true
 tokio-util.workspace = true
 # No colour: plain text reads the same in every terminal, log and paste.
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive", "env"] }

@@ -129,6 +129,11 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::PUT, "/cursors/{name}", Ok),
         r(Method::POST, "/files", Hidden),
         r(Method::GET, "/files/{id}", Hidden),
+        r(Method::POST, "/policies", Forbidden),
+        r(Method::GET, "/policies", Ok),
+        r(Method::GET, "/policies/{id}", Hidden),
+        r(Method::PUT, "/policies/{id}", Hidden),
+        r(Method::DELETE, "/policies/{id}", Hidden),
     ];
     for a in stafet_proto::api::routes::TASK_ACTIONS {
         t.push(r(Method::POST, action_path(a), Hidden));
@@ -181,6 +186,7 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
                 p if p.starts_with("/api-keys") => &f.key,
                 p if p.starts_with("/sessions") => "ses_0193b2c0f0a07000800000000000000a",
                 p if p.starts_with("/files") => "file_0193b2c0f0a07000800000000000000a",
+                p if p.starts_with("/policies") => "pol_0193b2c0f0a07000800000000000000a",
                 p if p.starts_with("/feed-items") => "1",
                 _ => &f.task,
             },
@@ -224,6 +230,9 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
             json!({"url": "https://example.com/x", "kinds": [], "under": ch})
         }
         ("PUT", "/cursors/{name}") => json!({"cursor": "0", "expect": null}),
+        ("POST", "/policies") | ("PUT", "/policies/{id}") => json!({
+            "source": format!("forbid (principal, action == Action::\"take\", resource in Channel::\"{ch}\");")
+        }),
         ("POST", "/tasks/{id}/fail") => json!({"text": "x", "retry": false}),
         ("POST", "/tasks/{id}/complete") => json!({"text": "x"}),
         ("POST", "/tasks/{id}/amend") => json!({"text": "x"}),

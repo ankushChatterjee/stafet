@@ -11,6 +11,7 @@ pub mod identity;
 pub mod log;
 pub mod login;
 mod oidc;
+pub mod policy;
 pub mod runner;
 pub mod serve;
 pub mod task;
@@ -145,6 +146,12 @@ pub enum Command {
         cmd: edges::SubscriptionCmd,
     },
 
+    /// Say which agents may take which tasks.
+    Policy {
+        #[command(subcommand)]
+        cmd: policy::PolicyCmd,
+    },
+
     Conformance(bridges::Conformance),
     /// Print shell completions.
     #[command(after_help = "example:\n  stafet completions zsh > ~/.zfunc/_stafet")]
@@ -221,6 +228,7 @@ async fn dispatch(ctx: &Ctx, cmd: Command) -> Result<()> {
         C::ApiKey { cmd } => identity::api_key(ctx, cmd).await,
         C::Hook { cmd } => edges::hook(ctx, cmd).await,
         C::Subscription { cmd } => edges::subscription(ctx, cmd).await,
+        C::Policy { cmd } => policy::run(ctx, cmd).await,
         C::Conformance(a) => bridges::conformance(ctx, a).await,
         C::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "stafet", &mut std::io::stdout());

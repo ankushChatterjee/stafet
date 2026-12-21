@@ -8,6 +8,7 @@ mod edges;
 mod identity;
 mod log;
 mod meta;
+mod policies;
 mod route;
 mod tasks;
 
@@ -18,6 +19,7 @@ pub use edges::{Cursors, Files, Hooks, Subscriptions};
 pub use identity::{ApiKeys, Auth, Invites, ServiceAccounts, Sessions};
 pub use log::{Events, Log, ThreadTail};
 pub use meta::Meta;
+pub use policies::Policies;
 pub use route::Route;
 pub use tasks::Tasks;
 
@@ -74,5 +76,8 @@ impl Client {
     }
     pub fn route(&self) -> Route<'_> {
         Route(self)
+    }
+    pub fn policies(&self) -> Policies<'_> {
+        Policies(self)
     }
 }

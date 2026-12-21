@@ -1,0 +1,3 @@
+# `stafet_client::Error::Api` holds the server's whole error body (152 bytes);
+# the default of 128 started to flag every function that returns it.
+large-error-threshold = 192

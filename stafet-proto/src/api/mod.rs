@@ -9,6 +9,7 @@ pub mod edges;
 pub mod identity;
 pub mod log;
 pub mod meta;
+pub mod policies;
 pub mod route;
 pub mod routes;
 pub mod tasks;

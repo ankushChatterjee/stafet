@@ -85,13 +85,18 @@ pub enum EventKind {
     /// An agent joined a channel; the data says who and its posters.
     #[serde(rename = "channel.joined")]
     ChannelJoined,
+    /// A policy was written (made or replaced); the data says its version.
+    #[serde(rename = "policy.written")]
+    PolicyWritten,
+    #[serde(rename = "policy.retired")]
+    PolicyRetired,
     /// A kind this crate does not know yet: a newer server's.
     #[serde(other, rename = "unknown")]
     Unknown,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 25] = [
+    pub const ALL: [EventKind; 27] = [
         Self::MessagePosted,
         Self::LabelSet,
         Self::LabelRemoved,
@@ -117,6 +122,8 @@ impl EventKind {
         Self::AgentRemoved,
         Self::ChannelSettingsSet,
         Self::ChannelJoined,
+        Self::PolicyWritten,
+        Self::PolicyRetired,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -146,6 +153,8 @@ impl EventKind {
             Self::AgentRemoved => "agent.removed",
             Self::ChannelSettingsSet => "channel.settings_set",
             Self::ChannelJoined => "channel.joined",
+            Self::PolicyWritten => "policy.written",
+            Self::PolicyRetired => "policy.retired",
             Self::Unknown => "unknown",
         }
     }

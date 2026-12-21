@@ -68,7 +68,7 @@ Event kinds: `message.posted`, `label.set`, `label.removed`, `task.created`,
 `task.assigned`, `task.blocked`, `task.unblocked`, `task.completed`,
 `task.failed`, `task.reopened`, `task.amended`, `task.canceled`, `task.needs_set`,
 `task.expired` (data says which clock), `agent.applied`, `agent.removed`,
-`channel.settings_set`, `channel.joined`.
+`channel.settings_set`, `channel.joined`, `policy.written`, `policy.retired` (the last two on the channel `policies`).
 A `task.*` event's data holds `state`, `assignee`, `epoch`, and `reason` or
 `outcome` where there is one, so a follower rarely needs a second read.
 
@@ -139,6 +139,9 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `GET /subscriptions/{name}/key` | `agent:sender` | Its signing key; recorded |
 | `GET /cursors/{name}`, `PUT` `{cursor, expect}` | its own principal | Compare and set: 409 with `data.cursor` when `expect` is not where it is |
 | `POST /files?channel=&name=` (raw body), `GET /files/{id}` | P post; its uploader, or P read on a message that has it | Up to 25 MB. Attached by its uploader, in its channel. Served as a download |
+| **Policies** ([20](20_policies.md)) | | Stored only: no offer, claim or renewal consults them yet |
+| `POST /policies` `{source}`, `PUT /policies/{id}` `{source}`, `DELETE /policies/{id}` `{reason?}` | a person or a service account, never an agent; who may write what is [20](20_policies.md#who-may-write-what) | One Cedar `permit` or `forbid`. A source that does not vet is 400 `invalid` with a hint. `PUT` stores the next version, `DELETE` retires; 409 on a retired one. Answers `{id: "pol_…", version, source, effect, action, path?, principal?, written_by, written_at, created_by, created_at, retired_at?, retired_by?}` |
+| `GET /policies/{id}?history=`, `GET /policies?under=&writer=&retired=&history=` | what the caller wrote, what is on a path it may read, and what names no path; else 404 | `history` adds `history: [{version, source, by, at}]`, newest first |
 
 ## A session may claim an agent when
 
