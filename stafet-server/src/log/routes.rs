@@ -45,6 +45,8 @@ pub(super) async fn channels(
             channel: h.channel,
             last_seq: u64::try_from(h.seq).unwrap_or(0),
             last_at: Some(h.last_at),
+            opener: h.opener,
+            opened_at: h.opened_at,
         })
         .collect();
     Ok(Json(Channels { channels }))
@@ -141,7 +143,7 @@ pub(super) async fn channel_put(
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
     }
-    store::put_settings(&mut tx, &channel, &w.body, &caller.principal).await?;
+    store::put_settings(&mut tx, &channel, &w.body, &caller.actor()).await?;
     let now = store::settings(&mut tx, &channel).await?;
     tx.commit_with(StatusCode::OK, &now).await
 }

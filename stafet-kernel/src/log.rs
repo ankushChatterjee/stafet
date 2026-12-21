@@ -16,6 +16,10 @@ use crate::{Error, Result};
 pub struct Actor {
     pub principal: Principal,
     pub via: Option<Id>,
+    /// The account acting: the principal itself if it is one, an agent's
+    /// owner, a hook's maker; none for the board's own. Recorded as the
+    /// opener of a channel it first writes in.
+    pub account: Option<Principal>,
 }
 
 impl Actor {
@@ -24,6 +28,7 @@ impl Actor {
         Self {
             principal: Principal::agent("stafet").expect("a valid name"),
             via: None,
+            account: None,
         }
     }
 }
@@ -77,6 +82,12 @@ const APPEND: &str = "
         on conflict (channel) do update
             set seq = channel_heads.seq + 1, last_at = excluded.last_at
         returning seq, last_at
+    ),
+    -- The first event makes the channel exist: record who opened it, once.
+    opened as (
+        insert into channel_openers (channel, opener, opened_at)
+        select $1, $8, head.last_at from head where head.seq = 1
+        on conflict (channel) do nothing
     )
     insert into events (xid, id, channel, seq, kind, subject, actor, via, at, data)
     select pg_current_xact_id()::text::bigint + (select xid_offset from kernel_state),
@@ -96,6 +107,7 @@ pub(crate) async fn append(conn: &mut PgConnection, e: NewEvent<'_>) -> Result<L
         .bind(e.actor.principal.to_string())
         .bind(e.actor.via.as_ref().map(ToString::to_string))
         .bind(&e.data)
+        .bind(e.actor.account.as_ref().map(ToString::to_string))
         .fetch_one(conn)
         .await?;
     Ok(LogEvent {
@@ -219,14 +231,19 @@ pub struct Head {
     pub channel: ChannelPath,
     pub seq: i64,
     pub last_at: Timestamp,
+    /// The account that first wrote here, and when (the database's time).
+    /// `None` for a channel older than the record.
+    pub opener: Option<Principal>,
+    pub opened_at: Option<Timestamp>,
 }
 
 /// Channels that have had an event, at or under `under`, by path.
 pub async fn heads(conn: &mut PgConnection, under: Option<&ChannelPath>) -> Result<Vec<Head>> {
     let rows = sqlx::query(
-        "select channel, seq, last_at from channel_heads
-         where $1::text is null or channel = $1 or starts_with(channel, $1 || '/')
-         order by channel",
+        "select h.channel, h.seq, h.last_at, o.opener, o.opened_at
+         from channel_heads h left join channel_openers o on o.channel = h.channel
+         where $1::text is null or h.channel = $1 or starts_with(h.channel, $1 || '/')
+         order by h.channel",
     )
     .bind(under.map(ChannelPath::as_str))
     .fetch_all(conn)
@@ -240,6 +257,14 @@ pub async fn heads(conn: &mut PgConnection, under: Option<&ChannelPath>) -> Resu
                     .map_err(|e| Error::internal(format!("stored channel: {e}")))?,
                 seq: r.get("seq"),
                 last_at: Timestamp::new(r.get::<OffsetDateTime, _>("last_at")),
+                opener: r
+                    .get::<Option<String>, _>("opener")
+                    .map(|o| o.parse())
+                    .transpose()
+                    .map_err(|e| Error::internal(format!("stored opener: {e}")))?,
+                opened_at: r
+                    .get::<Option<OffsetDateTime>, _>("opened_at")
+                    .map(Timestamp::new),
             })
         })
         .collect()

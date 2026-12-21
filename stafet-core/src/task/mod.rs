@@ -8,6 +8,7 @@
 
 mod clocks;
 mod needs;
+mod origin;
 mod rules;
 
 use stafet_proto::{
@@ -20,6 +21,7 @@ use stafet_proto::{
 
 pub use clocks::{fire, next_due};
 pub use needs::creates_cycle;
+pub use origin::{Poster, origin_of};
 
 /// Seconds a claim lasts between renewals unless configured otherwise.
 pub const DEFAULT_LEASE_SECS: u64 = 300;
@@ -308,6 +310,8 @@ pub struct NewTask {
     /// The root message's text.
     pub text: String,
     pub owner: Principal,
+    /// From [`origin_of`]; the board's, never the client's.
+    pub origin: Option<Principal>,
     /// `agent:open` when the request named nobody.
     pub assignee: Principal,
     pub needs: Vec<Id>,
@@ -346,6 +350,7 @@ pub fn create(new: NewTask, ctx: &Ctx) -> Result<Transition, Refusal> {
         state,
         assigned_by: new.owner.clone(),
         owner: new.owner,
+        origin: new.origin,
         assignee: new.assignee,
         holder: None,
         epoch: 0,

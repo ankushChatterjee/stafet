@@ -2,6 +2,7 @@
 //! features mint. The decision itself is the kernel's `can()`; see
 //! `docs/09_access.md`.
 
+pub mod accounts;
 pub mod grants;
 pub mod names;
 pub mod tokens;
@@ -55,6 +56,10 @@ impl Feature for Access {
             .route("/teams/{name}", put(put_team).get(get_team))
             .route("/auth/whoami", get(whoami))
             .route("/auth/revoke", post(revoke))
+    }
+
+    fn accounts(&self) -> Option<std::sync::Arc<dyn stafet_kernel::Accounts>> {
+        Some(std::sync::Arc::new(accounts::Finder))
     }
 
     fn on_start<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Result<()>> {
@@ -153,7 +158,9 @@ async fn can(
                     "about another principal, only read may be asked",
                 ));
             }
-            let policy = stafet_kernel::Policy::load(&mut *ctx.conn().await?, &p).await?;
+            let mut conn = ctx.conn().await?;
+            let account = accounts::account_of(&mut conn, &p).await?;
+            let policy = stafet_kernel::Policy::load_acting(&mut conn, &p, account).await?;
             policy.can(q.verb, &q.resource)
         }
     };

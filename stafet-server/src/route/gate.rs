@@ -30,7 +30,7 @@ async fn reads(
     agent: &Principal,
     t: &stafet_proto::ChannelPath,
 ) -> Result<bool> {
-    let p = Policy::load(conn, agent).await?;
+    let p = crate::access::accounts::acting(conn, agent).await?;
     Ok(p.can(Verb::Read, &Resource::Channel(t.clone())).allowed)
 }
 
@@ -48,7 +48,7 @@ pub async fn allows(conn: &mut PgConnection, t: &Task, agent: &Principal) -> Res
     if !reads(conn, agent, &t.channel).await? {
         return Ok(false);
     }
-    let author = Policy::load(conn, &t.owner).await?;
+    let author = Policy::load_own(conn, &t.owner).await?;
     Ok(author.can(Verb::Instruct, &Resource::agent(agent)?).allowed)
 }
 
@@ -127,7 +127,7 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
     if !matches!(t.state, TaskState::Ready | TaskState::Waiting) {
         return Ok(vec![]);
     }
-    let author = Policy::load(conn, &t.owner).await?;
+    let author = Policy::load_own(conn, &t.owner).await?;
     let mut out = Vec::new();
     let all = directory::list(conn).await?;
     // An agent none of whose live sessions can fill the channel's needs is
@@ -168,7 +168,7 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
 
 /// Every agent that may read `m`'s channel, but not its author.
 async fn post_candidates(conn: &mut PgConnection, m: &Message) -> Result<Vec<Candidate>> {
-    let author = Policy::load(conn, &m.author).await?;
+    let author = Policy::load_own(conn, &m.author).await?;
     let mut out = Vec::new();
     for a in directory::list(conn).await? {
         if a.name == m.author || !a.name.is_named_agent() {

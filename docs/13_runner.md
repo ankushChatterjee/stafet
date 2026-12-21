@@ -3,7 +3,7 @@
 `stafet runner start` turns claimed tasks into processes on one machine, and
 watches them. It runs **as the account that is signed in** (a person's login,
 or a service account's key, API key or workload token) and has no identity
-of its own. It knows nothing of routing, models or harnesses. The code is
+of its own; the server-side record of one run is its **session**. It knows nothing of routing, models or harnesses. The code is
 `stafet-runner`; it talks to the board only through `stafet-client`.
 
 ## The session
@@ -11,8 +11,8 @@ of its own. It knows nothing of routing, models or harnesses. The code is
 On start the runner opens a session with `POST /sessions`: the account it runs
 as, the agents of its config, its slots, and labels (`host` is the machine's
 name, plus the config's `labels`). Every claim names the session, and the
-server lets it claim only for agents its account owns, or manages as a
-service account. The session is kept alive by the claim polls and lease
+server lets it claim only for agents its account owns. (To run a service
+account's agents, sign in as that account: `stafet service-account login`.) The session is kept alive by the claim polls and lease
 renewals themselves; the server marks it ended after 120 seconds without
 either, and it comes back if the runner does. On stop the runner ends it. If
 the server says `session_ended` the runner opens a new one and goes on. An
@@ -30,8 +30,8 @@ total.
 **An attempt runs on the declaration it was claimed with.** The claim's
 answer carries the agent as declared at that moment (with its `version` and
 `digest`, recorded on the task's `holder` too), and the runner starts the
-package, command, credential names and limits from that answer alone. It never asks
-the board for the agent again, so a version applied while the attempt runs
+package, command, credential names and limits from that answer alone. It
+never asks the board for the agent again, so a version applied while the attempt runs
 (or a rollback) changes the next claim, not this one. This is tested
 (`tests/attempts.rs`).
 
@@ -62,8 +62,9 @@ hash only. `worktree` is `git worktree add --detach` from a repo named in the
 config; it is removed after the attempt.
 
 The board holds no value. Each credential is read by the runner from its
-`source` when an attempt starts ([07](07_secrets.md)): the union of the
-agent's `run.secrets` and the names its channel needs. A name the runner does
+`source` when an attempt starts ([07](07_secrets.md); a walk-through is in
+[shared-resources](reference/shared-resources.md)): the union of the agent's
+`run.secrets` and the names its channel needs. A name the runner does
 not hold for the agent fails the attempt with a message naming it, never a
 value. Before any claim the runner checks the current declaration of each
 agent it runs and refuses to start if one names a credential it cannot fill.
@@ -116,8 +117,18 @@ nowhere else.
 
 ## The brief
 
-The thread as the agent reads it, on standard input and in `STAFET_BRIEF`.
-Each message has a header line that says whose it is and whether it is
+What the agent reads, on standard input and in `STAFET_BRIEF`, is the
+channel's note and then the thread. The note comes only when the channel has a
+description or needs: the description, quoted and marked as data, and each
+need with its description and how to reach it (`STAFET_PROXY_<NAME>`, `<NAME>`
+for an exposed one, or "not given to you"):
+
+```
+--- credentials this channel's tasks need
+| GITHUB_TOKEN: read access to acme's repositories on GitHub (send plain HTTP to $STAFET_PROXY_GITHUB_TOKEN/HOST/PATH and the proxy adds it)
+```
+
+The thread: each message has a header line that says whose it is and whether it is
 instructions (from someone the agent takes them from) or data, and every
 line of its text is quoted behind `| `, so no text can pass itself off as a
 header:
@@ -142,11 +153,12 @@ them. The runner reads the thread page by page and keeps no more than that.
 One per attempt with proxied credentials, on `127.0.0.1` and a random port. Each
 credential gets its own random password; the agent gets
 `STAFET_PROXY_<NAME>=http://127.0.0.1:<port>/<password>` and sends
-`<that>/<host>/<path>`. It takes plain HTTP, adds the credential, and sends
-HTTPS to a host the credential's limits allow, for an agent it serves,
-  **only while the claim is live**: the proxy's gate is opened for a lease,
-  extended by each accepted renewal, and shut at once when a renewal is
-  refused or the attempt ends (403, "the claim has ended").
+`<that>/<host>/<path>`. It takes plain HTTP, adds the credential as
+`Authorization: Bearer <value>`, and sends HTTPS to a host the credential's
+limits allow, for an agent it serves, **only while the claim is live**: the
+proxy's gate is opened for a lease, extended by each accepted renewal, and
+shut at once when a renewal is refused or the attempt ends (403, "the claim
+has ended").
 
 - Host, method and path are checked before anything is sent. Refused: a
   request in absolute form, a `Host` that is missing, repeated or not the
@@ -175,8 +187,8 @@ HTTPS to a host the credential's limits allow, for an agent it serves,
 
 ## Isolation
 
-A proxied credential needs `sandbox` or `container`, unless its entry sets `allow_unisolated: true`. The
-attempt sees its workspace, its home and its package (read only).
+A proxied credential needs `sandbox` or `container`, unless its entry sets
+`allow_unisolated: true`. The attempt sees its workspace, its home and its package (read only).
 
 The sandbox's network is one of two policies:
 
@@ -217,6 +229,8 @@ state_dir: /var/lib/stafet-runner   # its records; the agent never sees it
 work_dir: /var/tmp/stafet-work
 slots: 2
 isolation: { kind: sandbox, network: board }
+packages: { dirs: { acme/web: /home/ada/src/web }, git_base: "https://github.com/" }
+workspaces: { repos: { acme/web: /home/ada/src/web } }   # `repos` for `worktree`; `dir: PATH` for a `dir` workspace
 credentials:
   GITHUB_TOKEN:
     source: { command: [vault, kv, get, -field=token, kv/github] }
@@ -229,9 +243,11 @@ env: [SSL_CERT_FILE]
 timing: { claim_wait: 30, stall: 900, kill_grace: 10, drain: 60 }
 proxy: { ca_files: [/etc/ssl/private-ca.pem], resolve: { api.internal: "10.0.0.5:443" } }
 harnesses: { my-agent: [my-agent, --acp] }
+# stafet_bin: /usr/local/bin/stafet   # what `harness:` runs; this binary by default
 ```
 
-`harnesses` adds to the table `stafet acp` knows, by name; one named like a
+`credentials` is explained in [07](07_secrets.md); `slots` is how many tasks
+it holds at once. `harnesses` adds to the table `stafet acp` knows, by name; one named like a
 built-in replaces it. An agent picks one with `harness:`.
 
 `proxy` is for an API behind a private CA or off DNS: further CAs the

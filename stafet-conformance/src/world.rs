@@ -19,7 +19,7 @@ use stafet_proto::{
         Reason, Redacted,
         access::{DeleteGrant, PutGrant, PutTeam},
         directory::PutAgent,
-        identity::ApiKeyRequest,
+        identity::{ApiKeyRequest, PutServiceAccount},
         log::PostMessage,
         tasks::{ClaimRequest, CreateTask, StateFilter, TasksQuery},
     },
@@ -58,6 +58,8 @@ struct Made {
     agents: Vec<Principal>,
     grants: Vec<DeleteGrant>,
     teams: Vec<String>,
+    /// Service accounts that own the run's agents.
+    accounts: Vec<String>,
 }
 
 pub(crate) struct Shared {
@@ -66,6 +68,9 @@ pub(crate) struct Shared {
     run: String,
     lease_secs: Option<u64>,
     made: Mutex<Made>,
+    /// Each agent the run made, and the service account that owns it: an
+    /// agent acts with its owner's rights, so what it may do is granted there.
+    owners: Mutex<std::collections::HashMap<Principal, Principal>>,
     next: AtomicU32,
 }
 
@@ -109,6 +114,7 @@ impl Shared {
             run: run_id(),
             lease_secs: None,
             made: Mutex::default(),
+            owners: Mutex::default(),
             next: AtomicU32::new(0),
         });
         let lease = World::scoped(s.clone(), "probe")
@@ -158,6 +164,9 @@ impl Shared {
         }
         for a in &made.agents {
             let _ = admin.agents().delete(a).await;
+        }
+        for a in &made.accounts {
+            let _ = admin.service_accounts().delete(a).await;
         }
         for k in &made.keys {
             let _ = admin.api_keys().delete(k).await;
@@ -277,8 +286,33 @@ impl World {
     ) -> Check<Actor> {
         let p = Principal::agent(&format!("cf/{}", self.unique(name)))
             .map_err(|e| fail("an agent name", e.0))?;
+        // Its owner is a service account of its own with no grants, so what
+        // the agent may do is what the scenario grants that account: an
+        // admin's agent would read and post everywhere.
+        let account = self.unique("own");
+        ok(
+            self.s
+                .admin
+                .client
+                .service_accounts()
+                .put(
+                    &account,
+                    &PutServiceAccount {
+                        managers: vec![self.s.admin.principal.clone()],
+                    },
+                )
+                .await,
+            "a service account for the agent",
+        )?;
+        self.made().accounts.push(account.clone());
+        let owner = Principal::svc(&account).map_err(|e| fail("a service account", e.0))?;
+        self.s
+            .owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(p.clone(), owner.clone());
         let decl = PutAgent {
-            owner: self.s.admin.principal.clone(),
+            owner,
             card: AgentCard {
                 description: "made by the conformance suite".into(),
                 skills: vec![],
@@ -297,8 +331,19 @@ impl World {
         self.key_for(&p).await
     }
 
-    /// Grants `verb` on `resource` (`channel:…`, `agent:…`) to `p`.
+    /// Grants `verb` on `resource` (`channel:…`, `agent:…`) to `p`. For an
+    /// agent this run made and a verb it acts on (`read`, `post`, `label`),
+    /// the grant goes to its owner, which is whose rights it acts with.
     pub async fn grant(&self, p: &Principal, verb: Verb, resource: impl Display) -> Check {
+        let owner = self
+            .s
+            .owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(p)
+            .cloned()
+            .filter(|_| verb != Verb::Instruct);
+        let p = owner.as_ref().unwrap_or(p);
         let resource: Resource = resource
             .to_string()
             .parse()

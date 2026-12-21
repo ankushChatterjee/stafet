@@ -8,8 +8,20 @@ use stafet_proto::{
     api::access::{Grant, Team},
 };
 
+/// Refuses a grant an agent or a hook may not hold: `read`, `post`,
+/// `label` and `manage` go to accounts, teams and `everyone`.
+fn may_hold(g: &Grant) -> Result<()> {
+    stafet_core::may_hold(&g.principal, g.verb).map_err(|why| {
+        Error::invalid(why).with_hint(
+            "grant it to the agent's owner account, a team or everyone: an agent acts with \
+             its owner's rights",
+        )
+    })
+}
+
 /// Adds or replaces a grant.
 pub async fn put(conn: &mut PgConnection, g: &Grant, by: &Principal) -> Result<()> {
+    may_hold(g)?;
     sqlx::query(
         "insert into grants (principal, verb, resource, created_by)
          values ($1, $2, $3, $4)
@@ -41,6 +53,7 @@ pub async fn delete(conn: &mut PgConnection, g: &Grant) -> Result<bool> {
 /// there: one written by hand stays as it is. True if added. `writer` is
 /// not a principal, so no caller can write a grant that looks like its.
 pub async fn add_kept(conn: &mut PgConnection, g: &Grant, writer: &str) -> Result<bool> {
+    may_hold(g)?;
     let n = sqlx::query(
         "insert into grants (principal, verb, resource, created_by) values ($1, $2, $3, $4)
          on conflict do nothing",

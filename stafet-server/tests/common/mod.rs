@@ -46,6 +46,28 @@ pub async fn agent(s: &TestServer, name: &str, takes_from: &[&str], concurrent: 
     .await
 }
 
+/// Registers `name` owned by `owner`, a person with no grants of their own
+/// unless the test gives them: the agent acts with that person's rights.
+pub async fn agent_of(
+    s: &TestServer,
+    name: &str,
+    owner: &str,
+    takes_from: &[&str],
+    concurrent: u32,
+) -> Resp {
+    agent_with(
+        s,
+        name,
+        json!({
+            "owner": owner,
+            "card": {"description": format!("{name} fixes things")},
+            "takes_from": takes_from,
+            "limits": {"concurrent": concurrent},
+        }),
+    )
+    .await
+}
+
 /// Applies `decl` as its owner, which must be an account.
 pub async fn agent_with(s: &TestServer, name: &str, decl: Value) -> Resp {
     let owner = decl["owner"].as_str().unwrap_or("user:admin").to_owned();

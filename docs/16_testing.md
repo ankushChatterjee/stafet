@@ -34,7 +34,10 @@ lease.
 A scenario is a name, the promise it checks with its doc and rule, what
 it needs, and one async function over a `World`. The world makes what the
 scenario uses under `cf/<run>/<scenario>`: channels, people and agents
-with their own API keys, grants, and settings. Nothing is shared between
+with their own API keys, grants, and settings. An agent is owned by a
+service account of the run's own, with no grants, and what a scenario
+grants an agent for `read`, `post` or `label` goes to that account (an
+agent acts with its owner's rights, [09](09_access.md)). Nothing is shared between
 scenarios, so they run 8 at a time, and a rerun never meets the last
 run's data. At the end the run cancels its open tasks and takes back its
 keys, grants, teams and agents. Channels stay, because nothing removes a
@@ -64,6 +67,7 @@ an event or a sweep, is waited for with a deadline, never read once.
 | Fencing | an ended claim's token on each holder route, after a release and after a preempt, gets 409 `stale_claim` and changes nothing; the agent's own token is not the holder; a complete racing a preempt |
 | Clocks | start (and a busy agent's task left alone), lease, renewal through three leases, attempt, deadline on a claimed and a ready task; a named task its agent did not start goes back to its author |
 | Access | every route without a token is 401; a signed-in stranger gets what the route table says; no method outside the table answers; `/can` |
+| Authorization foundation | a grant of `read`, `post`, `label` or `manage` to an agent is refused with a hint; an agent acts with its owner's rights and never manages (`stafet-server/tests/authz.rs`); a channel's opener and a task's origin are set by the board and a client's `origin` is refused; prefixes cover whole segments |
 | Versions | an agent's digest is `sha256:` and 64 hex digits, the same declaration again is no new version, a changed one is; a rollback copies back as the next version and names it, the history is newest first and only grows, a stranger may not, a version that does not exist is refused; a claim records the version and digest it started with and keeps them when a new one is applied; `dispatch` is refused |
 | Hostile input | wrong types, unknown fields, no body, bad JSON and UTF-8, JSON 10,000 levels deep, bad cursors and limits; channel names with capitals, accents, emoji, right-to-left marks, spaces, NUL, empty and long segments; bad idempotency keys; garbage and 64 KB tokens |
 

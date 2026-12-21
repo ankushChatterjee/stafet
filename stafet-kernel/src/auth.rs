@@ -45,6 +45,17 @@ pub trait AttemptCheck: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<bool>>;
 }
 
+/// Which account an agent or a hook acts for: an agent's owner, a hook's
+/// maker. The feature that owns agents supplies it ([`crate::Feature::accounts`]);
+/// without one, an agent acts for no account and so has no rights.
+pub trait Accounts: Send + Sync + 'static {
+    fn account_of<'a>(
+        &'a self,
+        conn: &'a mut PgConnection,
+        principal: &'a Principal,
+    ) -> BoxFuture<'a, Result<Option<Principal>>>;
+}
+
 /// Token kinds a request may carry. Invites and refresh tokens are
 /// exchanged at `/auth/token`, never presented.
 const BEARER: [TokenKind; 3] = [TokenKind::Access, TokenKind::Attempt, TokenKind::ApiKey];
@@ -133,16 +144,32 @@ impl Caller {
                 .with_hint("the task moved on; stop work on it"));
             }
         }
+        let mut policy = Policy::new(
+            stafet_core::Caller {
+                principal: principal.clone(),
+                via,
+                attempt: attempt.as_ref().map(|a| (a.task, a.epoch)),
+            },
+            teams,
+            grants,
+        );
+        // An agent, through an attempt token or its own key, acts with its
+        // owner's rights, so those are loaded too.
+        if stafet_core::acts_for_account(&principal) {
+            let account = match ctx.accounts() {
+                Some(a) => a.account_of(conn, &principal).await?,
+                None => None,
+            };
+            policy = match account {
+                Some(a) => {
+                    let (teams, grants) = crate::access::load_rights(conn, &a).await?;
+                    policy.acting_for(Some(a), teams, grants)
+                }
+                None => policy.acting_for(None, vec![], vec![]),
+            };
+        }
         Ok(Caller {
-            policy: Arc::new(Policy::new(
-                stafet_core::Caller {
-                    principal: principal.clone(),
-                    via,
-                    attempt: attempt.as_ref().map(|a| (a.task, a.epoch)),
-                },
-                teams,
-                grants,
-            )),
+            policy: Arc::new(policy),
             principal,
             via,
             attempt,
@@ -150,12 +177,21 @@ impl Caller {
         })
     }
 
-    /// Who an event or a message written by this caller is by.
+    /// Who an event or a message written by this caller is by, and the
+    /// account acting: itself for a person or a service account, an
+    /// agent's owner for an agent.
     pub fn actor(&self) -> Actor {
         Actor {
             principal: self.principal.clone(),
             via: self.via,
+            account: self.policy.account().cloned(),
         }
+    }
+
+    /// The account acting: this caller if it is one, an agent's owner, or
+    /// none.
+    pub fn account(&self) -> Option<&Principal> {
+        self.policy.account()
     }
 
     /// The teams the caller is a member of.

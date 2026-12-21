@@ -206,7 +206,7 @@ pub(super) async fn put_items(
             continue;
         };
         if !policies.contains_key(&i.agent) {
-            let p = Policy::load(&mut conn, &i.agent).await?;
+            let p = crate::access::accounts::acting(&mut conn, &i.agent).await?;
             policies.insert(i.agent.clone(), p);
         }
         let reads = policies[&i.agent]
@@ -322,7 +322,7 @@ async fn items(conn: &mut PgConnection, agent: &Principal, q: &FeedQuery) -> Res
     .bind(PAGE)
     .fetch_all(&mut *conn)
     .await?;
-    let policy = Policy::load(conn, agent).await?;
+    let policy = crate::access::accounts::acting(conn, agent).await?;
     let mut out = Vec::new();
     for r in rows {
         let channel: ChannelPath = r
@@ -389,7 +389,7 @@ async fn weigh(conn: &mut PgConnection, agent: &Principal, items: &mut [FeedItem
         let a = match assigns.get(&i.author) {
             Some(a) => *a,
             None => {
-                let a = Policy::load(conn, &i.author)
+                let a = Policy::load_own(conn, &i.author)
                     .await?
                     .can(Verb::Instruct, &target)
                     .allowed;

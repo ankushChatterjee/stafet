@@ -365,3 +365,54 @@ async fn hooks_need_a_master_key() {
         .await;
     assert_eq!(r.status, 409, "{:?}", r.body);
 }
+
+#[tokio::test]
+async fn a_hook_acts_with_its_makers_rights_and_its_tasks_begin_with_its_maker() {
+    let (s, _k) = support::with_keyring().await;
+    let h = make(&s, "ci", "standard", "task").await;
+    let admin = s.admin().await;
+    let now = support::now(&s).await;
+    let body = br#"{"type":"build.failed"}"#;
+    let r = deliver(
+        &s,
+        &s.url,
+        &h.key,
+        standard(&h.secret, "msg_1", now, body),
+        body,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let id = r.body["message"].as_str().unwrap();
+    let t = admin.get(&format!("/tasks/{id}")).await.body;
+    assert_eq!(t["owner"], "hook:ci");
+    assert_eq!(t["origin"], "user:ada", "the account that made the hook");
+    let opener = admin.get("/channels?under=alerts").await.body;
+    assert_eq!(opener["channels"][0]["opener"], "user:ada");
+
+    // The hook has the rights of the account that made it: lose them, and
+    // it posts nowhere.
+    let g = json!({"principal": "user:ada", "verb": "manage", "resource": "channel:alerts"});
+    assert_eq!(admin.delete("/grants", &g).await.status, 200);
+    let r = deliver(
+        &s,
+        &s.url,
+        &h.key,
+        standard(&h.secret, "msg_2", now, body),
+        body,
+    )
+    .await;
+    assert_eq!(r.status, 403, "{:?}", r.body);
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("hook ci"),
+        "{:?}",
+        r.body
+    );
+    let n = admin.get("/channels/alerts/messages").await.body["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(n, 1, "nothing was posted");
+}

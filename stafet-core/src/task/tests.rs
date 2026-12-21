@@ -48,6 +48,7 @@ fn spec(assignee: &str, needs: Vec<Id>) -> NewTask {
         title: "fix it".into(),
         text: "fix it".into(),
         owner: p("user:ada"),
+        origin: Some(p("user:ada")),
         assignee: p(assignee),
         needs,
         deadline: None,

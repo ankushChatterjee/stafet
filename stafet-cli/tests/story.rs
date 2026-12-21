@@ -124,23 +124,29 @@ async fn access_commands_grant_and_answer() {
     let s = TestServer::start().await;
     let p = admin(&s).await;
     let agent = agent_machine(&p, &s, "echo").await;
-    let no = agent.run(&["can", "post", "channel:ops"]).await;
-    assert_eq!(no.code, 1, "{}", no.all());
-    p.run(&["grant", "agent:demo/echo", "post", "channel:ops"])
-        .await
-        .ok();
+    // An agent acts with its owner's rights, an admin's here, and never manages.
     let yes = agent.run(&["can", "post", "channel:ops"]).await.ok();
     assert_eq!(yes.stdout.trim(), "yes");
+    let no = agent.run(&["can", "manage", "channel:ops"]).await;
+    assert_eq!(no.code, 1, "{}", no.all());
+    // A grant to the agent itself is refused, with the way forward.
+    let refused = p
+        .run(&["grant", "agent:demo/echo", "post", "channel:ops"])
+        .await;
+    assert_ne!(refused.code, 0, "{}", refused.all());
+    assert!(refused.all().contains("owner account"), "{}", refused.all());
+    p.run(&["grant", "team:demo", "post", "channel:ops"])
+        .await
+        .ok();
     let gs = p.run(&["grants", "--resource", "channel:ops"]).await.ok();
     assert!(
-        gs.stdout.contains("agent:demo/echo  post  channel:ops"),
+        gs.stdout.contains("team:demo  post  channel:ops"),
         "{}",
         gs.stdout
     );
-    p.run(&["revoke", "agent:demo/echo", "post", "channel:ops"])
+    p.run(&["revoke", "team:demo", "post", "channel:ops"])
         .await
         .ok();
-    assert_eq!(agent.run(&["can", "post", "channel:ops"]).await.code, 1);
     let shown = p.run(&["agent", "show", "agent:demo/echo"]).await.ok();
     assert!(
         shown.stdout.contains("owner       user:admin"),
@@ -245,11 +251,7 @@ async fn a_lost_claim_does_not_stop_the_agent_reading_its_thread() {
         .await
         .ok();
     let id = id_of(&made);
-    // It reads the channel by its own grants, as a joined agent does.
-    person
-        .run(&["grant", "agent:demo/echo", "read", "channel:demo"])
-        .await
-        .ok();
+    // It reads the channel with its owner's rights (an admin's, here).
     agent.run(&["task", "claim"]).await.ok();
     let kept = agent.state().join("claims").join(format!("{id}.json"));
     assert!(kept.exists());
@@ -274,10 +276,6 @@ async fn feed_wait_returns_when_something_arrives_and_says_nothing_came() {
     let s = TestServer::start().await;
     let person = admin(&s).await;
     let agent = agent_machine(&person, &s, "echo").await;
-    person
-        .run(&["grant", "agent:demo/echo", "read", "channel:demo"])
-        .await
-        .ok();
     let m = person
         .run(&["--json", "post", "demo", "use 7500, not 5000"])
         .await

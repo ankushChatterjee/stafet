@@ -237,7 +237,14 @@ pub struct Task {
     #[serde(default)]
     pub text: String,
     pub state: TaskState,
+    /// Who made it: the poster, as its author. An agent's tasks are its own.
     pub owner: Principal,
+    /// The account at the start of the chain that led to this task, set by
+    /// the board and never by a client (`docs/04_tasks.md#origin`). A task
+    /// posted by an attempt has the origin of the task the attempt works
+    /// on. Absent on a task made before the field: it matches nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Principal>,
     pub assignee: Principal,
     pub assigned_by: Principal,
     pub holder: Option<Holder>,

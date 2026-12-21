@@ -144,6 +144,13 @@ create table task_needs_done (
 alter table tasks add column revision bigint not null default 1;
 "#,
     },
+    Migration {
+        number: 3,
+        name: "the origin of a task",
+        // The account at the start of the chain; null on a task made before
+        // it, which matches nobody. A copy of the body's field, written once.
+        sql: "alter table tasks add column origin text;",
+    },
 ];
 
 /// Returns a ready task to its author, as the board, in `tx`, which holds

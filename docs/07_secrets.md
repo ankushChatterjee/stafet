@@ -1,10 +1,15 @@
 # 07 Secrets and credentials
 
+*The file is still `07_secrets.md` because other pages link to it; the page is
+now about credentials.* A walk-through for newcomers is
+[reference/shared-resources.md](reference/shared-resources.md).
+
 Stafet never writes a secret to the log, a task or a prompt, and since the
 identity rework **the board does not hold secret values at all**. A
 credential lives in the config of the runner that uses it. The board knows
 its *name*, which agents declare, which channels need, which sessions hold,
-and what the runner reports of its use.
+and what the runner reports of its use. (Webhook signing secrets are the one
+thing the server still seals: [below](#at-rest).)
 
 ## Credentials in the runner's config
 
@@ -13,7 +18,7 @@ credentials:
   GITHUB_TOKEN:
     source: { command: [vault, kv, get, -field=token, kv/github] }  # env | file | command
     agents: [agent:web/fixer]       # omitted: every agent of this runner
-    hosts: [api.github.com]
+    hosts: [api.github.com]         # or *.example.com; lowercase
     methods: [GET, POST]            # omitted: any
     paths: [/repos/acme]            # whole-segment prefixes; omitted: any
     expose: false                   # true: the agent gets the value itself
@@ -25,9 +30,12 @@ credentials:
 | The agent gets | a proxy's address, in `STAFET_PROXY_<NAME>` | the value, in `<NAME>` |
 | Can the agent leak it | no, if it is isolated from the runner | yes |
 | Limits (`hosts`, …) | enforced by the proxy | not applicable |
+| Sent as | `Authorization: Bearer <value>`, by the proxy | whatever the agent does with it |
 
 A credential is one or the other, never both. A name is `[A-Za-z0-9_.-]`,
-1 to 64 characters. The runner refuses to start on a config where a proxied
+1 to 64 characters, and is the same name an agent declares and a channel
+needs. `STAFET_PROXY_<NAME>` is the name in upper case, other characters as
+`_`. The runner refuses to start on a config where a proxied
 credential has no `hosts`, where `agents` names an agent the runner does not
 run, or where a proxied credential would run with `isolation: none` and
 `allow_unisolated` is not set (checked again when an attempt starts). The
@@ -38,7 +46,8 @@ could otherwise send the value to a host of their own.
 
 `stafet_proto::credentials::may_use(agents, limits, agent, request)` is a
 pure function: the agent is served by the entry, the host equals one of
-`hosts` (case-insensitively, or matches `*.name`), the method is listed (or
+`hosts` (case-insensitively), or is a name under a listed `*.name` (never the
+bare `name`), the method is listed (or
 none is), and the path is under one of `paths` **by whole segments** —
 `/repos/acme` covers `/repos/acme` and `/repos/acme/x`, never `/repos/acmevil`.
 It answers `Ok` or the first `Refusal` (`agent`, `host`, `method`, `path`).
@@ -118,11 +127,13 @@ use reported late carries a late time.
 
 ## What is left unused
 
-The `secrets`, `secret_versions` and `secret_audit` tables, `secret_audit.runner`
-and `grants.conditions` stay in the database and are ignored: migrations only
-add. `PUT /grants` refuses the verb `use` and a `secret:` resource; rows
-already there are not loaded into anyone's rights. The envelope encryption
-stays in `stafet-crypto` because hook and subscription signing secrets use it.
+Unused since the identity rework: the `secrets`, `secret_versions` and
+`secret_audit` tables (with `secret_audit.runner`), kept by the `secrets`
+feature, which now only owns them and the keyring chores in [At
+rest](#at-rest). Nothing reads or writes them: migrations only add. The `use`
+verb, `secret:` resources and `grants.conditions` that went with them are
+covered in [09](09_access.md). The envelope encryption stays in
+`stafet-crypto` because hook and subscription signing secrets use it.
 
 ## At rest
 

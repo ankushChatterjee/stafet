@@ -123,6 +123,7 @@ async fn random_operations_agree_with_the_model() {
                 title: "t".into(),
                 text: got.text.clone(),
                 owner: p("user:ada"),
+                origin: Some(p("user:ada")),
                 assignee: p(who),
                 needs: vec![],
                 deadline: None,

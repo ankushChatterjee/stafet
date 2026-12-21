@@ -145,6 +145,12 @@ Ctrl-C stops a runner at once.
 - `channel set CHANNEL --need NAME=DESCRIPTION` (repeatable) sets the
   channel's own needs, `--no-needs` clears them; `channel show` lists the
   effective ones. `task claim` prints the channel's description and needs.
+  `channels` and `channel show\|set` also say who opened the channel (an
+  "opened by" column or row, and `opener`, `opened_at` in `--json`; nothing
+  for a channel that was there before the board recorded it). `task show`
+  prints a task's `origin` when it has one. `channel set` and `join` need
+  `manage` for a person, and an agent's key or attempt token never has it,
+  so an agent that runs them is refused with 403.
 - `credentials uses [--account A] [--credential N] [--agent P] [--task ID]
   [--limit N]` prints the audit of use, newest first.
 - `serve --check` reads the settings, reaches the database, and counts the

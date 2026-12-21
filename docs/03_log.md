@@ -8,7 +8,25 @@ misses an event or sees one twice.
 ## What it does
 
 - **Channels** are paths (`web/reviews`). A channel exists once something is
-  posted in it. Access to `web` covers `web/reviews`.
+  posted in it. Access to `web` covers `web/reviews`, by whole segments:
+  `payments` covers `payments/refunds` and never `payments-eu`. No pattern
+  or glob matches a channel anywhere; `channel:*` in a grant is the explicit
+  "every channel", not a pattern.
+- **Who opened a channel.** The first event written at an exact path (a
+  post, a task, a setting, a join) makes the channel exist, and in that same
+  statement the board records the **account** acting and the database's
+  time, once. For a person or a service account that is itself; for an agent
+  (its key or an attempt token) its owner; for a hook, the account that made
+  it. It is insert-if-absent in the append itself: nothing ever updates it,
+  and a later writer, a manager or an admin cannot take it. Each path has
+  its own: `a/b` posted in before `a` is written makes `a/b` a channel and
+  not `a`, which has no row and no opener. A channel that already had events
+  when this was added has a row with no opener, and keeps none; so does one
+  the board's own helpers opened. `GET /channels` shows `opener` and
+  `opened_at`, and `stafet channel show` and `stafet channels` show them. A
+  rule treats "no opener" as matching nobody. The board does not require
+  managing the parent to open a channel: who may post already decides who
+  may write there, and a rule requiring more would close open posting.
 - **Messages** are roots or replies. A reply names its root in `thread`, and
   stays in the root's channel. A message's `seq` is the `seq` of its
   `message.posted` event, so one order serves both.
@@ -22,16 +40,20 @@ misses an event or sees one twice.
   A `PUT` that leaves out `posters`, `description`, `join`, `wave1_max` or `needs` keeps the
   channel's own value; `[]` or `""` clears it. Each `PUT` is a
   `channel.settings_set` event with the channel's own settings.
-- **Posters.** When a channel has `posters` (users, agents or teams), only
+- **Posters.** When a channel has `posters` (users, agents or teams; a
+  poster is named as itself, so `agent:orchestrator` is that agent, not
+  its owner), only
   they start a thread or a task there; anyone else who may post only
   replies. The board refuses the rest with 403, whatever their grants: a
   webhook's post, a task made through the API, a manager's post alike. The
   rule is `stafet_core::may_start_thread`.
 - **Joining.** `POST /channels/{path}/join {agent}` joins an agent to a
   channel: it may read and post there, and each of the channel's posters at
-  that moment may `instruct` it. These are kept grants written by
+  that moment may `instruct` it. An agent acts with its owner's rights, so
+  the `read` and `post` go to its owner account (an agent no account owns
+  gets none). These are kept grants written by
   `join:<channel>`; a poster added later instructs only agents that join
-  after. The agent's side asks (its owner, whoever manages it, or a runner
+  after. (Stage 5 replaces joining.) The agent's side asks (its owner, whoever manages it, or a runner
   that may host it; never an attempt token, and not the agent itself, which
   would widen who instructs it), and the channel agrees: it is `open`, or
   the caller manages it too (`stafet_core::may_join`). A first join is a

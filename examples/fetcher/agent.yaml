@@ -1,8 +1,18 @@
-# A scripted agent that uses a kept secret. It never sees the value: the
-# runner's proxy adds it to requests to hosts the secret's grant allows.
+# A scripted agent that uses a credential. It never sees the value: the
+# runner's proxy adds it to requests to hosts the credential's entry allows.
 # STAFET_PROXY_DEMO_API is that proxy's address, and the host follows it.
+# The value is not here or on the board but in the config of the runner that
+# runs this agent (docs/07_secrets.md), as
+#
+#   credentials:
+#     DEMO_API:
+#       source: { file: /path/to/demo-api-value }
+#       hosts: [api.example.test]
+#       methods: [GET]
+#
 # Owned by whoever applies it (`owner: user:NAME` or `owner: svc:NAME` says
-# otherwise); the runner of that account runs it.
+# otherwise); the runner of that account runs it. A runner that lists this
+# agent and lacks DEMO_API refuses to start.
 name: agent:demo/fetcher
 card:
   description: Fetches the status page of the demo API. Scripted.
@@ -11,4 +21,4 @@ takes_from: [team:demo]
 limits: { attempt: 5m }
 run:
   command: [sh, -c, 'cat >/dev/null; curl -sS --fail "$STAFET_PROXY_DEMO_API/api.example.test/status"']
-  secrets: [DEMO_API]
+  secrets: [DEMO_API]   # names only

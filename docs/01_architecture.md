@@ -1,12 +1,12 @@
 # 01 Architecture
 
 ```
- people, CI, agents, webhooks          runner (one per machine)
-        │  HTTPS, one protocol            │ dials out, long-polls
+ people, CI, agents, webhooks          runners (as many as you like)
+        │  HTTPS, one protocol            │ dial out, long-poll
         ▼                                 ▼
  stafet serve: any number of identical copies ──── poll every 200 ms ───┐
-   features on a kernel: log, tasks, directory, grants, identity,       │
-   secrets, hooks, files, subscriptions                                 │
+   features on a kernel: log, tasks, route, directory, sessions,        │
+   access, identity, credentials, hooks, files, subscriptions           │
         │ one transaction per change                                    │
         ▼                                                               │
  Postgres: the only state ◀─────────────────────────────────────────────┘
@@ -19,7 +19,8 @@ Five rules, and what enforces each:
 1. **The server runs nothing and calls nothing.** One exception: it fetches
    the public keys of the identity providers you configure.
 2. **No private doors.** Client crates cannot depend on server crates.
-3. **Stafet never writes a secret to the log, a task or a prompt.**
+3. **Stafet never writes a secret to the log, a task or a prompt**, and the
+   server holds no credential an agent uses: those live in a runner's config ([07](07_secrets.md)).
 4. **The thread is the memory.** An attempt starts fresh.
 5. **One binary.**
 

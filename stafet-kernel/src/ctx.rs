@@ -6,7 +6,13 @@ use std::sync::Arc;
 use sqlx::{PgPool, Postgres, pool::PoolConnection};
 use tokio::sync::watch;
 
-use crate::{Config, Keyring, Result, auth::AttemptCheck, keyring, sweep::Kicks, waker::Waker};
+use crate::{
+    Config, Keyring, Result,
+    auth::{Accounts, AttemptCheck},
+    keyring,
+    sweep::Kicks,
+    waker::Waker,
+};
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -20,6 +26,7 @@ struct Inner {
     kicks: Kicks,
     shutdown: watch::Receiver<bool>,
     attempt_check: Option<Arc<dyn AttemptCheck>>,
+    accounts: Option<Arc<dyn Accounts>>,
     keyring: Option<Keyring>,
 }
 
@@ -30,6 +37,7 @@ impl Ctx {
         kicks: Kicks,
         shutdown: watch::Receiver<bool>,
         attempt_check: Option<Arc<dyn AttemptCheck>>,
+        accounts: Option<Arc<dyn Accounts>>,
         keyring: Option<Keyring>,
     ) -> Self {
         Self {
@@ -40,6 +48,7 @@ impl Ctx {
                 kicks,
                 shutdown,
                 attempt_check,
+                accounts,
                 keyring,
             }),
         }
@@ -74,6 +83,10 @@ impl Ctx {
 
     pub(crate) fn attempt_check(&self) -> Option<&Arc<dyn AttemptCheck>> {
         self.inner.attempt_check.as_ref()
+    }
+
+    pub(crate) fn accounts(&self) -> Option<&Arc<dyn Accounts>> {
+        self.inner.accounts.as_ref()
     }
 
     /// Resolves when the copy starts shutting down; long-polls and streams

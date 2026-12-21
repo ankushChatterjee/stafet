@@ -1,0 +1,4 @@
+# A workspace build that includes `stafet-policy` turns on serde_json's
+# `preserve_order` (through cedar), which makes `serde_json::Value`, and so
+# every client `Error`, larger than the default 128 bytes.
+large-error-threshold = 256

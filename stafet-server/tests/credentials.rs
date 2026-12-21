@@ -19,8 +19,8 @@ async fn worker(s: &TestServer, name: &str, secrets: Value) {
                "run": {"command": ["work"], "secrets": secrets}}),
     )
     .await;
-    s.grant(&format!("agent:{name}"), Verb::Read, "channel:web")
-        .await;
+    // An agent reads with its owner's rights.
+    s.grant("user:ada", Verb::Read, "channel:web").await;
 }
 
 /// A session of `who` for `agent` that states `names` for it.

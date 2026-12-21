@@ -105,9 +105,33 @@ pub(super) async fn deliver(
     let event = event_type(hook.scheme, &headers, &payload);
     let text = summary(&hook.name, event.as_deref(), title(&payload));
     let data = json!({ "payload": payload, "event": event });
+    // A hook acts with the rights of the account that made it (or last set
+    // it), never `manage`: that account must still be allowed to post here.
+    let principal = Principal::hook(&hook.name).map_err(bad)?;
+    let account = {
+        let mut conn = ctx.conn().await?;
+        let account = crate::access::accounts::account_of(&mut conn, &principal).await?;
+        let rights =
+            stafet_kernel::Policy::load_acting(&mut conn, &principal, account.clone()).await?;
+        if !rights
+            .can(
+                stafet_proto::Verb::Post,
+                &stafet_proto::Resource::Channel(hook.channel.clone()),
+            )
+            .allowed
+        {
+            return Err(Error::forbidden(format!(
+                "the account behind hook {} may not post in {}",
+                hook.name, hook.channel
+            ))
+            .with_hint("the account that made the hook, or an admin, sets the hook again"));
+        }
+        account
+    };
     let actor = Actor {
-        principal: Principal::hook(&hook.name).map_err(bad)?,
+        principal,
         via: None,
+        account: account.clone(),
     };
 
     let mut tx = ctx.begin([&hook.channel]).await?;
@@ -154,7 +178,10 @@ pub(super) async fn deliver(
                 check: None,
                 data: Some(data),
             };
-            tasks::create(&mut tx, &actor, t).await?.id
+            let origin = stafet_core::origin_of(stafet_core::Poster::Hook {
+                maker: account.as_ref(),
+            });
+            tasks::create(&mut tx, &actor, origin, t).await?.id
         }
     };
     sqlx::query(
@@ -185,7 +212,7 @@ async fn still_instructs(conn: &mut sqlx::PgConnection, hook: &Found) -> Result<
         .created_by
         .parse()
         .map_err(|e| Error::internal(format!("stored hook: {e}")))?;
-    let may = stafet_kernel::Policy::load(conn, &maker)
+    let may = stafet_kernel::Policy::load_own(conn, &maker)
         .await?
         .can(
             stafet_proto::Verb::Instruct,

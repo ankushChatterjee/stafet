@@ -351,6 +351,10 @@ pub async fn channels(ctx: &Ctx, a: Channels) -> Result<()> {
             vec![
                 c.channel.to_string(),
                 c.last_at.map(ago).unwrap_or_else(|| "no activity".into()),
+                c.opener
+                    .as_ref()
+                    .map(|o| format!("opened by {o}"))
+                    .unwrap_or_default(),
             ]
         })
         .collect();
@@ -463,6 +467,17 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
             (channel, got, None)
         }
     };
+    // Who first wrote here, as the board recorded it.
+    let opened = client
+        .log()
+        .channels(&ChannelsQuery {
+            under: Some(channel.clone()),
+        })
+        .await
+        .doing("read who opened the channel")?
+        .channels
+        .into_iter()
+        .find(|c| c.channel == channel);
     let u = client.url();
     let host = match u.port() {
         Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
@@ -474,6 +489,8 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
             "address": format!("stafet://{host}/{channel}"),
             "settings": got,
             "members": members,
+            "opener": opened.as_ref().and_then(|c| c.opener.as_ref()),
+            "opened_at": opened.as_ref().and_then(|c| c.opened_at),
         }));
         return Ok(());
     }
@@ -495,6 +512,21 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
         ("join", got.join.as_str().into()),
         ("first wave", format!("{} agents at most", got.wave1_max)),
     ];
+    if let Some(c) = opened.as_ref().filter(|c| c.opener.is_some()) {
+        let when = c
+            .opened_at
+            .map(|t| format!(", {}", ago(t)))
+            .unwrap_or_default();
+        rows.push((
+            "opened by",
+            format!(
+                "{}{when}",
+                c.opener
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string)
+            ),
+        ));
+    }
     for n in &got.needs {
         rows.push(("needs", format!("{}: {}", n.name, n.description)));
     }

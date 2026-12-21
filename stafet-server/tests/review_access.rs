@@ -246,11 +246,12 @@ async fn names_in_use_and_the_helpers_need_an_admin() {
         200
     );
     // A grant names it, though nobody registered it.
-    s.grant("agent:deploy", Verb::Read, "channel:prod").await;
+    s.grant("agent:deploy", Verb::Instruct, "agent:victim")
+        .await;
     let r = mallory.put("/agents/deploy", &card("user:mallory")).await;
     assert_eq!(r.status, 403, "{:?}", r.body);
     assert!(
-        !r.body.to_string().contains("channel:prod"),
+        !r.body.to_string().contains("agent:victim"),
         "names what refers to it"
     );
     assert_eq!(
@@ -328,7 +329,16 @@ async fn removing_an_agent_ends_what_was_given_to_it() {
         k.body["token"].as_str().unwrap().to_owned(),
     );
     assert_eq!(bot.get("/auth/whoami").await.status, 200);
-    s.grant("agent:bot", Verb::Read, "channel:web").await;
+    // A row from before the rework: agents are granted nothing now, but the
+    // old rows stay until the agent is removed.
+    sqlx::query(
+        "insert into grants (principal, verb, resource, created_by)
+         values ('agent:bot', 'read', 'channel:web', 'user:admin')",
+    )
+    .execute(s.ctx().pool())
+    .await
+    .unwrap();
+    s.grant("agent:bot", Verb::Instruct, "agent:other").await;
     s.grant("user:ada", Verb::Instruct, "agent:bot").await;
     let admin = s.admin().await;
     admin

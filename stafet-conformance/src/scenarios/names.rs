@@ -48,9 +48,12 @@ async fn claimed_names(w: World) -> Check {
         "registering a free name",
     )?;
     // A grant names it, though nobody registered it.
+    // (`instruct` is the verb an agent may still be granted.)
     let taken = agent_name(&w, "taken")?;
-    let c = w.channel("claimed");
-    w.grant(&taken, Verb::Read, format!("channel:{c}")).await?;
+    let target = agent_name(&w, "target")?;
+    let c = target.name().to_owned();
+    w.grant(&taken, Verb::Instruct, format!("agent:{c}"))
+        .await?;
     let r = u.client.agents().put(&taken, &decl(&u.principal)).await;
     if let Err(e) = &r {
         ensure(
@@ -90,8 +93,13 @@ async fn removal_ends_everything(w: World) -> Check {
     let boss = w.user("boss").await?;
     let a = w.agent("removed", &[&boss.principal]).await?;
     let c = w.channel("removed");
-    w.grant(&a.principal, Verb::Read, format!("channel:{c}"))
-        .await?;
+    let target = agent_name(&w, "target")?;
+    w.grant(
+        &a.principal,
+        Verb::Instruct,
+        format!("agent:{}", target.name()),
+    )
+    .await?;
     ok(
         w.admin().client.agents().delete(&a.principal).await,
         "removing the agent",

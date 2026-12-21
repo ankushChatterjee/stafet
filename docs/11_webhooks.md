@@ -35,6 +35,14 @@ the master key. Senders deliver to `POST /hooks/{key}/deliver`.
   agent takes instructions from (docs/04 rule 5). A delivery checks again,
   against whoever last set `for`; if they no longer may, the task is open
   to offers instead, so nothing is lost.
+- **A hook acts for the account that made it** ([09](09_access.md)): the
+  delivery posts only where that account may post, never manages, and its
+  task's `origin` and a new channel's opener are that account. `created_by`
+  is whoever made the hook or last changed it. A delivery that the account
+  may not post for is refused with 403 and says whose rights are missing;
+  nothing else changes. A hook that an agent made (before accounts) acts for
+  that agent's owner; if it has none, it is refused until someone sets the
+  hook again.
 - **The name is a claim** ([09](09_access.md#names)). A new hook's name must
   be free; removing a hook ends every grant to `hook:NAME`, an agent's
   `takes_from` included.

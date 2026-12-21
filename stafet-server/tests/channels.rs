@@ -11,9 +11,15 @@ use stafet_proto::Verb;
 const ORCH: &str = "agent:orchestrator";
 const WORKER: &str = "agent:worker";
 
-/// `swarm/acme` managed by the orchestrator, which posts there; a worker
-/// owned by ada that takes work from nobody yet.
-async fn setup() -> (stafet_testkit::TestServer, stafet_testkit::TestCaller) {
+/// `swarm` managed by `user:lead`, the orchestrator's owner: the
+/// orchestrator posts there with lead's rights, and changes nothing (an
+/// agent never manages), so lead changes the settings. A worker owned by
+/// ada takes work from nobody yet.
+async fn setup() -> (
+    stafet_testkit::TestServer,
+    stafet_testkit::TestCaller,
+    stafet_testkit::TestCaller,
+) {
     let s = server(300).await;
     for (name, owner) in [("orchestrator", "user:lead"), ("worker", "user:ada")] {
         agent_with(
@@ -24,9 +30,10 @@ async fn setup() -> (stafet_testkit::TestServer, stafet_testkit::TestCaller) {
         )
         .await;
     }
-    s.grant(ORCH, Verb::Manage, "channel:swarm").await;
+    s.grant("user:lead", Verb::Manage, "channel:swarm").await;
     let orch = s.caller(ORCH).await;
-    (s, orch)
+    let lead = s.caller("user:lead").await;
+    (s, orch, lead)
 }
 
 async fn set(
@@ -47,8 +54,8 @@ async fn join(c: &stafet_testkit::TestCaller, channel: &str, agent: &str) -> sta
 
 #[tokio::test]
 async fn only_posters_start_threads_and_tasks_and_others_reply() {
-    let (s, orch) = setup().await;
-    let r = set(&orch, "swarm/acme", json!({"posters": [ORCH]})).await;
+    let (s, orch, lead) = setup().await;
+    let r = set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.body["posters"], json!([ORCH]));
 
@@ -93,15 +100,15 @@ async fn only_posters_start_threads_and_tasks_and_others_reply() {
 
 #[tokio::test]
 async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
-    let (s, orch) = setup().await;
+    let (s, _orch, lead) = setup().await;
     set(
-        &orch,
+        &lead,
         "swarm/acme",
         json!({"posters": [ORCH], "join": "open"}),
     )
     .await;
     let r = set(
-        &orch,
+        &lead,
         "swarm/acme",
         json!({"description": "Build acme-cart v2."}),
     )
@@ -115,7 +122,7 @@ async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
     assert_eq!(r.body["join"], "open");
     assert_eq!(r.body["description"], "Build acme-cart v2.");
 
-    let r = set(&orch, "swarm/acme", json!({"posters": []})).await;
+    let r = set(&lead, "swarm/acme", json!({"posters": []})).await;
     assert_eq!(r.body["posters"], json!([]), "empty clears");
     assert_eq!(r.body["description"], "Build acme-cart v2.");
 
@@ -123,7 +130,7 @@ async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
     let set_events = all_events(&admin, "channel.settings_set").await;
     assert_eq!(set_events.len(), 3, "{set_events:?}");
     assert_eq!(set_events[1]["data"]["description"], "Build acme-cart v2.");
-    assert_eq!(set_events[1]["actor"], ORCH);
+    assert_eq!(set_events[1]["actor"], "user:lead");
 
     // Only a manager changes them: posting there is not enough.
     s.grant("user:ada", Verb::Read, "channel:swarm").await;
@@ -137,9 +144,9 @@ async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
 
 #[tokio::test]
 async fn a_joined_agent_reads_the_channel_and_takes_work_from_its_posters() {
-    let (s, orch) = setup().await;
+    let (s, orch, lead) = setup().await;
     set(
-        &orch,
+        &lead,
         "swarm/acme",
         json!({"posters": [ORCH], "join": "open"}),
     )
@@ -207,8 +214,8 @@ async fn a_joined_agent_reads_the_channel_and_takes_work_from_its_posters() {
 
 #[tokio::test]
 async fn a_join_needs_the_agents_side_and_an_open_channel_or_its_manager() {
-    let (s, orch) = setup().await;
-    set(&orch, "swarm/acme", json!({"posters": [ORCH]})).await;
+    let (s, _orch, lead) = setup().await;
+    set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
     let ada = s.caller("user:ada").await;
     let bo = s.caller("user:bo").await;
 
@@ -217,10 +224,10 @@ async fn a_join_needs_the_agents_side_and_an_open_channel_or_its_manager() {
     let r = join(&ada, "swarm/acme", WORKER).await;
     assert_eq!(r.status, 404, "{:?}", r.body);
     // The manager alone may not volunteer someone else's agent.
-    let r = join(&orch, "swarm/acme", WORKER).await;
+    let r = join(&lead, "swarm/acme", WORKER).await;
     assert_eq!(r.status, 403, "{:?}", r.body);
 
-    set(&orch, "swarm/acme", json!({"join": "open"})).await;
+    set(&lead, "swarm/acme", json!({"join": "open"})).await;
     // Someone who doesn't speak for the agent: no.
     assert_eq!(join(&bo, "swarm/acme", WORKER).await.status, 404);
     s.grant("user:bo", Verb::Read, "channel:swarm").await;
@@ -234,7 +241,7 @@ async fn a_join_needs_the_agents_side_and_an_open_channel_or_its_manager() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_ranker_follows_a_channel_made_after_it_started_with_no_grant() {
-    let (s, orch) = setup().await;
+    let (s, orch, _lead) = setup().await;
     let ranker = s.caller("agent:ranker").await;
     let end = ranker.get("/events").await.body["cursor"]
         .as_str()
@@ -267,9 +274,9 @@ async fn the_ranker_follows_a_channel_made_after_it_started_with_no_grant() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dispatch_is_gone_and_an_open_task_waits_for_its_offer() {
-    let (s, orch) = setup().await;
+    let (s, orch, lead) = setup().await;
     set(
-        &orch,
+        &lead,
         "swarm/acme",
         json!({"posters": [ORCH], "join": "open"}),
     )
@@ -279,7 +286,7 @@ async fn dispatch_is_gone_and_an_open_task_waits_for_its_offer() {
 
     // Every value is refused, with a way forward; nothing else changes.
     for d in ["queue", "offers"] {
-        let r = set(&orch, "swarm/acme", json!({"dispatch": d})).await;
+        let r = set(&lead, "swarm/acme", json!({"dispatch": d})).await;
         assert_eq!(r.status, 400, "{:?}", r.body);
         assert!(
             r.body["error"]["message"]
@@ -325,7 +332,7 @@ async fn dispatch_is_gone_and_an_open_task_waits_for_its_offer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_channel_sets_how_many_agents_a_task_is_first_offered_to() {
-    let (s, orch) = setup().await;
+    let (s, orch, lead) = setup().await;
     let names: Vec<String> = (1..=8).map(|i| format!("w{i}")).collect();
     for n in &names {
         agent_with(
@@ -337,7 +344,7 @@ async fn a_channel_sets_how_many_agents_a_task_is_first_offered_to() {
         .await;
     }
     set(
-        &orch,
+        &lead,
         "swarm/acme",
         json!({"posters": [ORCH], "join": "open"}),
     )
@@ -382,22 +389,22 @@ async fn a_channel_sets_how_many_agents_a_task_is_first_offered_to() {
                 .count()
         }
     };
-    let r = set(&orch, "swarm/acme", json!({})).await;
+    let r = set(&lead, "swarm/acme", json!({})).await;
     assert_eq!(r.body["wave1_max"], 5, "the default: {:?}", r.body);
     assert_eq!(first_wave("a").await, 5);
     // Set on the parent, inherited below, other settings kept.
-    let r = set(&orch, "swarm/acme", json!({"wave1_max": 2})).await;
+    let r = set(&lead, "swarm/acme", json!({"wave1_max": 2})).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.body["wave1_max"], 2);
     assert_eq!(r.body["join"], "open");
     assert_eq!(first_wave("b").await, 2);
     // A child sets its own.
-    let r = set(&orch, "swarm/acme/sub", json!({"wave1_max": 7})).await;
+    let r = set(&lead, "swarm/acme/sub", json!({"wave1_max": 7})).await;
     assert_eq!(r.body["wave1_max"], 7, "{:?}", r.body);
     assert_eq!(first_wave("c").await, 7);
     // Out of range is refused, and leaves the setting.
     for bad in [0, 51] {
-        let r = set(&orch, "swarm/acme/sub", json!({"wave1_max": bad})).await;
+        let r = set(&lead, "swarm/acme/sub", json!({"wave1_max": bad})).await;
         assert_eq!(r.status, 400, "{bad}: {:?}", r.body);
     }
     assert_eq!(first_wave("d").await, 7);

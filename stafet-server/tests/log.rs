@@ -68,7 +68,8 @@ async fn if_absent_has_one_winner() {
         .to_owned();
     let mut racers = vec![];
     for i in 0..20 {
-        let c = s.caller(&format!("agent:w{i}")).await;
+        // Any caller will do: an agent would act as its owner.
+        let c = s.caller(&format!("user:w{i}")).await;
         let path = format!("/messages/{id}/labels");
         racers.push(tokio::spawn(async move {
             c.post(
@@ -152,6 +153,15 @@ async fn labels_remove_and_trusted_for_agents() {
     s.grant("user:boss", Verb::Instruct, "agent:fixer").await;
     let boss = s.caller("user:boss").await;
     let stranger = s.caller("user:stranger").await;
+    // An agent acts with its owner's rights, an admin's here.
+    let admin = s.admin().await;
+    let r = admin
+        .put(
+            "/agents/fixer",
+            &json!({"owner": "user:admin", "card": {"description": "fixes"}}),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
     let fixer = s.caller("agent:fixer").await;
     let root = boss
         .post(

@@ -9,10 +9,12 @@ Running an install: what to set, what to keep, what to watch.
 | Postgres 17 or later | one | a disk you back up |
 | `stafet serve` | any number, all alike | the database, the master key file |
 | `stafet helper start` | none, one, or more | a token per part it runs |
-| `stafet runner start NAME` | one per machine that runs agents | a login: a service account's key (`stafet service-account login`) on a server machine |
+| `stafet runner start NAME` | as many as you want, on any machine that runs agents | a login (a person's, or on a server machine a service account's), and a `runner.yaml` that holds the credentials it may use |
 
 Only Postgres, the master key and the files folder hold anything you cannot
-make again.
+make again on the server side. The values of credentials are held by nobody
+but the machines that use them, in the files and commands their
+`runner.yaml` names ([07](07_secrets.md)).
 
 ## A first install
 
@@ -35,7 +37,9 @@ stafet login --url https://stafet.example.com --invite ./stafet-bootstrap-invite
 
 `stafet-cli/tests/production.rs` does all of this, with TLS and two copies.
 
-[`stafet-deploy/compose.yaml`](../stafet-deploy/compose.yaml) runs it in containers.
+[`stafet-deploy/compose.yaml`](../stafet-deploy/compose.yaml) runs Postgres and a server in
+containers; the image of its Dockerfile has every role (`serve`, `helper start`,
+`runner start`), but no runner is in the compose file.
 **Neither it nor [`stafet-deploy/Dockerfile`](../stafet-deploy/Dockerfile) has been built
 yet**: no Docker was running where this was written.
 
@@ -55,8 +59,45 @@ yet**: no Docker was running where this was written.
 | `STAFET_POOL_SIZE` | 20 | Database connections per copy. Waiting clients hold none |
 | `STAFET_BOOTSTRAP_ADMIN`, `_FILE` | `user:admin`, `./stafet-bootstrap-invite` | First start only |
 
+`STAFET_LEASE_SECS` ([05](05_clocks.md)) and the `STAFET_ROUTE_*` and
+`STAFET_SCORER_*` tuning variables ([06](06_handoff.md)) have defaults that
+suit an install; they are described where they act.
+
 The CLI, runner and helper trust the system's CAs. For a private one, set
 `SSL_CERT_FILE` to its certificate.
+
+## Runners
+
+A runner is a process an account starts; the board only sees its **session**,
+which ends 120 seconds after the runner was last heard from, or when it
+stops. Any number may run for one agent, and together they are its capacity
+([13](13_runner.md#the-session)).
+
+- **A server machine signs in as a service account**, not as a person:
+
+  ```bash
+  stafet service-account create svc:ci --manager user:ada@acme.com
+  ```
+  ```bash
+  stafet invite svc:ci --out ./ci.invite
+  ```
+  ```bash
+  stafet --url https://stafet.example.com service-account login svc:ci --invite ./ci.invite
+  ```
+
+  (Make the invite where you are signed in, and carry the file to the machine.)
+  Apply its agents with `stafet agent apply DIR --owner svc:ci`, then
+  `stafet runner init NAME --agent AGENT` and `stafet runner start NAME` on
+  that machine.
+- **Credentials stay on the runner's machine.** Keep `runner.yaml` in your
+  configuration management; keep the values where its `source` says (a file
+  of mode 0600, a vault command), not in the file. A new machine needs its own
+  copies. Nothing on the board has to be restored for a runner to work again.
+- **The config is read once, at start.** A change to `credentials:` takes effect
+  when the runner is restarted; it lets running attempts finish first (Ctrl-C
+  once).
+- **Lose a runner machine** and its running tasks come back after their
+  leases run out; its audit entries not yet sent are lost ([07](07_secrets.md#the-audit-of-use)).
 
 ## TLS in front, or in Stafet
 
@@ -106,6 +147,9 @@ lease of five minutes.
 | `GET /healthz` | 200 when the process is up |
 | 429 `busy` answers | the pool is too small, or Postgres too slow |
 | 503 `unavailable` answers | Postgres is out of reach; clients try again by themselves |
+| `stafet session list` (`--all` for an admin) | which runners are live, as whom, and with how many slots. An agent with no live session is offline |
+| A ready task that no one claims | its agent has no live session, or none holds what the task's channel needs ([07](07_secrets.md#channel-needs)) |
+| `stafet credentials uses` | refused uses show a credential asked for a host, method or path it is not allowed |
 | Tasks in `blocked` | each waits for a person. The web view opens on them |
 | Posts in the channel the helper's `notices` names | an event a follower gave up on |
 | The oldest transaction in `pg_stat_activity` | it is how far readers are behind |

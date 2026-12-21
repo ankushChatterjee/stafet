@@ -11,10 +11,13 @@ pub mod trust;
 pub mod version;
 
 pub use channel::{Joiner, may_join, may_start_thread};
-pub use grants::{Caller, Decision, Membership, decide};
+pub use grants::{
+    Caller, Decision, Membership, acts_for_account, decide, decide_acting, is_board_helper,
+    may_hold,
+};
 pub use session::{SESSION_TIMEOUT_SECS, may_apply, may_claim, may_remove, session_is_live};
 pub use task::{
-    Actor, AgentCtx, Command, Ctx, NewTask, Refusal, TaskEvent, Transition, apply, create,
-    creates_cycle, fire, is_live, may_write_in_thread, next_due, ran,
+    Actor, AgentCtx, Command, Ctx, NewTask, Poster, Refusal, TaskEvent, Transition, apply, create,
+    creates_cycle, fire, is_live, may_write_in_thread, next_due, origin_of, ran,
 };
 pub use trust::trusted;

@@ -66,6 +66,12 @@ impl App {
                 "more than one feature checks attempt tokens",
             ));
         }
+        let accounts: Vec<_> = all.iter().filter_map(|f| f.accounts()).collect();
+        if accounts.len() > 1 {
+            return Err(Error::internal(
+                "more than one feature finds the account an agent acts for",
+            ));
+        }
         let sweeps: Vec<_> = all.iter().flat_map(|f| f.sweeps()).collect();
         let kicks = sweep::Kicks::new(sweeps.len());
         let (stop, shutdown) = watch::channel(false);
@@ -75,6 +81,7 @@ impl App {
             kicks.clone(),
             shutdown,
             checks.into_iter().next(),
+            accounts.into_iter().next(),
             keyring,
         );
 

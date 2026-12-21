@@ -123,8 +123,7 @@ async fn a_tie_goes_to_the_agent_less_loaded_against_its_capacity() {
     let s = server(300).await;
     for n in ["x", "y"] {
         pool_agent(&s, n, json!({})).await;
-        s.grant(&format!("agent:{n}"), Verb::Read, "channel:web")
-            .await;
+        s.grant("user:ada", Verb::Read, "channel:web").await;
     }
     let ada = poster(&s, "user:ada", "web").await;
     let sx = session(&ada, &["agent:x"], 1).await;
@@ -168,7 +167,7 @@ async fn a_tie_goes_to_the_agent_less_loaded_against_its_capacity() {
 async fn the_route_says_whether_each_candidate_is_busy_and_its_capacity() {
     let s = server(300).await;
     pool_agent(&s, "w", json!({})).await;
-    s.grant("agent:w", Verb::Read, "channel:web").await;
+    s.grant("user:ada", Verb::Read, "channel:web").await;
     let ada = poster(&s, "user:ada", "web").await;
     let sid = session(&ada, &["agent:w"], 1).await;
     create(&ada, "web", "agent:w").await;

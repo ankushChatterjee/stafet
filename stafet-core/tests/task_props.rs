@@ -182,6 +182,7 @@ fn first(s: &Start) -> Task {
             title: "t".into(),
             text: "t".into(),
             owner: p("user:ada"),
+            origin: Some(p("user:ada")),
             assignee: p(if s.to_agent { FIXER } else { "user:bob" }),
             needs: vec![],
             deadline: Some(t0().plus_secs(3000)),

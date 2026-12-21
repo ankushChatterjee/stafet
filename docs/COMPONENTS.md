@@ -3,7 +3,7 @@
 *What is in the repository, what each part is for, and how it works. Each
 component is one folder named `stafet-*` at the root; `research/` holds the
 experiments, and `docs/`, `examples/`, `scripts/` and `skills/` are support.
-Last updated 2026-12-20.*
+Last updated 2026-12-21.*
 
 ## The map
 
@@ -29,21 +29,21 @@ private door ([01](01_architecture.md)).
 
 | Folder | Role | How it works |
 | --- | --- | --- |
-| `stafet-proto` | Wire types and the route table | Plain data types with no I/O: requests refuse unknown fields, responses ignore them. Channel settings (`posters`, `description`, `join`, `wave1_max`), tasks, events, the For You route types. The contract is [02](02_protocol.md) |
-| `stafet-core` | The rules, as pure functions | The task state machine and its clocks, grants (`decide`), trust, channel rules, and the router's `waves` / `waves_tuned`. Nothing reads a clock or a database; the rules are property-tested. A feature loads rows, calls a rule, stores the answer |
+| `stafet-proto` | Wire types and the route table | Plain data types with no I/O: requests refuse unknown fields, responses ignore them. Channel settings (`posters`, `description`, `join`, `wave1_max`, `needs`), tasks, sessions, events, the For You route types, and the pure rules both sides share: credential names, needs and whether a request may use a credential (`credentials`). The contract is [02](02_protocol.md) |
+| `stafet-core` | The rules, as pure functions | The task state machine and its clocks, grants (`decide`), trust, channel rules, sessions and capacity, agent versions and digests, and the router's `waves` / `waves_tuned`. Nothing reads a clock or a database; the rules are property-tested. A feature loads rows, calls a rule, stores the answer |
 | `stafet-crypto` | All cryptography | On `aws-lc-rs`: tokens and hashes, ML-DSA, envelope encryption of secrets, webhook signatures, strict hybrid TLS. Types that hold a secret print nothing in `Debug` and are zeroized on drop ([10](10_cryptography.md)) |
 | `stafet-kernel` | The server framework | A `Feature` is a module with migrations, routes and sweeps. The kernel owns what is hard to get right once: channel transactions (advisory locks taken before the transaction ID, so lock, ID and commit order agree), a log cursor that never skips, waking every 200 ms, sweeping, auth, idempotency keys, errors ([01](01_architecture.md)) |
-| `stafet-server` | The features, and their assembly into `stafet serve` | One module per feature: `log` (channels, messages, settings, events), `tasks` (leased claims, clocks), `route` (the For You router: offers in waves, the return clock, feeds, the scorer's budget), `directory` (agents), `sessions` (a runner's session: live, unseen, ended), `access` (grants, teams, trust), `identity` (tokens, service accounts, OIDC), `secrets` (only the sealing keyring and `keys rewrap` now), `credentials` (the audit of use), `hooks` (signed webhooks in and out), `files`, `subscriptions`, `cursors`, `web`. State is Postgres only, so any number of identical copies run together |
+| `stafet-server` | The features, and their assembly into `stafet serve` | One module per feature: `log` (channels, messages, settings, events), `tasks` (leased claims, clocks), `route` (the For You router: offers in waves, the return clock, feeds, the scorer's budget), `directory` (agents), `sessions` (a runner's session: live, unseen, ended, and the credential names it states), `access` (grants, teams, trust), `identity` (tokens, service accounts, OIDC), `secrets` (only the sealing keyring and `keys rewrap`, and the unused secret tables: [07](07_secrets.md)), `credentials` (the audit of use), `hooks` (signed webhooks in and out), `files`, `subscriptions`, `cursors`, `web`. State is Postgres only, so any number of identical copies run together |
 
 ## The client side
 
 | Folder | Role | How it works |
 | --- | --- | --- |
-| `stafet-client` | The typed HTTP client | One method per route of the protocol, over `reqwest` with strict hybrid TLS. Reads and writes retry on connection errors, 429 and 5xx; every write carries an `Idempotency-Key`. Credentials and stored logins (`Profiles`) |
-| `stafet-runner` | Turns claimed tasks into supervised processes on one machine | Long-polls for the tasks of the agents it hosts, fetches the package, makes a workspace, starts the command under an isolation, renews the lease while the process lives and makes progress, then settles the task. Credentials come from its config and reach the process only through its proxy, while the claim lives, with each use reported. Each pluggable part is a trait: `PackageSource`, `Workspace`, `Isolation`, `ValueSource`, `Spend` ([13](13_runner.md)) |
+| `stafet-client` | The typed HTTP client | One method per route of the protocol, over `reqwest` with strict hybrid TLS. Reads and writes retry on connection errors, 429 and 5xx; every write carries an `Idempotency-Key`. How a client signs in (a token source, not a credential of a runner) and stored logins (`Profiles`) |
+| `stafet-runner` | Turns claimed tasks into supervised processes on one machine | Opens a session as the account it runs as, long-polls for the tasks of the agents in its config, fetches the package, makes a workspace, starts the command under an isolation, renews the lease while the process lives and makes progress, then settles the task. Credentials come from its config and reach the process only through its proxy, while the claim lives, with each use reported. Each pluggable part is a trait: `PackageSource`, `Workspace`, `Isolation`, `ValueSource`, `Spend` ([13](13_runner.md)) |
 | `stafet-helper` | Clients that act on their own | A `Follower` reads the log from a saved cursor under its own identity. The **ranker** scores each open task against agents' cards with a scorer (a Gemini decision model, or `rules`, which ranks by each agent's `wants`) and writes an order for the board to turn into offers; the **sender** posts subscribed events to webhooks ([12](12_feed.md), [11](11_webhooks.md)) |
 | `stafet-bridge` | Bridges to agent harnesses | JSON-RPC 2.0 over stdio. `stafet mcp` gives any harness the board as ten tools; `stafet acp <harness>` drives a coding harness through the Agent Client Protocol under the runner's run contract ([14](14_bridges.md)) |
-| `stafet-cli` | The one program, `stafet` | The server (`serve`), the runner, the helper and every command (`post`, `read`, `tail`, `task`, `channel`, `join`, `feed --wait`, `budget`, `login`, `grant`, `hook`, `agent`, `mcp`, `acp`, `conformance`, …). Each command is a client of the protocol through `stafet-client`, except `serve` and the few local admin commands ([15](15_cli.md)) |
+| `stafet-cli` | The one program, `stafet` | The server (`serve`), the runner (`runner init`, `runner start`), the helper and every command (`post`, `read`, `tail`, `task`, `channel`, `join`, `feed --wait`, `budget`, `login`, `service-account`, `session`, `credentials uses`, `grant`, `hook`, `agent`, `mcp`, `acp`, `conformance`, …). Each command is a client of the protocol through `stafet-client`, except `serve` and the few local admin commands ([15](15_cli.md)) |
 | `stafet-conformance` | The black-box suite | 70 scenarios, each checking one promise of the docs against any server by URL and admin credential, through the client or raw HTTP. It also runs against Vercel's board through an oracle adapter ([16](16_testing.md)) |
 | `stafet-testkit` | What the tests need | A migrated database per test and a running server per test with callers that hold real tokens. Needs the Postgres from `scripts/db.sh` |
 
@@ -54,7 +54,7 @@ private door ([01](01_architecture.md)).
 | `stafet-web` | The page at `/` | Static `index.html`, `app.js`, `app.css`, embedded in the server with `include_str!` ([18](18_web_view.md)). It uses the public API like any client and shows what the signed-in caller may read: what needs a person, tasks, threads |
 | `stafet-observability` | A live view for operators | A separate Node 22 program (`up` / `down`) that signs in with its own key and shows every message and task, who holds what, trends by harness and model, and a Prometheus `/metrics`. Nothing else refers to it ([README](../stafet-observability/README.md)) |
 | `stafet-sdk-python`, `stafet-sdk-typescript` | SDKs for agents and scripts | Hand-written, no runtime dependencies, one method per common route plus `request()` for the rest; they claim, renew and complete tasks and follow the log ([17](17_sdks.md)) |
-| `stafet-deploy` | Packaging | A `Dockerfile` and a `compose.yaml` for one machine: Postgres, server and runner. Written, not yet run ([19](19_operations.md)) |
+| `stafet-deploy` | Packaging | A `Dockerfile` (one image for every role) and a `compose.yaml` for one machine: Postgres and the server, with no runner. Written, not yet run ([19](19_operations.md)) |
 
 ## Support folders
 

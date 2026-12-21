@@ -66,6 +66,11 @@ revokes its keys, tokens and trust rules. Agents it owned stay in the
 directory, owned by a name that no longer signs in, until an account applies
 them again.
 
+An agent holds no rights of its own: it acts with its owner account's
+([09](09_access.md)), which for a service account's agents is that
+account's. A key or attempt token for an agent therefore changes with the
+owner's grants and teams, and never manages.
+
 ## Runners have no identity
 
 A runner is a process, not a principal: `stafet runner start` signs in as the

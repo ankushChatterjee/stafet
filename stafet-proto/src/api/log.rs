@@ -36,6 +36,14 @@ pub struct ChannelSummary {
     pub channel: ChannelPath,
     pub last_seq: u64,
     pub last_at: Option<Timestamp>,
+    /// The account that first wrote in this exact channel, set once by the
+    /// board (`docs/03_log.md#who-opened-a-channel`). Absent for a channel
+    /// older than the record, or one the board's own helpers opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener: Option<Principal>,
+    /// When, by the database's clock; absent with `opener` for older ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

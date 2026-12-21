@@ -60,6 +60,26 @@ alter table agent_versions add column digest text;
 alter table agent_versions add column rolled_back_to bigint;
 ",
     },
+    Migration {
+        number: 3,
+        name: "an agent's read, post and label grants, copied to its owner",
+        // An agent acts with its owner's rights now, so what it was granted
+        // for these verbs is granted to the account that owns it, unless
+        // that grant is already there. The agent's own rows stay and are
+        // ignored for these verbs. `manage` is not copied: no agent manages,
+        // and a person should not gain what an admin gave a machine. An
+        // agent a team owns (applied before accounts) has no account to
+        // copy to. Safe to run again.
+        sql: "
+insert into grants (principal, verb, resource, created_by)
+select distinct a.owner, g.verb, g.resource, 'migration:agent-grants'
+from grants g join agents a on a.name = g.principal
+where g.verb in ('read', 'post', 'label')
+  and g.resource not like 'secret:%'
+  and (a.owner like 'user:%' or a.owner like 'svc:%')
+on conflict (principal, verb, resource) do nothing;
+",
+    },
 ];
 
 impl Feature for Directory {

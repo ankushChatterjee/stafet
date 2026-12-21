@@ -105,6 +105,8 @@ path and covers everything under it, matched on whole segments.
 
 ## Stage 4: authorization foundation (tasks 15, 17, 20, 24)
 
+**Built (2026-12-22):** [09](../09_access.md), [03](../03_log.md), [04](../04_tasks.md), [02](../02_protocol.md) and [11](../11_webhooks.md) describe it; [STATUS.md](../STATUS.md) says what was left unused (and that `manage` rows are not copied).
+
 - **Grants go to accounts, teams and `everyone`.** `read`, `post`, `label`
   and `manage` on a channel path cover everything under it. The table and
   `decide` stay. A grant to an agent or a hook for these verbs is refused;

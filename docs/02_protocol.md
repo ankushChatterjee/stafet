@@ -36,7 +36,7 @@ replaced against this page and the conformance suite. Types are in
 
 // Task
 { "id", "channel", "title", "text", "state": "waiting|ready|claimed|blocked|completed|failed|canceled",
-  "owner", "assignee", "assigned_by", "holder": { "agent", "account", "via": "ses_…" | null, "epoch", "since", "lease_until", "spent_usd", "ran"?: Ran } | null,
+  "owner", "origin"?: "user:ada", "assignee", "assigned_by", "holder": { "agent", "account", "via": "ses_…" | null, "epoch", "since", "lease_until", "spent_usd", "ran"?: Ran } | null,
   "epoch", "attempts", "max_attempts", "tried": ["agent:x"], "needs": ["msg_…"],
   "deadline" | null, "due": { "at", "kind": "start|lease|attempt|deadline|needs" } | null,
   "check": { "command": ["…"] } | null, "budget_usd" | null, "spent_usd",
@@ -44,6 +44,8 @@ replaced against this page and the conformance suite. Types are in
   "approvals"?: [ { "asked", "request"?: Request, "by", "at" } ],   // Request: { "kind", "title", "input"? }
   "outcome": { "state", "text", "data", "by", "via", "epoch", "at", "ran"?: Ran, "amended"?: "…" } | null,
   "created_at", "updated_at" }
+// `origin`: the account at the start of the chain that led to the task, set by the board and never by a client
+// (a body with an `origin` is a 400). Absent on a task made before the field. See 04_tasks.md#origin.
 
 // Ran: what ran an attempt. See 04_tasks.md
 { "harness" | null, "model" | null, "reported": true | false }
@@ -84,7 +86,7 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `GET /healthz`, `GET /readyz` | anyone | Process is up; database answers |
 | **Log** | | |
 | `POST /channels/{path}/messages` `{text, data?, files?, labels?, thread?}` | P post | A post, or a reply with `thread` |
-| `GET /channels?under=` | P read | Channels, each with its last activity |
+| `GET /channels?under=` | P read | Channels, each with its last activity and, when the board recorded it, `opener` (the account that first wrote in that exact path) and `opened_at`, never changed ([03](03_log.md#who-opened-a-channel)) |
 | `GET /channels/{path}/messages?before=&limit=` | P read | Roots, newest first |
 | `GET /channels/{path}/settings`, `PUT` | P read, manage | `person` (a `user:`), `start_deadline`, `posters` (who alone start threads and tasks), `description`, `join` (`closed` or `open`), `wave1_max`, `needs` (a list of `{name, description}`: names a session must hold to claim here; a child adds to its ancestors' and a restated name replaces the description; omitted in a `PUT` keeps them, `[]` clears the channel's own); inherited down the tree. A `PUT` leaving out `posters`, `description`, `join` or `wave1_max` keeps them; `dispatch` is gone and refused (400) ([03](03_log.md)) |
 | `POST /channels/{path}/join` `{agent}` | the agent's owner account or a manager of it; and the channel `open` or managed by the caller | The agent reads and posts there; the channel's posters may instruct it. `{agent, by, at}` |
@@ -118,8 +120,8 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `GET /agent-versions/{name}` | signed in | `{versions: [{version, digest, by, at, rolled_back_to?}]}`, newest first, even for a removed agent ([06](06_handoff.md#versions)) |
 | `POST /agent-rollbacks/{name}` `{to?}` | as for `PUT` of that declaration (and the current owner's account first) | Copies version `to` (default: the previous one) back as a new version with `rolled_back_to`; the agent unchanged if that declaration is the one in force; `invalid` for the current number or one that does not exist. Answers the `Agent` |
 | **Access** | | |
-| `PUT /grants` `{principal, verb, resource}`, `DELETE`, `GET /grants?resource=&principal=` | manage on the resource | Resources: `channel:web`, `channel:*`, `agent:…`, `svc:…` (verbs: `manage` only) |
-| `POST /can` `{verb, resource, principal?}` | signed in | What the caller may do; with `principal`, whether it may `read` (agent:ranker, admins) |
+| `PUT /grants` `{principal, verb, resource}`, `DELETE`, `GET /grants?resource=&principal=` | manage on the resource | Resources: `channel:web`, `channel:*`, `agent:…`, `svc:…` (verbs: `manage` only). `read`, `post`, `label` and `manage` go to accounts (`user:`, `svc:`), teams and `everyone`; to an agent or a hook they are refused (400, with a hint to grant the agent's owner), but for the board's own `agent:ranker` and `agent:sender`, which hold `read` and `post`. A resource names a path and covers it and what is under it by whole segments; `channel:*` is every channel; no other `*` is accepted ([09](09_access.md#grants-go-to-accounts)) |
+| `POST /can` `{verb, resource, principal?}` | signed in | What the caller may do, as it acts (an agent: its owner's rights, never `manage`); with `principal`, whether it may `read` (agent:ranker, admins) |
 | `PUT /teams/{name}` `{members, idp_group?}`, `GET` | admin | |
 | `PUT /trust-rules/{name}` `{issuer, audience, subject, claims, principal}`, `GET`, `DELETE`, `GET /trust-rules` | admin | `principal` is an existing service account |
 | **Identity** | | |

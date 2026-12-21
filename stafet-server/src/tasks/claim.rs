@@ -411,6 +411,7 @@ async fn claim_one(
     let actor = stafet_kernel::Actor {
         principal: c.agent.clone(),
         via,
+        account: account.clone(),
     };
     store::append(&mut tx, &actor, &t, &tr.events).await?;
     let attempt = Attempt {

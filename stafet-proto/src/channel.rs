@@ -99,6 +99,44 @@ mod tests {
         assert!(!p("web/reviews").covers(&p("web")));
     }
 
+    /// A rule names a path and covers it and what is under it, by whole
+    /// segments: `payments` covers `payments/refunds`, never `payments-eu`.
+    /// Segments here share prefixes on purpose.
+    mod prefixes {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn path() -> impl Strategy<Value = ChannelPath> {
+            proptest::collection::vec(
+                prop::sample::select(vec!["a", "ab", "a-b", "a.b", "b", "ba"]),
+                1..4,
+            )
+            .prop_map(|s| p(&s.join("/")))
+        }
+
+        proptest! {
+            #[test]
+            fn covers_is_whole_segment_prefix(a in path(), b in path()) {
+                let (sa, sb): (Vec<_>, Vec<_>) = (a.segments().collect(), b.segments().collect());
+                let model = sb.len() >= sa.len() && sb[..sa.len()] == sa[..];
+                prop_assert_eq!(a.covers(&b), model, "{} covers {}", a, b);
+            }
+
+            #[test]
+            fn a_cover_is_one_of_the_ancestors(a in path(), b in path()) {
+                prop_assert_eq!(a.covers(&b), b.ancestors_and_self().any(|x| x == a));
+            }
+        }
+
+        #[test]
+        fn a_sibling_that_starts_the_same_is_not_covered() {
+            assert!(!p("payments").covers(&p("payments-eu")));
+            assert!(!p("payments").covers(&p("payments.eu/refunds")));
+            assert!(p("payments").covers(&p("payments/refunds")));
+        }
+    }
+
     #[test]
     fn refuses_bad_paths() {
         for bad in [

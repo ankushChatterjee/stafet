@@ -69,7 +69,8 @@ pub(super) async fn create(
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
     }
-    let t = store::create(&mut tx, &caller.actor(), req).await?;
+    let origin = store::origin_for(&mut tx, &caller).await?;
+    let t = store::create(&mut tx, &caller.actor(), origin, req).await?;
     tx.commit_with(StatusCode::CREATED, &t).await
 }
 
@@ -152,6 +153,7 @@ pub(super) async fn batch(
         return Ok(r);
     }
     let actor = caller.actor();
+    let origin = store::origin_for(&mut tx, &caller).await?;
     let mut made: Vec<Option<Task>> = vec![None; tasks.len()];
     let mut ids: HashMap<String, Id> = HashMap::new();
     let mut tasks: Vec<Option<BatchTask>> = tasks.into_iter().map(Some).collect();
@@ -183,7 +185,7 @@ pub(super) async fn batch(
             check: b.check,
             data: b.data,
         };
-        let t = store::create(&mut tx, &actor, req).await?;
+        let t = store::create(&mut tx, &actor, origin.clone(), req).await?;
         if let Some(k) = b.key {
             ids.insert(k, t.id);
         }

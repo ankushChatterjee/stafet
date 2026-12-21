@@ -86,6 +86,29 @@ Measured in E10: an agent finished a task at 10 units while the post
 changing it to 12 sat in its feed. It read the post after, fixed the code,
 and could not correct the result or reply in the thread.
 
+## Origin
+
+A task has an `owner` (its author: whoever posted it, as that principal)
+and an **origin**: the account at the start of the chain that led to it. The
+board sets it when the task is made and nothing changes it. It is never the
+client's: a body with an `origin` is refused with 400 like any unknown field.
+
+| Posted by | Origin |
+| --- | --- |
+| a person or a service account | that account |
+| an attempt token | the origin of the task its claim is on, so a child has its parent's, all the way down |
+| an agent's own API key, outside a claim | the agent's owner account |
+| a hook | the account that made it (or last set it) |
+
+An agent no account owns, a board helper, and a task whose parent has no
+origin all give none. A task made before the field has none, in its body
+and in `tasks.origin`; a rule treats "none" as matching nobody. The rule is
+`stafet_core::origin_of`: always an account or nothing, and for an attempt
+exactly its parent's, so it never widens down a chain (property-tested). It
+is on the task in every answer that holds one (`GET /tasks`, the feed, the
+route's task, `stafet task show`) and in `tasks.origin`. Stage 5's policies
+read `owner` (the author), `origin` and the channel's opener as facts.
+
 ## Claiming
 
 `POST /tasks/claim` names agents, or none for the caller itself. An agent
@@ -132,12 +155,14 @@ waiting or blocked task as it is.
 
 ## The attempt token
 
-It acts as its agent, with the agent's grants, and adds three rules:
+It acts as its agent, which acts with its **owner account's** rights (read,
+post and label, as the owner has them, admin included) and never `manage`.
+It adds three rules:
 
 - It reads its own task, and reads and replies in its thread, whatever the
-  agent's grants. It posts no new root where the agent may not.
+  owner's rights. It posts no new root where the owner may not.
 - It manages nothing: no grants, settings, directory changes, tokens,
-  `cancel` or `preempt`, even for an agent that may.
+  `cancel` or `preempt`, as no agent does, key or token ([09](09_access.md#an-agent-acts-with-its-owners-rights)).
 - On another task it is not the holder, so that task's holder routes refuse
   it with 403, or 404 where its agent cannot read the task.
 
@@ -208,7 +233,7 @@ newest tasks rather than the word index.
 
 | Function | For |
 | --- | --- |
-| `tasks::create(&mut tx, &actor, CreateTask)` | hooks that make tasks; access is the caller's to check |
+| `tasks::create(&mut tx, &actor, origin, CreateTask)` | hooks that make tasks; access is the caller's to check; `origin` from `tasks::origin_for(&mut conn, &caller)` or, for a hook, `stafet_core::origin_of` |
 | `tasks::live_claim(&mut conn, id)` | who holds a task now: agent, via, epoch, lease |
 | `tasks::live_claims(&mut conn, &names)` | how many claims each agent holds |
 | `tasks::load(&mut conn, id)`, `tasks::attach(&mut conn, &mut msgs)` | a task; `task` on roots |

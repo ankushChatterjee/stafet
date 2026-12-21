@@ -11,17 +11,18 @@ use stafet_proto::Verb;
 
 const FIXER: &str = "agent:web-fixer";
 
-/// A task for the fixer in `web`, which the fixer may read and not post in.
+/// A task for the fixer in `web`, which the fixer may read and not post in:
+/// an agent acts with its owner's rights, and each owner may only read.
 async fn setup() -> (
     stafet_testkit::TestServer,
     stafet_testkit::TestCaller,
     String,
 ) {
     let s = server(300).await;
-    agent(&s, "web-fixer", &["user:ada"], 2).await;
-    agent(&s, "web-other", &["user:ada"], 2).await;
-    s.grant(FIXER, Verb::Read, "channel:web").await;
-    s.grant("agent:web-other", Verb::Read, "channel:web").await;
+    agent_of(&s, "web-fixer", "user:fix-a", &["user:ada"], 2).await;
+    agent_of(&s, "web-other", "user:fix-b", &["user:ada"], 2).await;
+    s.grant("user:fix-a", Verb::Read, "channel:web").await;
+    s.grant("user:fix-b", Verb::Read, "channel:web").await;
     let ada = poster(&s, "user:ada", "web").await;
     let text = format!(
         "Bulk pricing: 10 or more of one item get 10% off that line. {}",
@@ -206,8 +207,8 @@ async fn a_task_an_agent_made_at_work_is_part_of_the_one_it_holds() {
     let ranker = s.caller("agent:ranker").await;
     claim(&s, &fixer, json!({})).await.unwrap();
     // At work on the bulk task, the fixer hands a piece to another agent.
-    s.grant(FIXER, Verb::Post, "channel:web").await;
-    agent(&s, "web-other", &["user:ada", FIXER], 2).await;
+    s.grant("user:fix-a", Verb::Post, "channel:web").await;
+    agent_of(&s, "web-other", "user:fix-b", &["user:ada", FIXER], 2).await;
     let r = fixer
         .post(
             "/tasks",
@@ -307,11 +308,11 @@ async fn a_post_says_whether_its_author_gives_the_agent_work_and_who_made_the_ta
 async fn a_notice_to_an_author_says_what_happened_to_its_task() {
     // The setup makes the channel.
     let (s, _ada, _id) = setup().await;
-    agent(&s, "web-lead", &["user:ada"], 1).await;
-    agent(&s, "web-worker", &["agent:web-lead"], 1).await;
-    s.grant("agent:web-lead", Verb::Post, "channel:web").await;
-    s.grant("agent:web-lead", Verb::Read, "channel:web").await;
-    s.grant("agent:web-worker", Verb::Read, "channel:web").await;
+    agent_of(&s, "web-lead", "user:lead-o", &["user:ada"], 1).await;
+    agent_of(&s, "web-worker", "user:worker-o", &["agent:web-lead"], 1).await;
+    s.grant("user:lead-o", Verb::Post, "channel:web").await;
+    s.grant("user:lead-o", Verb::Read, "channel:web").await;
+    s.grant("user:worker-o", Verb::Read, "channel:web").await;
     let lead = s.caller("agent:web-lead").await;
     let worker = s.caller("agent:web-worker").await;
     let r = lead

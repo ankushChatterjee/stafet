@@ -354,7 +354,7 @@ pub async fn present(conn: &mut PgConnection, reader: &Caller, msgs: &mut [Messa
     let mut trusted: HashMap<Principal, Option<bool>> = HashMap::new();
     for m in msgs.iter_mut() {
         if !trusted.contains_key(&m.author) {
-            let p = Policy::load(conn, &m.author).await?;
+            let p = Policy::load_own(conn, &m.author).await?;
             let t = stafet_core::trusted(p.grants(), p.memberships(), &m.author, &reader.principal);
             trusted.insert(m.author.clone(), t);
         }
@@ -431,7 +431,10 @@ async fn may_start_thread(tx: &mut Tx, actor: &Actor, channel: &ChannelPath) -> 
     if s.posters.is_empty() {
         return Ok(());
     }
-    let teams = Policy::load(tx, &actor.principal).await?.teams().to_vec();
+    let teams = Policy::load_own(tx, &actor.principal)
+        .await?
+        .teams()
+        .to_vec();
     if stafet_core::may_start_thread(&s.posters, &actor.principal, &teams) {
         return Ok(());
     }
@@ -448,7 +451,7 @@ pub async fn put_settings(
     tx: &mut Tx,
     channel: &ChannelPath,
     s: &PutChannelSettings,
-    by: &Principal,
+    by: &Actor,
 ) -> Result<()> {
     if !tx.holds(channel) {
         return Err(Error::internal(format!(
@@ -528,7 +531,7 @@ pub async fn put_settings(
     .bind(posters.as_ref().filter(|p| !p.is_empty()))
     .bind(s.description.as_ref().filter(|d| !d.is_empty()))
     .bind(s.join.map(JoinPolicy::as_str))
-    .bind(by.to_string())
+    .bind(by.principal.to_string())
     .bind(s.posters.is_some())
     .bind(s.description.is_some())
     .bind(s.join.is_some())
@@ -544,15 +547,11 @@ pub async fn put_settings(
     )
     .fetch_one(&mut **tx)
     .await?;
-    let actor = Actor {
-        principal: by.clone(),
-        via: None,
-    };
     tx.append(NewEvent {
         channel,
         kind: EventKind::ChannelSettingsSet,
         subject: channel.to_string(),
-        actor: &actor,
+        actor: by,
         data: json!({
             "person": row.get::<Option<String>, _>("person"),
             "start_deadline": row.get::<Option<i64>, _>("start_deadline"),
@@ -579,13 +578,17 @@ pub async fn join(
 ) -> Result<Member> {
     let s = settings(tx, channel).await?;
     let writer = format!("join:{channel}");
-    for verb in [stafet_proto::Verb::Read, stafet_proto::Verb::Post] {
-        let g = stafet_proto::api::access::Grant {
-            principal: agent.clone(),
-            verb,
-            resource: stafet_proto::Resource::Channel(channel.clone()),
-        };
-        crate::access::grants::add_kept(tx, &g, &writer).await?;
+    // An agent acts with its owner's rights, so joining it gives them to
+    // the owner; an agent no account owns gets none.
+    if let Some(owner) = crate::access::accounts::account_of(tx, agent).await? {
+        for verb in [stafet_proto::Verb::Read, stafet_proto::Verb::Post] {
+            let g = stafet_proto::api::access::Grant {
+                principal: owner.clone(),
+                verb,
+                resource: stafet_proto::Resource::Channel(channel.clone()),
+            };
+            crate::access::grants::add_kept(tx, &g, &writer).await?;
+        }
     }
     for p in &s.posters {
         let g = stafet_proto::api::access::Grant {

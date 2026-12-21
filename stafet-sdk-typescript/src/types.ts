@@ -62,6 +62,8 @@ export interface Task {
   title: string;
   state: TaskState;
   owner: string;
+  /** The account at the start of the chain that led to this task. Set by the board, never by a client; absent on a task made before it. */
+  origin?: string;
   assignee: string;
   assigned_by: string;
   holder: Holder | null;
@@ -118,6 +120,9 @@ export interface ChannelSummary {
   channel: string;
   last_seq: number;
   last_at: string | null;
+  /** The account that first wrote in this exact channel; absent for a channel older than the record. */
+  opener?: string;
+  opened_at?: string;
 }
 
 export interface TaskPage {

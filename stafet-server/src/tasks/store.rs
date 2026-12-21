@@ -346,7 +346,12 @@ fn title_of(req: &CreateTask) -> String {
 /// Access is the caller's to check. `tx` holds the task's channel and the
 /// channel of each of its needs, so a need cannot complete unseen between
 /// the check and the commit.
-pub async fn create(tx: &mut Tx, by: &Actor, req: CreateTask) -> Result<Task> {
+pub async fn create(
+    tx: &mut Tx,
+    by: &Actor,
+    origin: Option<Principal>,
+    req: CreateTask,
+) -> Result<Task> {
     let need_channels = channels_of(tx, &req.needs).await?;
     if let Some(c) = need_channels.values().find(|c| !tx.holds(c)) {
         return Err(Error::internal(format!(
@@ -376,6 +381,7 @@ pub async fn create(tx: &mut Tx, by: &Actor, req: CreateTask) -> Result<Task> {
         title,
         text: req.text.clone(),
         owner: by.principal.clone(),
+        origin,
         assignee: req.assignee.unwrap_or_else(Principal::open),
         needs,
         deadline: req.deadline,
@@ -390,9 +396,9 @@ pub async fn create(tx: &mut Tx, by: &Actor, req: CreateTask) -> Result<Task> {
     let t = tr.task;
     sqlx::query(
         "insert into tasks (id, channel, state, owner, assignee, epoch, due_at, created_at,
-             updated_at, search, body)
+             updated_at, search, body, origin)
          values ($1, $2, $3, $4, $5, 0, $6, $7, $7,
-             to_tsvector('simple', $8 || ' ' || $9), $10)",
+             to_tsvector('simple', $8 || ' ' || $9), $10, $11)",
     )
     .bind(t.id.uuid())
     .bind(t.channel.as_str())
@@ -404,9 +410,33 @@ pub async fn create(tx: &mut Tx, by: &Actor, req: CreateTask) -> Result<Task> {
     .bind(&t.title)
     .bind(&req.text)
     .bind(serde_json::to_value(&t)?)
+    .bind(t.origin.as_ref().map(ToString::to_string))
     .execute(&mut **tx)
     .await?;
     set_needs(tx, t.id, &t.needs).await?;
     append(tx, by, &t, &tr.events).await?;
     Ok(t)
+}
+
+/// The origin of a task `caller` posts, from who it is
+/// ([`core::origin_of`]): an attempt token's is the origin of the task its
+/// claim is on, an agent's own key's is its owner, a person's or a service
+/// account's is itself.
+pub async fn origin_for(
+    conn: &mut PgConnection,
+    caller: &stafet_kernel::Caller,
+) -> Result<Option<Principal>> {
+    if let Some(a) = &caller.attempt {
+        let parent = load(conn, a.task).await?.and_then(|t| t.origin);
+        return Ok(core::origin_of(core::Poster::Attempt {
+            parent: parent.as_ref(),
+        }));
+    }
+    Ok(core::origin_of(if caller.principal.is_account() {
+        core::Poster::Account(&caller.principal)
+    } else {
+        core::Poster::Agent {
+            owner: caller.account(),
+        }
+    }))
 }

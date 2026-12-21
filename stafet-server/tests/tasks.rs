@@ -10,7 +10,7 @@ use stafet_proto::Verb;
 #[tokio::test]
 async fn a_task_is_made_claimed_worked_and_completed() {
     let s = server(300).await;
-    agent(&s, "fixer", &["user:ada"], 1).await;
+    agent_of(&s, "fixer", "user:fixer-owner", &["user:ada"], 1).await;
     let ada = poster(&s, "user:ada", "web").await;
     let id = create(&ada, "web/ci", "agent:fixer").await;
     let t = task(&ada, &id).await;
@@ -20,8 +20,8 @@ async fn a_task_is_made_claimed_worked_and_completed() {
     );
     assert_eq!(t["due"]["kind"], "start");
 
-    // The agent may not read the channel; its attempt still reads and
-    // replies in its own task's thread.
+    // The agent's owner may not read the channel, so the agent may not;
+    // its attempt still reads and replies in its own task's thread.
     let fixer = s.caller("agent:fixer").await;
     assert_eq!(fixer.get(&format!("/tasks/{id}")).await.status, 404);
     let (claimed, holder) = claim(&s, &fixer, json!({})).await.unwrap();
@@ -65,7 +65,7 @@ async fn a_task_is_made_claimed_worked_and_completed() {
 #[tokio::test]
 async fn a_stale_holder_is_refused_on_every_holder_route_and_on_replies() {
     let s = server(300).await;
-    agent(&s, "fixer", &["user:ada"], 2).await;
+    agent_of(&s, "fixer", "user:fixer-owner", &["user:ada"], 2).await;
     let ada = poster(&s, "user:ada", "web").await;
     let id = create(&ada, "web", "agent:fixer").await;
     let other = create(&ada, "web", "agent:fixer").await;
@@ -77,7 +77,7 @@ async fn a_stale_holder_is_refused_on_every_holder_route_and_on_replies() {
     // cannot see that task, and when its agent can, it is not the holder.
     let r = act(&mine, &id, "complete", json!({"text": "not mine"})).await;
     assert_eq!(r.status, 404, "{:?}", r.body);
-    s.grant("agent:fixer", Verb::Read, "channel:web").await;
+    s.grant("user:fixer-owner", Verb::Read, "channel:web").await;
     let r = act(&mine, &id, "complete", json!({"text": "not mine"})).await;
     assert_eq!((r.status, r.code()), (403, "forbidden"), "{:?}", r.body);
 
@@ -126,21 +126,39 @@ async fn a_stale_holder_is_refused_on_every_holder_route_and_on_replies() {
 #[tokio::test]
 async fn an_attempt_token_manages_nothing_and_claims_nothing() {
     let s = server(300).await;
-    agent(&s, "fixer", &["user:ada"], 1).await;
-    s.grant("agent:fixer", Verb::Manage, "channel:web").await;
+    agent_of(&s, "fixer", "user:fixer-owner", &["user:ada"], 1).await;
+    // The owner manages web; the agent acts with the owner's rights,
+    // except that no agent manages anything.
+    s.grant("user:fixer-owner", Verb::Manage, "channel:web")
+        .await;
     let ada = poster(&s, "user:ada", "web").await;
     let id = create(&ada, "web", "agent:fixer").await;
     let fixer = s.caller("agent:fixer").await;
     let (_, holder) = claim(&s, &fixer, json!({})).await.unwrap();
-    let grant = json!({"principal": "agent:x", "verb": "read", "resource": "channel:web"});
-    assert_eq!(fixer.put("/grants", &grant).await.status, 200);
+    let grant = json!({"principal": "user:x", "verb": "read", "resource": "channel:web"});
+    assert_eq!(
+        s.caller("user:fixer-owner")
+            .await
+            .put("/grants", &grant)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        fixer.put("/grants", &grant).await.status,
+        403,
+        "its own key"
+    );
     assert_eq!(holder.put("/grants", &grant).await.status, 403);
     assert_eq!(holder.post("/tasks/claim", &json!({})).await.status, 403);
     let decl = json!({"owner": "user:admin", "card": {"description": "x"}});
     assert_eq!(holder.put("/agents/fixer", &decl).await.status, 403);
     let r = act(&holder, &id, "cancel", json!({})).await;
-    assert_eq!(r.status, 403, "its agent's manage does not carry over");
-    // It keeps the agent's other grants: posting where the agent may.
+    assert_eq!(
+        r.status, 403,
+        "its agent's owner's manage does not carry over"
+    );
+    // It has the owner's other rights: posting where the owner may.
     let r = holder
         .post("/channels/web/messages", &json!({"text": "hi"}))
         .await;

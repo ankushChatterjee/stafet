@@ -23,9 +23,9 @@ mod waker;
 
 use std::sync::Arc;
 
-pub use access::{ADMIN_TEAM, Decision, Policy};
+pub use access::{ADMIN_TEAM, Decision, Policy, load_rights};
 pub use app::{App, Stopper};
-pub use auth::{Attempt, AttemptCheck, Caller, MaybeCaller, bearer, kind_name};
+pub use auth::{Accounts, Attempt, AttemptCheck, Caller, MaybeCaller, bearer, kind_name};
 pub use config::Config;
 pub use ctx::{Ctx, Shutdown};
 pub use error::{Error, Result};
@@ -62,6 +62,12 @@ pub trait Feature: Send + Sync + 'static {
     /// The check that an attempt token's claim is live. Only the feature
     /// that owns tasks supplies one.
     fn attempt_check(&self) -> Option<Arc<dyn AttemptCheck>> {
+        None
+    }
+
+    /// Which account an agent or a hook acts for. Only the feature that
+    /// owns agents supplies one.
+    fn accounts(&self) -> Option<Arc<dyn Accounts>> {
         None
     }
 

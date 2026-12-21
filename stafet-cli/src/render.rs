@@ -44,6 +44,9 @@ pub fn task(t: &Task) {
         ("owner", t.owner.to_string()),
         ("attempts", format!("{} of {}", t.attempts, t.max_attempts)),
     ];
+    if let Some(o) = &t.origin {
+        rows.push(("origin", o.to_string()));
+    }
     if let Some(h) = &t.holder {
         let lease = h
             .lease_until

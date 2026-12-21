@@ -89,11 +89,31 @@ create table idempotency_keys (
 create index idempotency_keys_by_age on idempotency_keys (created_at);
 ";
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "log, tokens, grants, teams, idempotency",
-    sql: V1,
-}];
+// Who opened each channel, once: the account that wrote the first event,
+// and the database's time. A channel that had events before this has a row
+// with no opener (unknown), so a later write cannot claim it.
+const V2: &str = "
+create table channel_openers (
+    channel   text primary key,
+    opener    text,
+    opened_at timestamptz
+);
+insert into channel_openers (channel, opener, opened_at)
+    select channel, null, null from channel_heads;
+";
+
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "log, tokens, grants, teams, idempotency",
+        sql: V1,
+    },
+    Migration {
+        number: 2,
+        name: "who opened each channel",
+        sql: V2,
+    },
+];
 
 impl Feature for Kernel {
     fn name(&self) -> &'static str {
