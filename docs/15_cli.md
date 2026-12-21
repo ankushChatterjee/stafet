@@ -53,6 +53,11 @@ For a person at a terminal first. `--json` is for programs.
 - **Fit 80 columns.** Long text is cut to its first line in lists.
 - **`--json` is one document** per command, keyed by what it holds:
   `{"tasks": […]}`, a task, a message. `tail` prints one line per event.
+- **Messages are marked.** `read` and the task `claim` print each message
+  as the bridges and the runner's brief do: a header that says whether it
+  is `INSTRUCTIONS` (from someone the reader takes them from) or `DATA`, and
+  every line of the text quoted behind `| `, under a legend. A line in the
+  text cannot pass itself off as a header. Both use `stafet_bridge::marking`.
 - **Long reads stop.** `read <message>` prints a thread up to 4 MB of text
   and then `more  stafet read <id> --after <seq>`.
 - **Removing says what ended.** `agent remove`, `runner remove` and

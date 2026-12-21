@@ -251,11 +251,10 @@ pub async fn read(ctx: &Ctx, a: Read) -> Result<()> {
                 Ok(())
             };
         }
-        for (i, m) in t.messages.iter().enumerate() {
-            if i > 0 {
-                println!();
-            }
+        println!("{}\n", stafet_bridge::marking::LEGEND);
+        for m in &t.messages {
             render::message(m);
+            println!();
         }
         if let Some(n) = t.next {
             println!("\nmore  stafet read {} --after {n}", root.thread);

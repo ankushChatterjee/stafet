@@ -129,21 +129,11 @@ pub fn message_row(m: &Message) -> Vec<String> {
     ]
 }
 
-/// A message in a thread: who, when, and its text indented under it.
+/// A message in a thread, marked and quoted as the bridges do, so a model
+/// reading the CLI's output gets the same instructions-or-data header and
+/// cannot be fooled by a line that looks like one.
 pub fn message(m: &Message) {
-    let via = m
-        .via
-        .as_ref()
-        .map(|v| format!(" via {v}"))
-        .unwrap_or_default();
-    let mark = match m.trusted {
-        Some(false) => "  (data)",
-        _ => "",
-    };
-    println!("{}{via}  {}  {}{mark}", m.author, ago(m.at), m.id);
-    for line in m.text.lines() {
-        println!("  {line}");
-    }
+    print!("{}", stafet_bridge::marking::message(m, None));
 }
 
 /// One line of `tail`: kind, channel, subject, actor, and a short note.

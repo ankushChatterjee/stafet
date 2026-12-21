@@ -636,12 +636,25 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
             }
         }
         println!();
-        let text = if task.text.is_empty() {
-            &task.title
-        } else {
-            &task.text
+        // The root is marked like any message: a task from a hook is data.
+        let root = match ctx.reader(&task.id).await {
+            Ok(r) => r.log().message(&task.id).await.ok(),
+            Err(_) => None,
         };
-        println!("{text}");
+        match root {
+            Some(root) => {
+                println!("{}\n", stafet_bridge::marking::LEGEND);
+                print!("{}", stafet_bridge::marking::message(&root, None));
+            }
+            None => {
+                let text = if task.text.is_empty() {
+                    &task.title
+                } else {
+                    &task.text
+                };
+                println!("{text}");
+            }
+        }
     }
     Ok(())
 }
