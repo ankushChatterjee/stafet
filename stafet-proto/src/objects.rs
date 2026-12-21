@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ChannelPath, Id, Principal, Timestamp, api::secrets::SecretDecl};
+use crate::{ChannelPath, Id, Principal, Timestamp};
 
 /// Labels on a message: short keys and values, set and removed by `label`.
 pub type Labels = BTreeMap<String, String>;
@@ -18,7 +18,9 @@ pub struct Message {
     /// The root's ID; a root's own.
     pub thread: Id,
     pub author: Principal,
-    pub via: Option<Principal>,
+    /// The runner session the author acted through, if it did.
+    #[serde(default, deserialize_with = "crate::id::lenient_session")]
+    pub via: Option<Id>,
     pub text: String,
     pub data: Option<Value>,
     #[serde(default)]
@@ -87,7 +89,14 @@ pub struct Ran {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Holder {
     pub agent: Principal,
-    pub via: Option<Principal>,
+    /// The account the claim is made for: the agent's owner. Absent on a
+    /// claim made before accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Principal>,
+    /// The runner session that holds it; none for an agent or a person
+    /// that claims for itself.
+    #[serde(default, deserialize_with = "crate::id::lenient_session")]
+    pub via: Option<Id>,
     pub epoch: u64,
     pub since: Timestamp,
     /// `None` for a person's claim, which has no lease.
@@ -97,6 +106,13 @@ pub struct Holder {
     pub spent_usd: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<Ran>,
+    /// The version of the agent's declaration the claim started with, and
+    /// its digest. Absent on a claim made before versions were recorded,
+    /// or by a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// Which clock is due. See `docs/05_clocks.md`.
@@ -197,7 +213,8 @@ pub struct Outcome {
     pub text: String,
     pub data: Option<Value>,
     pub by: Principal,
-    pub via: Option<Principal>,
+    #[serde(default, deserialize_with = "crate::id::lenient_session")]
+    pub via: Option<Id>,
     pub epoch: u64,
     pub at: Timestamp,
     /// What ran the attempt that ended it.
@@ -281,12 +298,13 @@ pub struct AgentCard {
     pub skills: Vec<Skill>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// Claims the agent may hold at once.
-    #[serde(default = "one")]
-    pub concurrent: u32,
+    /// A cap on the claims the agent holds at once, below what its live
+    /// sessions' slots allow. Left out: the slots decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrent: Option<u32>,
     /// Seconds an attempt may run, if limited.
     #[serde(default)]
     pub attempt: Option<u64>,
@@ -294,23 +312,11 @@ pub struct Limits {
     pub budget_usd: Option<f64>,
 }
 
-fn one() -> u32 {
-    1
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            concurrent: 1,
-            attempt: None,
-            budget_usd: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RunsOn {
+    /// Unused since the identity rework (there are no pools): read from
+    /// old declarations, refused when one is applied.
     #[serde(default)]
     pub pool: Option<String>,
     #[serde(default)]
@@ -333,8 +339,12 @@ pub struct AgentRun {
     pub tools: Vec<String>,
     #[serde(default)]
     pub workspace: Option<String>,
-    #[serde(default)]
-    pub secrets: Vec<SecretDecl>,
+    /// Names of the credentials the agent needs. The runner holds the
+    /// values; a session claims for the agent only if it holds every name.
+    /// A list of `{name: ...}` objects, as older versions wrote it, reads
+    /// as its names.
+    #[serde(default, deserialize_with = "credential_names")]
+    pub secrets: Vec<String>,
     #[serde(default)]
     pub runs_on: Option<RunsOn>,
     /// For `harness`: how `stafet acp` answers a permission request, by
@@ -424,10 +434,36 @@ pub struct Agent {
     pub run: Option<AgentRun>,
     pub source: Option<AgentSource>,
     pub version: u64,
+    /// SHA-256 over the canonical form of this version's declaration, as
+    /// `sha256:` and 64 hex digits (`docs/06_handoff.md#versions`).
+    #[serde(default)]
+    pub digest: String,
+    /// Some live session runs it, or it holds a live claim.
     pub online: bool,
     /// Claims it holds now.
     pub claimed: u32,
+    /// The slots of the live sessions that run it (each session's slots
+    /// count in full toward every agent it runs). 0: none does.
+    #[serde(default)]
+    pub capacity: u32,
     pub updated_at: Timestamp,
+}
+
+/// `secrets: [NAME]`, also reading the `{name, expose}` objects an older
+/// board stored (`expose` is the runner's to decide now, and is dropped).
+fn credential_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum One {
+        Name(String),
+        Old { name: String },
+    }
+    Ok(Vec::<One>::deserialize(d)?
+        .into_iter()
+        .map(|o| match o {
+            One::Name(n) | One::Old { name: n } => n,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -440,7 +476,7 @@ mod tests {
             "id": "msg_0193b2c0f0a07000800000000000000a", "channel": "web", "title": "t",
             "state": "claimed", "owner": "user:ada", "assignee": "agent:web/fixer",
             "assigned_by": "user:ada",
-            "holder": {"agent": "agent:web/fixer", "via": "runner:mbp", "epoch": 2,
+            "holder": {"agent": "agent:web/fixer", "via": "ses_0193b2c0f0a07000800000000000000a", "epoch": 2,
                        "since": "2026-12-17T08:00:00Z", "lease_until": "2026-12-17T08:05:00Z"},
             "epoch": 2, "attempts": 1, "max_attempts": 3, "tried": [], "needs": [],
             "deadline": null, "due": {"at": "2026-12-17T08:05:00Z", "kind": "lease"},
@@ -466,6 +502,7 @@ mod tests {
         assert!(serde_json::from_value::<AgentRun>(json!({"harnes": "claude-code"})).is_err());
         assert!(serde_json::from_value::<Limits>(json!({"concurrent": 2, "budget": 1})).is_err());
         let l: Limits = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(l.concurrent, 1);
+        assert_eq!(l.concurrent, None, "a cap only when declared");
+        assert_eq!(serde_json::to_value(&l).unwrap().get("concurrent"), None);
     }
 }

@@ -87,7 +87,14 @@ impl Sweep for Returns {
                     if o.get::<bool, _>("shown") {
                         let a = directory::get(&mut tx, &agent).await?;
                         let (busy, online) = a.map_or((false, false), |a| {
-                            (a.claimed >= a.limits.concurrent, a.online)
+                            (
+                                stafet_core::capacity::is_busy(
+                                    a.claimed,
+                                    a.capacity,
+                                    a.limits.concurrent,
+                                ),
+                                a.online,
+                            )
                         });
                         visible.push(Seen {
                             agent,

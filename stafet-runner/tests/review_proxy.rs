@@ -1,19 +1,21 @@
-//! Review: docs/07 lets a grant name hosts as `*.name`; the proxy must
-//! send to the hosts such a grant allows.
+//! Review: docs/07 lets a credential name hosts as `*.name`; the proxy must
+//! send to the hosts such an entry allows.
 
 use hyper::{HeaderMap, Method, Uri, header, header::HeaderValue};
-use stafet_proto::api::access::Conditions;
+use stafet_proto::{Principal, credentials::Limits};
 use stafet_runner::proxy::{Route, check};
 
 #[test]
 fn a_wildcard_host_in_the_grant_allows_its_subdomains() {
-    let limits = Conditions {
+    let limits = Limits {
         hosts: vec!["*.githubusercontent.com".into()],
         ..Default::default()
     };
+    let agent: Principal = "agent:web/fixer".parse().unwrap();
     let routes = [Route {
         password: "pw",
         limits: &limits,
+        agents: None,
     }];
     let own = "127.0.0.1:4000".to_owned();
     let mut h = HeaderMap::new();
@@ -21,7 +23,14 @@ fn a_wildcard_host_in_the_grant_allows_its_subdomains() {
     let uri: Uri = "/pw/raw.githubusercontent.com/acme/web/main/README.md"
         .parse()
         .unwrap();
-    let r = check(&Method::GET, &uri, &h, std::slice::from_ref(&own), &routes);
+    let r = check(
+        &Method::GET,
+        &uri,
+        &h,
+        std::slice::from_ref(&own),
+        &agent,
+        &routes,
+    );
     assert!(r.is_ok(), "refused: {r:?}");
     // And never the bare suffix or a lookalike.
     for bad in [
@@ -30,7 +39,15 @@ fn a_wildcard_host_in_the_grant_allows_its_subdomains() {
     ] {
         let uri: Uri = bad.parse().unwrap();
         assert!(
-            check(&Method::GET, &uri, &h, std::slice::from_ref(&own), &routes).is_err(),
+            check(
+                &Method::GET,
+                &uri,
+                &h,
+                std::slice::from_ref(&own),
+                &agent,
+                &routes
+            )
+            .is_err(),
             "{bad}"
         );
     }
@@ -38,14 +55,16 @@ fn a_wildcard_host_in_the_grant_allows_its_subdomains() {
 
 #[test]
 fn a_dot_segment_with_parameters_is_refused() {
-    let limits = Conditions {
+    let limits = Limits {
         hosts: vec!["api.example.com".into()],
         paths: vec!["/repos/acme".into()],
         ..Default::default()
     };
+    let agent: Principal = "agent:web/fixer".parse().unwrap();
     let routes = [Route {
         password: "pw",
         limits: &limits,
+        agents: None,
     }];
     let own = "127.0.0.1:4000".to_owned();
     let mut h = HeaderMap::new();
@@ -57,10 +76,18 @@ fn a_dot_segment_with_parameters_is_refused() {
     ] {
         let uri: Uri = bad.parse().unwrap();
         assert!(
-            check(&Method::GET, &uri, &h, std::slice::from_ref(&own), &routes).is_err(),
+            check(
+                &Method::GET,
+                &uri,
+                &h,
+                std::slice::from_ref(&own),
+                &agent,
+                &routes
+            )
+            .is_err(),
             "{bad}"
         );
     }
     let ok: Uri = "/pw/api.example.com/repos/acme/a;b/c".parse().unwrap();
-    assert!(check(&Method::GET, &ok, &h, &[own], &routes).is_ok());
+    assert!(check(&Method::GET, &ok, &h, &[own], &agent, &routes).is_ok());
 }

@@ -20,6 +20,8 @@ fn profile(m: &Machine) -> Value {
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
+const VALUE: &str = "hunter2-very-secret-value";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn no_token_or_secret_shows_anywhere() {
     let s = server_with_keys().await;
@@ -27,37 +29,11 @@ async fn no_token_or_secret_shows_anywhere() {
     let agent = agent_machine(&p, &s, "echo").await;
     let mut outputs = vec![];
 
-    // A value is never an argument: an extra word is refused, not stored.
-    const VALUE: &str = "hunter2-very-secret-value";
-    let o = run(
-        &mut outputs,
-        &p,
-        &["secrets", "set", "DEMO", VALUE, "--owner", "team:demo"],
-        "",
-    )
-    .await;
+    // The CLI holds no credential value any more: there is no `secrets`
+    // command to give one to, and the audit of use is names and requests.
+    let o = run(&mut outputs, &p, &["secrets", "set", "DEMO", VALUE], "").await;
     assert_eq!(o.code, 2, "{}", o.all());
-    run(
-        &mut outputs,
-        &p,
-        &[
-            "secrets",
-            "set",
-            "DEMO",
-            "--owner",
-            "team:demo",
-            "--from",
-            "-",
-        ],
-        VALUE,
-    )
-    .await
-    .ok();
-    let listed = run(&mut outputs, &p, &["--json", "secrets", "list"], "")
-        .await
-        .ok();
-    assert_eq!(listed.json()["secrets"][0]["name"], "DEMO");
-    run(&mut outputs, &p, &["secrets", "audit", "DEMO"], "")
+    run(&mut outputs, &p, &["--json", "credentials", "uses"], "")
         .await
         .ok();
 
@@ -202,6 +178,8 @@ fn no_option_takes_a_token_or_secret() {
         "task",
         "agent",
         "runner",
+        "session",
+        "service-account",
         "secrets",
         "api-key",
         "hook",

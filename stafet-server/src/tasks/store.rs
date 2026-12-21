@@ -21,7 +21,8 @@ const TITLE_CHARS: usize = 120;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveClaim {
     pub agent: Principal,
-    pub via: Option<Principal>,
+    pub account: Option<Principal>,
+    pub via: Option<Id>,
     pub epoch: u64,
     /// `None` for a person's claim.
     pub lease_until: Option<Timestamp>,
@@ -62,6 +63,7 @@ pub async fn live_claim(conn: &mut PgConnection, task: Id) -> Result<Option<Live
     let holder: Option<stafet_proto::Holder> = body.map(serde_json::from_value).transpose()?;
     Ok(holder.map(|h| LiveClaim {
         agent: h.agent,
+        account: h.account,
         via: h.via,
         epoch: h.epoch,
         lease_until: h.lease_until,
@@ -163,26 +165,46 @@ pub(super) async fn now(conn: &mut PgConnection) -> Result<Timestamp> {
 
 /// What a rule needs about `task`, loaded in the caller's transaction.
 /// `needs` replaces the task's own for [`core::Command::SetNeeds`].
+/// `agent` is the claimer's in full, for [`core::Command::Claim`] and the
+/// start clock ([`agent_for_start`]); left out, only the assignee's
+/// limits are loaded.
 pub(super) async fn rule_ctx(
     conn: &mut PgConnection,
     task: &Task,
     by: Option<core::Actor>,
     lease_secs: u64,
     needs: Option<&[Id]>,
+    agent: Option<AgentCtx>,
 ) -> Result<core::Ctx> {
     let mut c = core::Ctx::new(now(conn).await?, by);
     c.lease_secs = lease_secs;
     c.channel = log::settings(conn, &task.channel).await?;
-    if task.assignee.is_named_agent() {
-        let name = task.assignee.to_string();
-        let live = live_claims(conn, std::slice::from_ref(&name)).await?;
-        c.agent = Some(AgentCtx {
+    c.agent = match agent {
+        Some(a) => Some(a),
+        // Every rule reads its attempt limit for the clock; only a claim
+        // and the start clock read its claims and capacity, so only they
+        // pay to load them.
+        None if task.assignee.is_named_agent() => Some(AgentCtx {
             limits: directory::limits(conn, &task.assignee).await?,
-            live_claims: live.get(&name).copied().unwrap_or(0),
-        });
-    }
+            ..AgentCtx::default()
+        }),
+        None => None,
+    };
     c.needs_done = all_completed(conn, needs.unwrap_or(&task.needs)).await?;
     Ok(c)
+}
+
+/// The agent a start clock waits on, when it is that clock and the task
+/// names one.
+pub(super) async fn agent_for_start(
+    conn: &mut PgConnection,
+    task: &Task,
+    kind: stafet_proto::DueKind,
+) -> Result<Option<AgentCtx>> {
+    if kind == stafet_proto::DueKind::Start && task.assignee.is_named_agent() {
+        return Ok(Some(directory::agent_ctx(conn, &task.assignee).await?));
+    }
+    Ok(None)
 }
 
 fn bigint(n: u64) -> i64 {

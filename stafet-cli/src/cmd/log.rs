@@ -8,6 +8,7 @@ use stafet_proto::{
     api::log::{
         ChannelsQuery, EventsQuery, JoinPolicy, MessagesQuery, PostMessage, PutChannelSettings,
     },
+    credentials::Need,
 };
 
 use crate::{
@@ -116,24 +117,32 @@ pub enum ChannelCmd {
         #[arg(long)]
         description: Option<String>,
         /// Who may join agents: "closed" (the channel's manager, with the
-        /// agent's owner) or "open" (the agent's owner or its runner).
+        /// agent's owner) or "open" (the agent's owner).
         #[arg(long, value_parser = ["open", "closed"])]
         join: Option<String>,
-        /// How open tasks (no `--for`) reach agents: "offers" (Stafet
-        /// offers each to the agents that fit it best) or "queue" (any
-        /// joined agent takes the oldest ready one as soon as it asks: for
-        /// a swarm of workers that can each do any task).
-        #[arg(long, value_parser = ["offers", "queue"])]
+        /// Gone: every channel offers its open tasks to the agents that
+        /// fit them. Interchangeable workers are one agent with many
+        /// sessions.
+        #[arg(long, hide = true)]
         dispatch: Option<String>,
         /// The most agents Stafet offers an open task to at first, 1 to 50
         /// (the default is 5). A wave stops sooner once the scores add up.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50))]
         wave1_max: Option<u32>,
+        /// A credential the channel's tasks need the runner to hold, as
+        /// NAME=what it is for (one line). Repeat for more. Added to those of
+        /// the channels above, a name listed again replacing its description.
+        /// A claim goes only to a session whose runner holds every need.
+        #[arg(long = "need", value_name = "NAME=DESCRIPTION")]
+        needs: Vec<String>,
+        /// Clear this channel's own needs, to inherit.
+        #[arg(long, conflicts_with = "needs")]
+        no_needs: bool,
     },
 }
 
 /// Join an agent to a channel: it reads the channel, and the channel's
-/// posters may give it work. Run by the agent's owner or its runner.
+/// posters may give it work. Run by the agent's owner.
 #[derive(Args)]
 #[command(after_help = "example:\n  stafet join swarms/acme-v2 agent:pricing")]
 pub struct Join {
@@ -375,19 +384,48 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
             join,
             dispatch,
             wave1_max,
+            needs,
+            no_needs,
         } => {
+            if dispatch.is_some() {
+                return Err(Fail::misuse(
+                    "--dispatch is gone: every channel offers its open tasks to the agents that fit them",
+                )
+                .way("for interchangeable workers, run one agent with many sessions: stafet runner init NAME --agent AGENT --slots N"));
+            }
             if person.is_none()
                 && start_deadline.is_none()
                 && posters.is_empty()
                 && description.is_none()
                 && join.is_none()
-                && dispatch.is_none()
                 && wave1_max.is_none()
+                && needs.is_empty()
+                && !no_needs
             {
                 return Err(Fail::misuse(
-                    "set at least one of --person, --start-deadline, --poster, --description, --join, --dispatch, --wave1-max",
+                    "set at least one of --person, --start-deadline, --poster, --description, --join, --wave1-max, --need",
                 ));
             }
+            let needs = if no_needs {
+                Some(vec![])
+            } else if needs.is_empty() {
+                None
+            } else {
+                Some(
+                    needs
+                        .iter()
+                        .map(|n| {
+                            let (name, what) = n.split_once('=').ok_or_else(|| {
+                                Fail::misuse(format!("--need {n:?}: write NAME=DESCRIPTION"))
+                            })?;
+                            Ok(Need {
+                                name: name.trim().to_owned(),
+                                description: what.trim().to_owned(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )
+            };
             // Person and the deadline are sent whole, so keep what's there.
             let now = client
                 .log()
@@ -413,11 +451,9 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                     "open" => JoinPolicy::Open,
                     _ => JoinPolicy::Closed,
                 }),
-                dispatch: dispatch.map(|d| match d.as_str() {
-                    "queue" => stafet_proto::api::log::Dispatch::Queue,
-                    _ => stafet_proto::api::log::Dispatch::Offers,
-                }),
+                dispatch: None,
                 wave1_max,
+                needs,
             };
             let got = client
                 .log()
@@ -457,9 +493,11 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
             },
         ),
         ("join", got.join.as_str().into()),
-        ("dispatch", got.dispatch.as_str().into()),
         ("first wave", format!("{} agents at most", got.wave1_max)),
     ];
+    for n in &got.needs {
+        rows.push(("needs", format!("{}: {}", n.name, n.description)));
+    }
     if let Some(members) = members {
         let m: Vec<String> = members.iter().map(|m| m.agent.to_string()).collect();
         rows.push(("members", if m.is_empty() { none() } else { m.join(", ") }));

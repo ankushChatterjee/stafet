@@ -19,8 +19,6 @@ pub(crate) enum Stranger {
     Hidden,
     /// Something it may read of but not do: 403.
     Forbidden,
-    /// Allowed to any person; the body is refused instead (400).
-    BadBody,
 }
 
 pub(crate) struct Route {
@@ -86,6 +84,8 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::GET, "/agents/{*name}", Ok),
         r(Method::PUT, "/agents/{*name}", Forbidden),
         r(Method::DELETE, "/agents/{*name}", Forbidden),
+        r(Method::GET, "/agent-versions/{*name}", Ok),
+        r(Method::POST, "/agent-rollbacks/{*name}", Forbidden),
         r(Method::PUT, "/grants", Hidden),
         r(Method::DELETE, "/grants", Hidden),
         r(Method::GET, "/grants", Ok),
@@ -105,16 +105,16 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::POST, "/api-keys", Forbidden),
         r(Method::GET, "/api-keys", Ok),
         r(Method::DELETE, "/api-keys/{id}", Hidden),
-        r(Method::POST, "/runners", BadBody),
-        r(Method::GET, "/runners", Ok),
-        r(Method::DELETE, "/runners/{name}", Hidden),
-        r(Method::GET, "/secrets", Ok),
-        r(Method::GET, "/secrets/{name}", Hidden),
-        r(Method::PUT, "/secrets/{name}", Forbidden),
-        r(Method::DELETE, "/secrets/{name}", Hidden),
-        r(Method::POST, "/secrets/{name}/release", Hidden),
-        r(Method::POST, "/secrets/{name}/uses", Hidden),
-        r(Method::GET, "/secrets/{name}/audit", Hidden),
+        r(Method::GET, "/service-accounts", Ok),
+        r(Method::GET, "/service-accounts/{name}", Hidden),
+        r(Method::PUT, "/service-accounts/{name}", Forbidden),
+        r(Method::DELETE, "/service-accounts/{name}", Forbidden),
+        r(Method::POST, "/sessions", Ok),
+        r(Method::GET, "/sessions", Ok),
+        r(Method::GET, "/sessions/{id}", Hidden),
+        r(Method::DELETE, "/sessions/{id}", Hidden),
+        r(Method::GET, "/credentials/uses", Ok),
+        r(Method::POST, "/credentials/uses", Hidden),
         r(Method::GET, "/hooks", Ok),
         r(Method::GET, "/hooks/{name}", Hidden),
         r(Method::PUT, "/hooks/{name}", Hidden),
@@ -179,6 +179,7 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
             "{id}",
             match route.path {
                 p if p.starts_with("/api-keys") => &f.key,
+                p if p.starts_with("/sessions") => "ses_0193b2c0f0a07000800000000000000a",
                 p if p.starts_with("/files") => "file_0193b2c0f0a07000800000000000000a",
                 p if p.starts_with("/feed-items") => "1",
                 _ => &f.task,
@@ -216,10 +217,8 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
         ("POST", "/auth/token") => json!({"grant": "refresh", "refresh_token": "nope"}),
         ("POST", "/invites") => json!({"principal": f.admin, "ttl": 600}),
         ("POST", "/api-keys") => json!({"principal": f.admin, "ttl": 600, "name": "x"}),
-        ("POST", "/runners") => {
-            json!({"name": "cf-nothing", "public_key": {"kty": "AKP", "alg": "ML-DSA-65", "pub": "AA"}, "labels": {}, "pools": []})
-        }
-        ("PUT", "/secrets/{name}") => json!({"value": "v", "owner": "team:admin"}),
+        ("PUT", "/service-accounts/{name}") => json!({"managers": []}),
+        ("POST", "/sessions") => json!({"agents": [f.agent_principal], "slots": 1, "labels": {}}),
         ("PUT", "/hooks/{name}") => json!({"channel": ch, "makes": "post", "scheme": "github"}),
         ("PUT", "/subscriptions/{name}") => {
             json!({"url": "https://example.com/x", "kinds": [], "under": ch})
@@ -231,11 +230,9 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
         ("POST", "/tasks/{id}/pass") | ("POST", "/tasks/{id}/preempt") => json!({"reason": "x"}),
         ("POST", "/tasks/{id}/block") => json!({"kind": "question", "text": "x"}),
         ("POST", "/tasks/{id}/assign") => json!({"to": f.agent_principal}),
-        ("POST", "/secrets/{name}/release") => json!({
-            "task": f.task, "agent": f.agent_principal, "mode": "kept",
-            "isolation": "none", "nonce": "x", "signature": "x"
-        }),
-        ("POST", "/secrets/{name}/uses") => json!({"task": f.task, "uses": []}),
+        ("POST", "/credentials/uses") => {
+            json!({"session": "ses_0193b2c0f0a07000800000000000000a", "uses": []})
+        }
         ("POST", "/tasks/{id}/needs") => json!({"needs": []}),
         ("POST", "/channels/{*path}/join") => json!({"agent": f.agent_principal}),
         ("PUT", "/route/tasks/{id}/offers/{revision}") => json!({"order": [], "by": "x"}),

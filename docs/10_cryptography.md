@@ -166,7 +166,7 @@ each signing domain ends in `-v1`. To replace one:
 
 1. Add the new one beside the old, with a new name or version.
 2. Write the new form. Read both.
-3. Convert what is stored (`stafet secrets rewrap` for secrets; new keys
+3. Convert what is stored (`stafet keys rewrap` for sealed signing secrets; new keys
    for runners), or let it expire (tokens).
 4. Stop reading the old form.
 

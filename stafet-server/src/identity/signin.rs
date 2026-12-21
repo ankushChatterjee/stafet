@@ -24,9 +24,9 @@ use stafet_proto::{
 use time::OffsetDateTime;
 
 use super::{
-    ACCESS_TTL, RUNNER_TTL, audience, db_now,
+    ACCESS_TTL, audience, db_now,
     limit::{ClientIp, Limiter},
-    logins, oidc, runners, trust, use_challenge,
+    logins, oidc, trust, use_challenge,
 };
 use crate::access::{
     grants,
@@ -178,7 +178,8 @@ async fn person(
     Ok(principal)
 }
 
-/// An agent, by a platform's token for its workload, as a trust rule maps it.
+/// A service account, by a platform's token for its workload, as a trust
+/// rule maps it.
 async fn workload(ctx: &Ctx, token: &Redacted) -> Result<TokenResponse> {
     let issuer = oidc::peek_issuer(token.expose())?;
     let mut conn = ctx.conn().await?;
@@ -201,9 +202,14 @@ async fn workload(ctx: &Ctx, token: &Redacted) -> Result<TokenResponse> {
         return Err(Error::unauthenticated(if matched.is_empty() {
             "no trust rule matches this token"
         } else {
-            "trust rules map this token to more than one agent"
+            "trust rules map this token to more than one account"
         }));
     };
+    if principal.kind() != PrincipalKind::Svc {
+        return Err(Error::unauthenticated(
+            "the trust rule maps this token to an agent; rules map to a service account now",
+        ));
+    }
     let mut tx = ctx.begin_unlocked().await?;
     let t = tokens::mint(&mut tx, Mint::new(TokenKind::Access, principal, ACCESS_TTL)).await?;
     tx.commit().await?;
@@ -215,7 +221,7 @@ async fn workload(ctx: &Ctx, token: &Redacted) -> Result<TokenResponse> {
     })
 }
 
-/// A runner or an agent, by its key's signature over a fresh nonce.
+/// A service account or an agent, by its key's signature over a fresh nonce.
 async fn key(
     ctx: &Ctx,
     principal: &Principal,
@@ -223,11 +229,10 @@ async fn key(
     signature: &str,
 ) -> Result<TokenResponse> {
     let refused = || Error::unauthenticated("the signature does not prove this principal");
-    let ttl = match principal.kind() {
-        PrincipalKind::Runner => RUNNER_TTL,
-        PrincipalKind::Agent => ACCESS_TTL,
-        _ => return Err(refused()),
-    };
+    if !matches!(principal.kind(), PrincipalKind::Svc | PrincipalKind::Agent) {
+        return Err(refused());
+    }
+    let ttl = ACCESS_TTL;
     let sig = decode_signature(signature).ok_or_else(refused)?;
     let mut tx = ctx.begin_unlocked().await?;
     let key = public_key(&mut tx, principal).await?.ok_or_else(refused)?;
@@ -257,14 +262,13 @@ pub(crate) fn decode_signature(s: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(s).ok()
 }
 
-/// A runner's or an agent's registered key.
+/// A service account's or an agent's registered key.
 pub(crate) async fn public_key(
     conn: &mut PgConnection,
     p: &Principal,
 ) -> Result<Option<PublicKey>> {
     let stored: Option<String> = match p.kind() {
-        PrincipalKind::Runner => runners::runner(conn, p).await?.map(|r| r.public_key.public),
-        PrincipalKind::Agent => {
+        PrincipalKind::Agent | PrincipalKind::Svc => {
             sqlx::query_scalar("select public_key from principal_keys where principal = $1")
                 .bind(p.to_string())
                 .fetch_optional(conn)
@@ -288,7 +292,8 @@ async fn refresh(ctx: &Ctx, token: &Redacted) -> Result<TokenResponse> {
 }
 
 /// An invite, for someone who has nothing yet. A person gets a sign-in; an
-/// agent or a runner registers the key it will sign in with from now on.
+/// agent or a service account registers the key it will sign in with from
+/// now on.
 async fn redeem(ctx: &Ctx, invite: &Redacted, key: Option<&PublicJwk>) -> Result<TokenResponse> {
     let mut tx = ctx.begin_unlocked().await?;
     let invited = tokens::redeem(&mut tx, invite)
@@ -297,8 +302,8 @@ async fn redeem(ctx: &Ctx, invite: &Redacted, key: Option<&PublicJwk>) -> Result
     let p = invited.principal;
     let answer = match (p.kind(), key) {
         (PrincipalKind::User, None) => logins::start(&mut tx, &p).await?,
-        (PrincipalKind::Agent, Some(jwk)) => {
-            let k = runners::check_key(jwk)?;
+        (PrincipalKind::Agent | PrincipalKind::Svc, Some(jwk)) => {
+            let k = check_key(jwk)?;
             let n = sqlx::query(
                 "insert into principal_keys (principal, public_key) values ($1, $2)
                  on conflict do nothing",
@@ -316,19 +321,6 @@ async fn redeem(ctx: &Ctx, invite: &Redacted, key: Option<&PublicJwk>) -> Result
             }
             single(&mut tx, &p, ACCESS_TTL).await?
         }
-        (PrincipalKind::Runner, Some(jwk)) => {
-            let owner = invited.created_by.ok_or_else(|| {
-                Error::invalid("a runner's invite needs someone to own the runner")
-            })?;
-            let req = stafet_proto::api::identity::RunnerRequest {
-                name: p.name().to_owned(),
-                public_key: jwk.clone(),
-                labels: Default::default(),
-                pools: vec![],
-            };
-            runners::insert(&mut tx, &owner, &req, false).await?;
-            single(&mut tx, &p, RUNNER_TTL).await?
-        }
         (PrincipalKind::User, Some(_)) => {
             return Err(Error::invalid("a person's invite takes no key"));
         }
@@ -339,6 +331,17 @@ async fn redeem(ctx: &Ctx, invite: &Redacted, key: Option<&PublicJwk>) -> Result
     };
     tx.commit().await?;
     Ok(answer)
+}
+
+/// An ML-DSA-65 key in its JOSE form.
+pub(super) fn check_key(jwk: &PublicJwk) -> Result<PublicKey> {
+    if jwk.kty != "AKP" || jwk.alg != stafet_crypto::mldsa::ALG {
+        return Err(Error::invalid(format!(
+            "keys are {{\"kty\": \"AKP\", \"alg\": \"{}\"}}",
+            stafet_crypto::mldsa::ALG
+        )));
+    }
+    PublicKey::from_base64url(&jwk.public).map_err(|e| Error::invalid(format!("public_key: {e}")))
 }
 
 async fn single(conn: &mut PgConnection, p: &Principal, ttl: u64) -> Result<TokenResponse> {

@@ -119,7 +119,6 @@ impl TestServer {
             principal: principal.parse().expect("a principal"),
             verb,
             resource: resource.parse::<Resource>().expect("a resource"),
-            conditions: None,
         };
         let mut tx = self.ctx.begin_unlocked().await.expect("begin");
         grants::put(&mut tx, &g, &"user:admin".parse().expect("principal"))

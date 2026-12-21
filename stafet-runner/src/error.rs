@@ -13,8 +13,8 @@ pub enum Error {
     Workspace(String),
     #[error("isolation: {0}")]
     Isolation(String),
-    #[error("secret {name}: {why}")]
-    Secret { name: String, why: String },
+    #[error("credential {name}: {why}")]
+    Credential { name: String, why: String },
     #[error("start: {0}")]
     Start(String),
     #[error(transparent)]
@@ -28,8 +28,8 @@ impl Error {
         Self::Config(m.into())
     }
 
-    pub(crate) fn secret(name: &str, why: impl Into<String>) -> Self {
-        Self::Secret {
+    pub(crate) fn credential(name: &str, why: impl Into<String>) -> Self {
+        Self::Credential {
             name: name.into(),
             why: why.into(),
         }

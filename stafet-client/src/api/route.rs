@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// What the ranker reads and writes (`agent:ranker` or an admin), and an
-/// agent's feed (the agent, a runner serving it, the ranker, an admin).
+/// agent's feed (the agent, the account that owns it, the ranker, an admin).
 pub struct Route<'a>(pub(crate) &'a Client);
 
 impl Route<'_> {

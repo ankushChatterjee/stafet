@@ -1,7 +1,8 @@
-//! Names are claims. An agent, runner or hook names itself, so making one
+//! Names are claims. An agent or a hook names itself, and a service account is
+//! made by name, so making one
 //! under a name that something already refers to would inherit what was
 //! given to that name: its grants, its keys, its place in teams. One rule
-//! for all three: a name nothing refers to may be taken by whoever may make
+//! for all of them: a name nothing refers to may be taken by whoever may make
 //! such a thing; any other needs an admin. Removing one ends everything
 //! given to it, so a name registered again starts clean.
 
@@ -14,12 +15,17 @@ use super::tokens;
 /// The helper's own agents: always an admin's to make.
 pub const RESERVED: [&str; 3] = ["open", "ranker", "sender"];
 
+/// The resource that is `p` itself, for the grants made on it.
 fn resource(p: &Principal) -> Option<String> {
-    (p.kind() == PrincipalKind::Agent).then(|| Resource::Agent(p.name().to_owned()).to_string())
+    match p.kind() {
+        PrincipalKind::Agent => Some(Resource::Agent(p.name().to_owned()).to_string()),
+        PrincipalKind::Svc => Some(Resource::Svc(p.name().to_owned()).to_string()),
+        _ => None,
+    }
 }
 
 /// True only if nothing refers to `p`: no grant to it or on it, no live
-/// token of it or through it, no key, trust rule or team membership. The
+/// token of it, no key, trust rule or team membership. The
 /// caller holds `p`'s lock (`ctx.begin_for([p], ..)`), as every write that
 /// makes it does, so the answer holds until it commits.
 pub async fn unclaimed(tx: &mut Tx, p: &Principal) -> Result<bool> {
@@ -30,7 +36,7 @@ pub async fn unclaimed(tx: &mut Tx, p: &Principal) -> Result<bool> {
     }
     let used: bool = sqlx::query_scalar(
         "select exists (select 1 from grants where principal = $1 or resource = $2)
-             or exists (select 1 from tokens where (principal = $1 or via = $1)
+             or exists (select 1 from tokens where principal = $1
                             and revoked_at is null and expires_at > now())
              or exists (select 1 from team_members where member = $1)",
     )
@@ -45,9 +51,9 @@ pub async fn unclaimed(tx: &mut Tx, p: &Principal) -> Result<bool> {
 /// (or, for an agent, manages it). Call it only when `p` does not exist.
 pub async fn require_free(tx: &mut Tx, caller: &Caller, p: &Principal) -> Result<()> {
     let privileged = caller.attempt.is_none()
-        && match resource(p) {
-            Some(_) => caller.can(Verb::Manage, &Resource::agent(p)?),
-            None => caller.is_admin(),
+        && match p.kind() {
+            PrincipalKind::Agent => caller.can(Verb::Manage, &Resource::agent(p)?),
+            _ => caller.is_admin(),
         };
     if privileged {
         return Ok(());
@@ -67,8 +73,8 @@ pub async fn require_free(tx: &mut Tx, caller: &Caller, p: &Principal) -> Result
     Ok(())
 }
 
-/// Ends everything given to `p`, in the caller's transaction: its tokens
-/// and those acting through it, its key, trust rules, team memberships,
+/// Ends everything given to `p`, in the caller's transaction: its tokens,
+/// its key, trust rules, team memberships,
 /// and every grant to it or on it. Audits and history stay.
 pub async fn release(conn: &mut PgConnection, p: &Principal) -> Result<()> {
     tokens::revoke_principal(conn, p).await?;

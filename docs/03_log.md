@@ -16,10 +16,10 @@ misses an event or sees one twice.
   only if none of the keys is there yet, all or nothing. That makes a label a
   claim: of many callers racing, exactly one wins, the rest get 409.
 - **Channel settings** (`person`, `start_deadline`, `posters`,
-  `description`, `join`, `dispatch`, `wave1_max`) are inherited: each field comes from the nearest
+  `description`, `join`, `wave1_max`, `needs`) are inherited: each field comes from the nearest
   channel up the tree that sets it. `person` is a `user:`: a task goes to it
   without `instruct`, so an agent there would be a way round `takes_from`.
-  A `PUT` that leaves out `posters`, `description`, `join`, `dispatch` or `wave1_max` keeps the
+  A `PUT` that leaves out `posters`, `description`, `join`, `wave1_max` or `needs` keeps the
   channel's own value; `[]` or `""` clears it. Each `PUT` is a
   `channel.settings_set` event with the channel's own settings.
 - **Posters.** When a channel has `posters` (users, agents or teams), only
@@ -36,9 +36,21 @@ misses an event or sees one twice.
   would widen who instructs it), and the channel agrees: it is `open`, or
   the caller manages it too (`stafet_core::may_join`). A first join is a
   `channel.joined` event; joining again changes nothing.
-- **Dispatch.** `offers` (the default): the ranker offers each open task
-  to the agents that fit it. `queue`: the first agent to claim takes the
-  oldest ready one ([06](06_handoff.md#queue-channels)).
+- **Dispatch is gone.** Every channel hands its open tasks out as offers:
+  the ranker offers each to the agents that fit it. A `PUT` that sets
+  `dispatch` (to `queue` or anything) is refused with 400, and settings no
+  longer carry it; its column in `channel_settings` stays, unused.
+  Interchangeable workers are one agent run by many sessions
+  ([06](06_handoff.md#interchangeable-workers-one-agent-many-sessions)).
+- **Needs** are the credential names work in a channel calls for: a list
+  of `{name, description}` (the name in the grammar of credential names,
+  `[A-Za-z0-9_.-]` up to 64; the description one line of 1 to 200
+  characters; at most 50 a channel). Unlike the other settings they
+  **accumulate**: the effective needs of a channel are its ancestors' from the
+  root down, then its own. A child that restates a name replaces its
+  description and keeps the name's place. A session claims in the channel
+  only if its runner states every name ([07](07_secrets.md)), and an agent
+  sees them with the channel's description when it claims.
 - **The description** is shown to an agent when it claims a task in the
   channel (`stafet task claim`), and by `stafet channel show`.
 - **Threads are read in pages** of at most 200 messages and about 1 MB,

@@ -1,61 +1,59 @@
-//! `runner`: enroll this machine's runner, start it, list and remove
-//! runners. A runner lives in a folder of its own: `runner.yaml`, its key
-//! in `state/` (0600, which an agent never sees), and attempts in `work/`.
+//! `runner`: write a runner's config, and start it. A runner has no
+//! identity of its own: it runs as the account `stafet login` (or
+//! `stafet service-account login`) signed in, opens a session, and claims
+//! for that account's agents. A runner lives in a folder of its own:
+//! `runner.yaml`, its records in `state/` (0700, which an agent never sees),
+//! and attempts in `work/`.
 
 use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
 use serde_json::json;
-use stafet_client::Client;
-use stafet_proto::{
-    Principal,
-    api::identity::{Runner as RunnerInfo, TokenRequest},
-};
-use stafet_runner::{Runner, RunnerConfig, identity};
+use stafet_proto::Principal;
+use stafet_runner::{Runner, RunnerConfig};
 use tokio::sync::watch;
 
 use crate::{
     ctx::Ctx,
     fail::{Doing, Fail, Result},
     input,
-    out::{ago, pairs, print_table},
+    out::pairs,
     state::{self, tilde},
 };
 
 #[derive(Subcommand)]
 pub enum RunnerCmd {
-    /// Make this machine's runner key and enroll it, then write runner.yaml.
+    /// Write runner.yaml for this machine. It contacts nothing.
     #[command(
-        after_help = "example:\n  stafet runner enroll mac-mini --agent agent:web/fixer --isolation sandbox"
+        after_help = "example:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox"
     )]
-    Enroll {
-        /// The runner's name, such as `mac-mini`.
+    Init {
+        /// A name for the folder, such as `mac-mini`.
         name: String,
-        /// An agent it claims for; repeat for more.
+        /// An agent it claims for, which the account running it owns;
+        /// repeat for more.
         #[arg(long = "agent", value_name = "AGENT", required = true)]
         agents: Vec<Principal>,
         /// Its folder; `runners/<name>` in the state folder by default.
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// A pool it says it is in; hosting there still needs a grant.
-        #[arg(long = "pool")]
-        pools: Vec<String>,
+        /// A label for its session (`host` is this machine's name already).
         #[arg(long = "label", value_name = "KEY=VALUE")]
         labels: Vec<String>,
-        /// Enroll with a runner invite read from this file, or `-`, rather
-        /// than as yourself.
-        #[arg(long, value_name = "FILE")]
-        invite: Option<PathBuf>,
+        /// Tasks at once.
+        #[arg(long, default_value_t = 1)]
+        slots: u32,
         /// What an agent can reach on this machine.
         #[arg(long, value_enum, default_value_t = Iso::None)]
         isolation: Iso,
     },
-    /// Run the runner until Ctrl-C, which lets running attempts finish.
+    /// Run as the account you are signed in as until Ctrl-C, which lets
+    /// running attempts finish and then ends the session.
     #[command(
         after_help = "examples:\n  stafet runner start mac-mini\n  stafet runner start --config /etc/stafet/runner.yaml"
     )]
     Start {
-        /// An enrolled runner's name, for its folder in the state folder.
+        /// A folder made by `runner init`, by its name.
         name: Option<String>,
         #[arg(
             long,
@@ -65,12 +63,6 @@ pub enum RunnerCmd {
         )]
         config: Option<PathBuf>,
     },
-    /// List the runners you own, or every runner for an admin.
-    #[command(after_help = "example:\n  stafet runner list")]
-    List,
-    /// Remove a runner; its tokens stop working at once.
-    #[command(after_help = "example:\n  stafet runner remove mac-mini")]
-    Remove { name: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -81,25 +73,23 @@ pub enum Iso {
 
 pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
     match cmd {
-        RunnerCmd::Enroll {
+        RunnerCmd::Init {
             name,
             agents,
             dir,
-            pools,
             labels,
-            invite,
+            slots,
             isolation,
         } => {
-            let e = Enroll {
+            let e = Init {
                 name,
                 agents,
                 dir,
-                pools,
                 labels: input::labels(&labels)?,
-                invite,
+                slots,
                 isolation,
             };
-            enroll(ctx, e).await
+            init(ctx, e)
         }
         RunnerCmd::Start { name, config } => {
             let path = match (config, name) {
@@ -112,107 +102,39 @@ pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
             };
             start(ctx, &path).await
         }
-        RunnerCmd::List => {
-            let all = ctx.client()?.runners().list().await.doing("list runners")?;
-            if ctx.out.json {
-                ctx.out.doc(&all);
-                return Ok(());
-            }
-            if all.runners.is_empty() {
-                println!("no runners");
-            }
-            let rows: Vec<_> = all.runners.iter().map(row).collect();
-            print_table(&rows);
-            Ok(())
-        }
-        RunnerCmd::Remove { name } => {
-            ctx.client()?
-                .runners()
-                .delete(&name)
-                .await
-                .doing("remove the runner")?;
-            if ctx.out.json {
-                ctx.out.doc(&json!({ "removed": name }));
-            } else {
-                println!("removed  {name}");
-                println!("ended    every grant, key, token and team place it had");
-            }
-            Ok(())
-        }
     }
 }
 
-fn row(r: &RunnerInfo) -> Vec<String> {
-    vec![
-        r.name.to_string(),
-        r.owner.to_string(),
-        r.pools.join(","),
-        ago(r.created_at),
-    ]
-}
-
 fn default_dir(name: &str) -> Result<PathBuf> {
-    Ok(state::home()?
-        .join("runners")
-        .join(name.trim_start_matches("runner:")))
+    Ok(state::home()?.join("runners").join(name))
 }
 
-struct Enroll {
+struct Init {
     name: String,
     agents: Vec<Principal>,
     dir: Option<PathBuf>,
-    pools: Vec<String>,
     labels: stafet_proto::Labels,
-    invite: Option<PathBuf>,
+    slots: u32,
     isolation: Iso,
 }
 
-async fn enroll(ctx: &Ctx, e: Enroll) -> Result<()> {
-    let bare = e.name.trim_start_matches("runner:").to_owned();
-    Principal::runner(&bare)?;
-    if let Some(a) = e.agents.iter().find(|a| !a.is_agent()) {
+fn init(ctx: &Ctx, e: Init) -> Result<()> {
+    if let Some(a) = e.agents.iter().find(|a| !a.is_named_agent()) {
         return Err(Fail::misuse(format!("{a} is not an agent")));
     }
     let dir = match e.dir {
         Some(d) => d,
-        None => default_dir(&bare)?,
+        None => default_dir(&e.name)?,
     };
-    let dir = absolute(&state::private_dir(&dir)?)?;
-    let state_dir = dir.join("state");
-    let key = identity::load_or_create_key(&state_dir)?;
-    let (url, enrolled) = match &e.invite {
-        Some(path) => {
-            let url = ctx.server_url().ok_or_else(|| {
-                Fail::misuse("which server? give --url")
-                    .way("stafet runner enroll NAME --url URL --invite FILE")
-            })?;
-            let invite = input::secret(Some(path), "invite: ")?;
-            let anon = Client::builder(&url)
-                .build()
-                .map_err(|e| Fail::misuse(e.to_string()))?;
-            let got = anon
-                .auth()
-                .token(&TokenRequest::Invite {
-                    invite,
-                    public_key: Some(identity::public_jwk(&key)),
-                })
-                .await
-                .doing("redeem the runner's invite")?;
-            (url, got.principal)
-        }
-        None => {
-            let c = ctx.client()?;
-            let r = identity::enroll(&c, &bare, &key, e.labels, e.pools).await?;
-            (c.url().as_str().trim_end_matches('/').to_owned(), r.name)
-        }
-    };
+    let dir = state::private_dir(&dir)?.canonicalize()?;
+    let state_dir = state::private_dir(&dir.join("state"))?;
     let config = dir.join("runner.yaml");
     let wrote = if config.exists() {
         false
     } else {
         std::fs::write(
             &config,
-            runner_yaml(&enrolled, &url, &e.agents, &dir, e.isolation),
+            runner_yaml(&e.agents, &e.labels, e.slots, &dir, e.isolation),
         )?;
         // Read back, so a file this writes is one the runner accepts.
         RunnerConfig::load(&config)?;
@@ -220,29 +142,31 @@ async fn enroll(ctx: &Ctx, e: Enroll) -> Result<()> {
     };
     if ctx.out.json {
         ctx.out
-            .doc(&json!({ "runner": enrolled, "config": config, "wrote_config": wrote }));
+            .doc(&json!({ "config": config, "state": state_dir, "wrote_config": wrote }));
         return Ok(());
     }
-    pairs(&[
-        ("enrolled", enrolled.to_string()),
-        (
-            "config",
-            format!(
-                "{}{}",
-                tilde(&config),
-                if wrote { "" } else { " (kept as it was)" }
-            ),
+    pairs(&[(
+        "config",
+        format!(
+            "{}{}",
+            tilde(&config),
+            if wrote { "" } else { " (kept as it was)" }
         ),
-        ("key", tilde(&state_dir.join("runner.key"))),
-    ]);
+    )]);
+    println!(
+        "start it, as the account you are signed in as: stafet runner start {}",
+        e.name
+    );
     Ok(())
 }
 
-fn absolute(p: &Path) -> Result<PathBuf> {
-    Ok(p.canonicalize()?)
-}
-
-fn runner_yaml(name: &Principal, url: &str, agents: &[Principal], dir: &Path, iso: Iso) -> String {
+fn runner_yaml(
+    agents: &[Principal],
+    labels: &stafet_proto::Labels,
+    slots: u32,
+    dir: &Path,
+    iso: Iso,
+) -> String {
     let agents = agents
         .iter()
         .map(ToString::to_string)
@@ -252,15 +176,22 @@ fn runner_yaml(name: &Principal, url: &str, agents: &[Principal], dir: &Path, is
         Iso::None => "{ kind: none }",
         Iso::Sandbox => "{ kind: sandbox, network: board }",
     };
+    let labels = if labels.is_empty() {
+        String::new()
+    } else {
+        let pairs: Vec<_> = labels
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", serde_json::Value::String(v.clone())))
+            .collect();
+        format!("labels: {{ {} }}\n", pairs.join(", "))
+    };
     format!(
-        "# Written by stafet runner enroll. docs/13_runner.md says what each field does.
-name: {name}
-url: {url}
+        "# Written by stafet runner init. docs/13_runner.md says what each field does.
 agents: [{agents}]
 state_dir: {state}
 work_dir: {work}
-slots: 1
-isolation: {iso}
+slots: {slots}
+{labels}isolation: {iso}
 ",
         state = dir.join("state").display(),
         work = dir.join("work").display(),
@@ -269,33 +200,38 @@ isolation: {iso}
 
 async fn start(ctx: &Ctx, path: &Path) -> Result<()> {
     let cfg = RunnerConfig::load(path).map_err(|e| {
-        Fail::misuse(e.to_string()).way("stafet runner enroll NAME --agent AGENT writes one")
+        Fail::misuse(e.to_string()).way("stafet runner init NAME --agent AGENT writes one")
     })?;
     super::serve::logs("stafet_runner=info,warn");
-    let (name, url) = (cfg.name.clone(), cfg.url.clone());
     let agents = cfg
         .agents
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let rt = Runner::from_config(cfg)?;
-    // Signs in once now, so a key the board does not know fails here.
-    rt.client()
-        .auth()
-        .whoami()
-        .await
-        .doing("sign the runner in")?;
+    let board = ctx.client()?;
+    // Signs in now, so a login the board does not know fails here, and
+    // a runner never runs as an agent or an attempt.
+    let me = board.auth().whoami().await.doing("sign in")?;
+    if !me.principal.is_account() || me.attempt.is_some() {
+        return Err(Fail::misuse(format!(
+            "a runner runs as a person or a service account, not {}",
+            me.principal
+        ))
+        .way("stafet login, or stafet service-account login svc:NAME --invite FILE"));
+    }
+    let url = board.url().as_str().trim_end_matches('/').to_owned();
+    let rt = Runner::from_config(cfg, board)?;
     if ctx.out.json {
         ctx.out
-            .line(&json!({ "runner": name, "url": url, "agents": agents }));
+            .line(&json!({ "account": me.principal, "url": url, "agents": agents }));
     } else {
-        pairs(&[
-            ("running", name.to_string()),
-            ("board", url),
-            ("agents", agents),
-        ]);
-        println!("\nstop with Ctrl-C");
+        // One write: a caller that reads only the first line and closes the
+        // pipe must not break the rest of it.
+        print!(
+            "running  {}\nboard    {url}\nagents   {agents}\n\nstop with Ctrl-C\n",
+            me.principal
+        );
     }
     let (tx, rx) = watch::channel(false);
     let mut run = tokio::spawn(rt.run(rx));

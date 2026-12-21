@@ -8,7 +8,10 @@ mod store;
 use axum::{Router, routing};
 use stafet_kernel::{Ctx, Feature, Migration};
 
-pub use store::{get, get_version, limits, list, may_host, put, remove, touch};
+pub use store::{
+    agent_ctx, apply, caps, digest, get, get_version, limits, list, owners, put, remove, rule_ctx,
+    versions,
+};
 
 /// The channel `agent.applied` and `agent.removed` are appended to. Grant
 /// `read` on `channel:agents` to follow the directory.
@@ -16,10 +19,11 @@ pub const CHANNEL: &str = "agents";
 
 pub struct Directory;
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "agents and their declarations",
-    sql: "
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "agents and their declarations",
+        sql: "
 create table agents (
     name       text primary key,
     owner      text not null,
@@ -43,7 +47,20 @@ create table agent_versions (
     primary key (name, version)
 );
 ",
-}];
+    },
+    Migration {
+        number: 2,
+        name: "digests and rollbacks of agent versions",
+        // `agents.polled_at` is no longer written: an agent is online while
+        // a live session runs it or it holds a live claim.
+        // `digest` is null on the rows of earlier versions; it is a function
+        // of `decl`, and is worked out when read.
+        sql: "
+alter table agent_versions add column digest text;
+alter table agent_versions add column rolled_back_to bigint;
+",
+    },
+];
 
 impl Feature for Directory {
     fn name(&self) -> &'static str {
@@ -57,6 +74,8 @@ impl Feature for Directory {
     fn routes(&self) -> Router<Ctx> {
         Router::new()
             .route("/agents", routing::get(routes::list))
+            .route("/agent-versions/{*name}", routing::get(routes::versions))
+            .route("/agent-rollbacks/{*name}", routing::post(routes::rollback))
             .route(
                 "/agents/{*name}",
                 routing::get(routes::get)

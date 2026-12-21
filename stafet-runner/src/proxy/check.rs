@@ -1,9 +1,14 @@
-//! Whether a request may go out with a kept secret. The grant's limits are
-//! the owner's; everything here refuses what it cannot read plainly,
-//! rather than normalise it and hope the far side reads it the same way.
+//! Whether a request may go out with a credential. The limits are the
+//! runner config's, and the rule that applies them is
+//! `stafet_proto::credentials::may_use`; everything here refuses what it
+//! cannot read plainly, rather than normalise it and hope the far side
+//! reads it the same way.
 
 use hyper::{HeaderMap, Method, Uri, header};
-use stafet_proto::api::access::Conditions;
+use stafet_proto::{
+    Principal,
+    credentials::{Limits, Request, may_use},
+};
 
 /// A request the proxy will send: `https://{host}{path}?{query}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,19 +19,23 @@ pub struct Target {
     pub query: Option<String>,
 }
 
-/// The proxy's view of one secret: its password path and its limits.
+/// The proxy's view of one credential: its password path, who it serves
+/// and what it allows.
 pub struct Route<'a> {
     pub password: &'a str,
-    pub limits: &'a Conditions,
+    pub limits: &'a Limits,
+    /// The agents it serves; `None`: every agent of the runner.
+    pub agents: Option<&'a [Principal]>,
 }
 
 /// Checks the request line and headers, and answers where it goes or why
-/// it is refused.
+/// it is refused. `agent` is the one the proxy runs for.
 pub fn check(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
     own_host: &[String],
+    agent: &Principal,
     routes: &[Route<'_>],
 ) -> Result<Target, &'static str> {
     if uri.scheme().is_some() || uri.authority().is_some() {
@@ -64,16 +73,14 @@ pub fn check(
     let host = parts.next().unwrap_or_default();
     let rest = format!("/{}", parts.next().unwrap_or_default());
 
-    let host = check_host(host, &route.limits.hosts)?;
+    let host = check_host(host)?;
     check_path(&rest)?;
-    if !route.limits.paths.is_empty() && !route.limits.paths.iter().any(|p| under(&rest, p)) {
-        return Err("path not allowed");
-    }
-    if !route.limits.methods.is_empty()
-        && !route.limits.methods.iter().any(|m| m == method.as_str())
-    {
-        return Err("method not allowed");
-    }
+    let req = Request {
+        host: &host,
+        method: method.as_str(),
+        path: &rest,
+    };
+    may_use(route.agents, route.limits, agent, &req).map_err(|r| r.as_str())?;
     Ok(Target {
         secret,
         host,
@@ -82,8 +89,8 @@ pub fn check(
     })
 }
 
-/// The host exactly as the grant spells it, ignoring case only.
-fn check_host(host: &str, allowed: &[String]) -> Result<String, &'static str> {
+/// The host in lower case, if it is made only of what a host name is.
+fn check_host(host: &str) -> Result<String, &'static str> {
     let ok_chars = !host.is_empty()
         && host
             .bytes()
@@ -91,20 +98,7 @@ fn check_host(host: &str, allowed: &[String]) -> Result<String, &'static str> {
     if !ok_chars {
         return Err("host not allowed");
     }
-    let host = host.to_ascii_lowercase();
-    // `*.name` is any name under `name`, never `name` itself (docs/07).
-    let matches = |a: &String| match a.strip_prefix("*.") {
-        Some(suffix) => host
-            .strip_suffix(&suffix.to_ascii_lowercase())
-            .and_then(|l| l.strip_suffix('.'))
-            .is_some_and(|l| !l.is_empty() && !l.ends_with('.')),
-        None => a.eq_ignore_ascii_case(&host),
-    };
-    if allowed.iter().any(matches) {
-        Ok(host)
-    } else {
-        Err("host not allowed")
-    }
+    Ok(host.to_ascii_lowercase())
 }
 
 /// Refuses anything a server might read as another path: dot segments,
@@ -135,11 +129,18 @@ fn check_path(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// `path` is `prefix` or below it, on a segment boundary.
-fn under(path: &str, prefix: &str) -> bool {
-    path == prefix
-        || (path.starts_with(prefix)
-            && (prefix.ends_with('/') || path.as_bytes().get(prefix.len()) == Some(&b'/')))
+/// Which credential a request names, and where it asked to go, for the
+/// audit of a refusal: `None` when no password matches, since then the
+/// request is not any credential's.
+pub fn attribute(uri: &Uri, routes: &[Route<'_>]) -> Option<(usize, String, String)> {
+    let raw = uri.path();
+    let mut parts = raw.strip_prefix('/').unwrap_or(raw).splitn(3, '/');
+    let password = parts.next()?;
+    let i = routes.iter().position(|r| same(r.password, password))?;
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    let host = cut(parts.next().unwrap_or_default(), 255);
+    let path = cut(&format!("/{}", parts.next().unwrap_or_default()), 1024);
+    Some((i, host, path))
 }
 
 /// Compares without stopping at the first difference.
@@ -158,13 +159,16 @@ mod tests {
 
     const OWN: &str = "127.0.0.1:4000";
 
-    fn limits() -> Conditions {
-        Conditions {
+    fn limits() -> Limits {
+        Limits {
             hosts: vec!["api.github.com".into()],
             methods: vec!["GET".into(), "POST".into()],
             paths: vec!["/repos/acme".into()],
-            ..Default::default()
         }
+    }
+
+    fn agent() -> Principal {
+        "agent:web/fixer".parse().unwrap()
     }
 
     fn run(method: &str, target: &str, extra: &[(&str, &str)]) -> Result<Target, &'static str> {
@@ -172,6 +176,7 @@ mod tests {
         let routes = [Route {
             password: "pw123",
             limits: &l,
+            agents: None,
         }];
         let mut h = HeaderMap::new();
         h.append(header::HOST, HeaderValue::from_static(OWN));
@@ -183,7 +188,7 @@ mod tests {
         }
         let uri: Uri = target.parse().map_err(|_| "unparseable")?;
         let m = Method::from_bytes(method.as_bytes()).unwrap();
-        check(&m, &uri, &h, &[OWN.to_owned()], &routes)
+        check(&m, &uri, &h, &[OWN.to_owned()], &agent(), &routes)
     }
 
     #[test]
@@ -268,12 +273,13 @@ mod tests {
         let routes = [Route {
             password: "pw123",
             limits: &l,
+            agents: None,
         }];
         let mut h = HeaderMap::new();
         h.insert(header::HOST, HeaderValue::from_static("localhost:4000"));
         let uri: Uri = "/pw123/api.github.com/repos/acme".parse().unwrap();
-        assert!(check(&Method::GET, &uri, &h, &[OWN.into()], &routes).is_err());
+        assert!(check(&Method::GET, &uri, &h, &[OWN.into()], &agent(), &routes).is_err());
         h.remove(header::HOST);
-        assert!(check(&Method::GET, &uri, &h, &[OWN.into()], &routes).is_err());
+        assert!(check(&Method::GET, &uri, &h, &[OWN.into()], &agent(), &routes).is_err());
     }
 }

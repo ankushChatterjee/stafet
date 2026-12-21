@@ -6,9 +6,7 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use stafet_proto::{
     Principal, Resource, Verb,
-    api::access::{
-        CanRequest, Conditions, DeleteGrant, Grant, GrantsQuery, PutGrant, PutTeam, PutTrustRule,
-    },
+    api::access::{CanRequest, DeleteGrant, Grant, GrantsQuery, PutGrant, PutTeam, PutTrustRule},
 };
 
 use crate::{
@@ -20,51 +18,14 @@ use crate::{
 /// Let a principal do something to a resource.
 #[derive(Args)]
 #[command(
-    after_help = "examples:\n  stafet grant team:web post channel:web\n  stafet grant agent:web/fixer use secret:GITHUB_TOKEN --host api.github.com"
+    after_help = "examples:\n  stafet grant team:web post channel:web\n  stafet grant user:bo manage svc:ci"
 )]
 pub struct GrantArgs {
     principal: Principal,
-    /// read, post, label, manage, instruct, use or host.
+    /// read, post, label, manage or instruct.
     verb: Verb,
-    /// channel:NAME, channel:*, agent:NAME, secret:NAME or pool:NAME.
+    /// channel:NAME, channel:*, agent:NAME or svc:NAME.
     resource: Resource,
-    #[command(flatten)]
-    conditions: Cond,
-}
-
-/// The limits of a `use` grant on a secret.
-#[derive(Args, Default)]
-struct Cond {
-    /// A host the secret may be sent to, or `*.name`; repeat for more.
-    #[arg(long = "host")]
-    hosts: Vec<String>,
-    #[arg(long = "method")]
-    methods: Vec<String>,
-    /// A path prefix, such as `/repos/acme/`.
-    #[arg(long = "path")]
-    paths: Vec<String>,
-    #[arg(long = "pool")]
-    pools: Vec<String>,
-    /// Hand the value itself to the agent, rather than a proxy.
-    #[arg(long)]
-    expose: bool,
-    /// Allow a kept secret to an agent that is not isolated.
-    #[arg(long)]
-    allow_unisolated: bool,
-}
-
-impl Cond {
-    fn into_conditions(self) -> Option<Conditions> {
-        let c = Conditions {
-            hosts: self.hosts,
-            methods: self.methods,
-            paths: self.paths,
-            pools: self.pools,
-            expose: self.expose,
-            allow_unisolated: self.allow_unisolated,
-        };
-        (c != Conditions::default()).then_some(c)
-    }
 }
 
 /// Take a grant away.
@@ -112,9 +73,9 @@ pub struct TeamArgs {
 
 #[derive(Subcommand)]
 pub enum TrustCmd {
-    /// Map an outside workload token to an agent.
+    /// Map an outside workload token to a service account.
     #[command(
-        after_help = "example:\n  stafet trust set ci --issuer https://token.actions.githubusercontent.com \\\n    --audience stafet --subject 'repo:acme/web:*' --principal agent:web/ci"
+        after_help = "example:\n  stafet trust set ci --issuer https://token.actions.githubusercontent.com \\\n    --audience stafet --subject 'repo:acme/web:*' --principal svc:ci"
     )]
     Set {
         name: String,
@@ -144,7 +105,6 @@ pub async fn grant(ctx: &Ctx, a: GrantArgs) -> Result<()> {
         principal: a.principal,
         verb: a.verb,
         resource: a.resource,
-        conditions: a.conditions.into_conditions(),
     };
     let got = ctx.client()?.access().put_grant(&g).await.doing("grant")?;
     if ctx.out.json {
@@ -174,34 +134,11 @@ pub async fn revoke(ctx: &Ctx, a: RevokeArgs) -> Result<()> {
     Ok(())
 }
 
-fn conditions(c: &Option<Conditions>) -> String {
-    let Some(c) = c else { return String::new() };
-    let mut parts = vec![];
-    for (k, v) in [
-        ("host", &c.hosts),
-        ("method", &c.methods),
-        ("path", &c.paths),
-        ("pool", &c.pools),
-    ] {
-        if !v.is_empty() {
-            parts.push(format!("{k} {}", v.join(",")));
-        }
-    }
-    if c.expose {
-        parts.push("exposed".into());
-    }
-    if c.allow_unisolated {
-        parts.push("unisolated".into());
-    }
-    parts.join("; ")
-}
-
 fn grant_row(g: &Grant) -> Vec<String> {
     vec![
         g.principal.to_string(),
         g.verb.to_string(),
         g.resource.to_string(),
-        conditions(&g.conditions),
     ]
 }
 
@@ -239,12 +176,6 @@ pub async fn can(ctx: &Ctx, a: CanArgs) -> Result<()> {
         ctx.out.doc(&got);
     } else if got.allowed {
         println!("yes");
-        for c in &got.conditions {
-            let s = conditions(&Some(c.clone()));
-            if !s.is_empty() {
-                println!("  {s}");
-            }
-        }
     }
     if got.allowed {
         Ok(())

@@ -40,6 +40,10 @@ pub const FEED_READ: &str = "/feed-items/{id}/read";
 
 pub const AGENTS: &str = "/agents";
 pub const AGENT: &str = "/agents/{*name}";
+// Beside `AGENT`, not under it: a name has slashes, so a wildcard cannot
+// be followed by a word.
+pub const AGENT_VERSIONS: &str = "/agent-versions/{*name}";
+pub const AGENT_ROLLBACK: &str = "/agent-rollbacks/{*name}";
 
 pub const GRANTS: &str = "/grants";
 pub const CAN: &str = "/can";
@@ -55,14 +59,12 @@ pub const AUTH_WHOAMI: &str = "/auth/whoami";
 pub const INVITES: &str = "/invites";
 pub const API_KEYS: &str = "/api-keys";
 pub const API_KEY: &str = "/api-keys/{id}";
-pub const RUNNERS: &str = "/runners";
-pub const RUNNER: &str = "/runners/{name}";
+pub const SERVICE_ACCOUNTS: &str = "/service-accounts";
+pub const SERVICE_ACCOUNT: &str = "/service-accounts/{name}";
+pub const SESSIONS: &str = "/sessions";
+pub const SESSION: &str = "/sessions/{id}";
 
-pub const SECRETS: &str = "/secrets";
-pub const SECRET: &str = "/secrets/{name}";
-pub const SECRET_RELEASE: &str = "/secrets/{name}/release";
-pub const SECRET_USES: &str = "/secrets/{name}/uses";
-pub const SECRET_AUDIT: &str = "/secrets/{name}/audit";
+pub const CREDENTIAL_USES: &str = "/credentials/uses";
 
 pub const HOOKS: &str = "/hooks";
 pub const HOOK: &str = "/hooks/{name}";

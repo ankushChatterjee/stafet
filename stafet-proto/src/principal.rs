@@ -10,7 +10,9 @@ pub enum PrincipalKind {
     User,
     Team,
     Agent,
-    Runner,
+    /// A service account: a machine's or a pipeline's identity, made by an
+    /// admin and run by the accounts that manage it.
+    Svc,
     Hook,
     /// Anyone signed in. Has no name.
     Everyone,
@@ -21,7 +23,7 @@ impl PrincipalKind {
         Self::User,
         Self::Team,
         Self::Agent,
-        Self::Runner,
+        Self::Svc,
         Self::Hook,
         Self::Everyone,
     ];
@@ -31,7 +33,7 @@ impl PrincipalKind {
             Self::User => "user",
             Self::Team => "team",
             Self::Agent => "agent",
-            Self::Runner => "runner",
+            Self::Svc => "svc",
             Self::Hook => "hook",
             Self::Everyone => "everyone",
         }
@@ -79,8 +81,8 @@ impl Principal {
     pub fn agent(name: &str) -> Result<Self, Invalid> {
         Self::new(PrincipalKind::Agent, name)
     }
-    pub fn runner(name: &str) -> Result<Self, Invalid> {
-        Self::new(PrincipalKind::Runner, name)
+    pub fn svc(name: &str) -> Result<Self, Invalid> {
+        Self::new(PrincipalKind::Svc, name)
     }
     pub fn hook(name: &str) -> Result<Self, Invalid> {
         Self::new(PrincipalKind::Hook, name)
@@ -111,6 +113,11 @@ impl Principal {
 
     pub fn is_user(&self) -> bool {
         self.kind == PrincipalKind::User
+    }
+
+    /// A person or a service account: who is responsible for what runs.
+    pub fn is_account(&self) -> bool {
+        matches!(self.kind, PrincipalKind::User | PrincipalKind::Svc)
     }
 
     pub fn is_open(&self) -> bool {
@@ -173,7 +180,7 @@ impl FromStr for Principal {
             .find(|k| *k != PrincipalKind::Everyone && k.as_str() == kind)
             .ok_or_else(|| {
                 Invalid::new(format!(
-                    "{s:?} has an unknown kind {kind:?}; kinds are user, team, agent, runner and hook"
+                    "{s:?} has an unknown kind {kind:?}; kinds are user, team, agent, svc and hook"
                 ))
             })?;
         Self::new(kind, name)
@@ -193,21 +200,15 @@ pub enum Verb {
     Manage,
     /// On an agent: whose words are instructions to it.
     Instruct,
-    /// On a secret.
-    Use,
-    /// On a pool: which runners may run its agents.
-    Host,
 }
 
 impl Verb {
-    pub const ALL: [Verb; 7] = [
+    pub const ALL: [Verb; 5] = [
         Self::Read,
         Self::Post,
         Self::Label,
         Self::Manage,
         Self::Instruct,
-        Self::Use,
-        Self::Host,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -217,8 +218,6 @@ impl Verb {
             Self::Label => "label",
             Self::Manage => "manage",
             Self::Instruct => "instruct",
-            Self::Use => "use",
-            Self::Host => "host",
         }
     }
 }
@@ -232,11 +231,14 @@ impl fmt::Display for Verb {
 impl FromStr for Verb {
     type Err = Invalid;
     fn from_str(s: &str) -> Result<Self, Invalid> {
-        Self::ALL.into_iter().find(|v| v.as_str() == s).ok_or_else(|| {
-            Invalid::new(format!(
-                "{s:?} is not a verb; verbs are read, post, label, manage, instruct, use and host"
-            ))
-        })
+        Self::ALL
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .ok_or_else(|| {
+                Invalid::new(format!(
+                    "{s:?} is not a verb; verbs are read, post, label, manage and instruct"
+                ))
+            })
     }
 }
 
@@ -249,8 +251,8 @@ pub enum Resource {
     AllChannels,
     /// An agent, named as its principal's name (`web/web-fixer`).
     Agent(String),
-    Secret(String),
-    Pool(String),
+    /// A service account, named as its principal's name (`ci`).
+    Svc(String),
 }
 
 impl Resource {
@@ -259,6 +261,13 @@ impl Resource {
             return Err(Invalid::new(format!("{p} is not an agent")));
         }
         Ok(Self::Agent(p.name().to_owned()))
+    }
+
+    pub fn svc(p: &Principal) -> Result<Self, Invalid> {
+        if p.kind() != PrincipalKind::Svc {
+            return Err(Invalid::new(format!("{p} is not a service account")));
+        }
+        Ok(Self::Svc(p.name().to_owned()))
     }
 
     /// Whether a grant on `self` reaches `other`.
@@ -277,8 +286,7 @@ impl fmt::Display for Resource {
             Self::Channel(c) => write!(f, "channel:{c}"),
             Self::AllChannels => f.write_str("channel:*"),
             Self::Agent(n) => write!(f, "agent:{n}"),
-            Self::Secret(n) => write!(f, "secret:{n}"),
-            Self::Pool(n) => write!(f, "pool:{n}"),
+            Self::Svc(n) => write!(f, "svc:{n}"),
         }
     }
 }
@@ -288,7 +296,7 @@ impl FromStr for Resource {
     fn from_str(s: &str) -> Result<Self, Invalid> {
         let Some((kind, name)) = s.split_once(':') else {
             return Err(Invalid::new(format!(
-                "{s:?} is not a resource: expected channel:, agent:, secret: or pool: and a name"
+                "{s:?} is not a resource: expected channel:, agent: or svc: and a name"
             )));
         };
         match kind {
@@ -298,41 +306,18 @@ impl FromStr for Resource {
                 check_name("agent", name, true)?;
                 Ok(Self::Agent(name.to_owned()))
             }
-            "secret" => {
-                check_secret_name(name)?;
-                Ok(Self::Secret(name.to_owned()))
-            }
-            "pool" => {
-                check_name("pool", name, false)?;
-                Ok(Self::Pool(name.to_owned()))
+            "svc" => {
+                check_name("svc", name, false)?;
+                Ok(Self::Svc(name.to_owned()))
             }
             _ => Err(Invalid::new(format!(
-                "{s:?} has an unknown resource kind {kind:?}; kinds are channel, agent, secret and pool"
+                "{s:?} has an unknown resource kind {kind:?}; kinds are channel, agent and svc"
             ))),
         }
     }
 }
 
 crate::string_serde!(Resource, "a resource such as channel:web");
-
-/// A secret's name: letters, digits, `_`, `-` and `.`, as an environment
-/// variable or a vault path would allow.
-pub fn check_secret_name(name: &str) -> Result<(), Invalid> {
-    if name.is_empty() || name.len() > MAX_NAME {
-        return Err(Invalid::new(format!(
-            "a secret name is 1 to {MAX_NAME} characters"
-        )));
-    }
-    if let Some(c) = name
-        .chars()
-        .find(|&c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-    {
-        return Err(Invalid::new(format!(
-            "secret name {name:?} has {c:?}; names use letters, digits, '_', '-' and '.'"
-        )));
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
@@ -346,6 +331,7 @@ mod tests {
             "team:web",
             "everyone",
             "hook:pagerduty",
+            "svc:ci-bot",
         ] {
             let p: Principal = s.parse().unwrap();
             assert_eq!(p.to_string(), s);
@@ -363,6 +349,8 @@ mod tests {
             "agent:a//b",
             "agent:/a",
             "robot:x",
+            "runner:mbp",
+            "svc:a/b",
             "everyone:x",
             "user:a b",
         ] {
@@ -378,14 +366,15 @@ mod tests {
         let rev: Resource = "channel:web/reviews".parse().unwrap();
         assert!(all.covers(&rev) && web.covers(&rev) && !rev.covers(&web));
         assert!(!all.covers(&"agent:x".parse().unwrap()));
-        assert_eq!(
-            "secret:GITHUB_TOKEN"
-                .parse::<Resource>()
-                .unwrap()
-                .to_string(),
-            "secret:GITHUB_TOKEN"
-        );
-        for bad in ["channel:", "thing:x", "secret:a b", "pool:a/b", "web"] {
+        for bad in [
+            "channel:",
+            "thing:x",
+            // Secrets left the protocol; a `use` grant is gone with them.
+            "secret:GITHUB_TOKEN",
+            "svc:a/b",
+            "pool:x",
+            "web",
+        ] {
             assert!(bad.parse::<Resource>().is_err(), "{bad}");
         }
     }
@@ -397,5 +386,6 @@ mod tests {
             "\"instruct\""
         );
         assert!(serde_json::from_str::<Verb>("\"own\"").is_err());
+        assert!(serde_json::from_str::<Verb>("\"use\"").is_err());
     }
 }

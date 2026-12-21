@@ -18,7 +18,8 @@ pub struct Event {
     /// The ID the event is about: a message's, a task's, or an agent's name.
     pub subject: String,
     pub actor: Principal,
-    pub via: Option<Principal>,
+    #[serde(default, deserialize_with = "crate::id::lenient_session")]
+    pub via: Option<Id>,
     pub at: Timestamp,
     #[serde(default)]
     pub data: Value,
@@ -202,6 +203,9 @@ pub struct TaskEventData {
     /// On `task.expired`: the clock that fired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<DueKind>,
+    /// On `task.claimed`: the account the claim is made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Principal>,
     /// On `task.claimed` and `task.running`: what runs the attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<Ran>,

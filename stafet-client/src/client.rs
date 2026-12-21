@@ -482,7 +482,7 @@ mod tests {
             route(routes::AGENT, &["agent:web/fixer"]),
             "/agents/agent:web/fixer"
         );
-        assert_eq!(route(routes::SECRET, &["a/b c"]), "/secrets/a%2Fb%20c");
+        assert_eq!(route(routes::HOOK, &["a/b c"]), "/hooks/a%2Fb%20c");
         assert_eq!(
             route(routes::TASK_ACTION, &["msg_1", "renew"]),
             "/tasks/msg_1/renew"

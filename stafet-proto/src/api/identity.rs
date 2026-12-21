@@ -1,4 +1,7 @@
-//! Signing in: tokens, challenges, invites, API keys and runners.
+//! Signing in: tokens, challenges, invites, API keys; service accounts and
+//! runners' sessions.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +30,8 @@ pub enum TokenRequest {
     Refresh {
         refresh_token: Redacted,
     },
-    /// A single-use join token, and the key to register with it.
+    /// A single-use join token, and the key to register with it (an agent's
+    /// or a service account's).
     Invite {
         invite: Redacted,
         #[serde(default)]
@@ -87,7 +91,8 @@ pub struct AttemptInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoAmI {
     pub principal: Principal,
-    pub via: Option<Principal>,
+    #[serde(default, deserialize_with = "crate::id::lenient_session")]
+    pub via: Option<Id>,
     pub attempt: Option<AttemptInfo>,
     #[serde(default)]
     pub teams: Vec<Principal>,
@@ -146,33 +151,89 @@ pub struct ApiKeys {
     pub keys: Vec<ApiKey>,
 }
 
-/// `POST /runners`: registers a machine's key under the caller.
+/// `PUT /service-accounts/{name}`: an admin makes a service account, or
+/// changes who manages it. Managers hold `manage` on `svc:NAME`: they
+/// make its invites and API keys, and list and end its sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RunnerRequest {
-    pub name: String,
-    pub public_key: PublicJwk,
-    #[serde(default)]
-    pub labels: Labels,
-    #[serde(default)]
-    pub pools: Vec<String>,
+pub struct PutServiceAccount {
+    /// Users or teams.
+    pub managers: Vec<Principal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Runner {
+pub struct ServiceAccount {
     pub name: Principal,
-    pub owner: Principal,
-    pub public_key: PublicJwk,
-    #[serde(default)]
-    pub labels: Labels,
-    #[serde(default)]
-    pub pools: Vec<String>,
+    pub managers: Vec<Principal>,
+    pub created_by: Principal,
     pub created_at: Timestamp,
+    /// Whether a key is registered for it. Trust rules and API keys sign
+    /// it in without one.
+    pub has_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Runners {
-    pub runners: Vec<Runner>,
+pub struct ServiceAccounts {
+    pub accounts: Vec<ServiceAccount>,
+}
+
+/// `POST /sessions`: a runner opens a session as the account it signed in
+/// as. It names the agents it runs, how many tasks at once, and labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenSession {
+    pub agents: Vec<Principal>,
+    pub slots: u32,
+    #[serde(default)]
+    pub labels: Labels,
+    /// For each agent, the names of the credentials the runner holds for
+    /// it: names only, never a value. A session claims for an agent only
+    /// if its names cover the agent's `run.secrets`, and only in channels
+    /// whose needs they cover.
+    #[serde(default)]
+    pub credentials: BTreeMap<Principal, Vec<String>>,
+}
+
+/// A runner's session: who runs it, and whether it is still seen. It is
+/// live until it is ended, or the board has not seen it for a while (a
+/// claim poll or a lease renewal through it is a sighting).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: Id,
+    pub account: Principal,
+    pub agents: Vec<Principal>,
+    pub slots: u32,
+    #[serde(default)]
+    pub labels: Labels,
+    /// As opened: the credential names held for each agent.
+    #[serde(default)]
+    pub credentials: BTreeMap<Principal, Vec<String>>,
+    pub started_at: Timestamp,
+    pub seen_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    /// Why it ended: `stopped`, `ended by <principal>`, or `not seen`.
+    #[serde(default)]
+    pub ended: Option<String>,
+    /// Not ended and seen recently, by the database's clock.
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions {
+    pub sessions: Vec<Session>,
+}
+
+/// `GET /sessions`: the caller's own; `account` for a service account the
+/// caller manages; `all` for an admin. Ended ones only with `ended`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionsQuery {
+    #[serde(default)]
+    pub account: Option<Principal>,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub ended: bool,
 }
 
 #[cfg(test)]

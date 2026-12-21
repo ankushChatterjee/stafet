@@ -405,12 +405,7 @@ impl Ranker {
         if r.offered {
             self.mark_routed(id, t.revision);
         }
-        // A queue channel's open tasks go to whoever claims first: no offers.
-        if t.state != stafet_proto::TaskState::Ready
-            || !t.assignee.is_open()
-            || r.offered
-            || r.queue
-        {
+        if t.state != stafet_proto::TaskState::Ready || !t.assignee.is_open() || r.offered {
             return Ok(());
         }
         {
@@ -1041,6 +1036,7 @@ mod author_tests {
             wants: vec![],
             online: true,
             busy: false,
+            capacity: 1,
             holds: holds
                 .into_iter()
                 .map(|(task, owner)| Held {

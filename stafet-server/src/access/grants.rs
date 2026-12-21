@@ -1,7 +1,6 @@
 //! Grants and teams as functions other features call inside their own
 //! transactions (the directory writes `instruct` grants from `takes_from`).
 
-use serde_json::Value;
 use sqlx::{PgConnection, Row};
 use stafet_kernel::{ADMIN_TEAM, Error, Result};
 use stafet_proto::{
@@ -11,21 +10,15 @@ use stafet_proto::{
 
 /// Adds or replaces a grant.
 pub async fn put(conn: &mut PgConnection, g: &Grant, by: &Principal) -> Result<()> {
-    let conditions = g
-        .conditions
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()?;
     sqlx::query(
-        "insert into grants (principal, verb, resource, conditions, created_by)
-         values ($1, $2, $3, $4, $5)
+        "insert into grants (principal, verb, resource, created_by)
+         values ($1, $2, $3, $4)
          on conflict (principal, verb, resource)
-         do update set conditions = excluded.conditions, created_by = excluded.created_by",
+         do update set created_by = excluded.created_by",
     )
     .bind(g.principal.to_string())
     .bind(g.verb.as_str())
     .bind(g.resource.to_string())
-    .bind(conditions)
     .bind(by.to_string())
     .execute(conn)
     .await?;
@@ -92,8 +85,11 @@ pub async fn list(
     principal: Option<&Principal>,
 ) -> Result<Vec<Grant>> {
     let rows = sqlx::query(
-        "select principal, verb, resource, conditions from grants
-         where ($1::text is null or resource = $1 or starts_with(resource, $1 || '/'))
+        "select principal, verb, resource from grants
+         -- `host` and `use` grants, and anything on a secret, are unused
+         -- since the identity rework: the rows stay and are ignored.
+         where verb not in ('host', 'use') and resource not like 'secret:%'
+           and ($1::text is null or resource = $1 or starts_with(resource, $1 || '/'))
            and ($2::text is null or principal = $2)
          order by resource, principal, verb",
     )
@@ -110,10 +106,6 @@ fn grant(r: &sqlx::postgres::PgRow) -> Result<Grant> {
         principal: r.get::<String, _>("principal").parse().map_err(bad)?,
         verb: r.get::<String, _>("verb").parse().map_err(bad)?,
         resource: r.get::<String, _>("resource").parse().map_err(bad)?,
-        conditions: r
-            .get::<Option<Value>, _>("conditions")
-            .map(serde_json::from_value)
-            .transpose()?,
     })
 }
 

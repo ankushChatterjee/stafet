@@ -586,6 +586,7 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
     let c: Client = ctx.client()?;
     let r = ClaimRequest {
         agents: a.agents,
+        session: None,
         id: a.id,
         under: a.under,
         labels: Default::default(),
@@ -619,20 +620,27 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
     }
     .save()?;
     if ctx.out.json {
-        ctx.out.doc(&json!({ "task": task, "agent": got.agent }));
+        ctx.out
+            .doc(&json!({ "task": task, "agent": got.agent, "channel": got.channel }));
     } else {
         println!("claimed  {}  for {agent}", task.id);
         println!("from     {}  #{}", task.owner, task.channel);
-        // What the channel is for, as whoever made it wrote it.
-        if let Ok(stafet_proto::api::log::ChannelSettings {
-            description: Some(d),
-            ..
-        }) = c.log().settings(&task.channel).await
-        {
-            println!();
-            println!("about #{}:", task.channel);
-            for l in d.lines() {
-                println!("  {l}");
+        // What the channel is for, as whoever made it wrote it, and what
+        // its tasks need the runner to hold.
+        if let Some(ch) = &got.channel {
+            if let Some(d) = &ch.description {
+                println!();
+                println!("about #{}:", task.channel);
+                for l in d.lines() {
+                    println!("  {l}");
+                }
+            }
+            if !ch.needs.is_empty() {
+                println!();
+                println!("needs:");
+                for n in &ch.needs {
+                    println!("  {}: {}", n.name, n.description);
+                }
             }
         }
         println!();

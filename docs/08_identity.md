@@ -7,8 +7,8 @@ dependence on any vendor.
 | Who | Proof | Gets |
 | --- | --- | --- |
 | Person | an ID token from the configured OIDC provider; or an invite, where there is none | 15 minutes, and a rotating refresh token for 30 days |
-| Runner | its ML-DSA-65 key, over a fresh challenge | 5 minutes |
-| Agent on its own | a workload token matched by a trust rule; or a key; or an API key | 15 minutes; 15 minutes; until it expires |
+| Service account (`svc:NAME`) | a workload token matched by a trust rule; or its ML-DSA-65 key, over a fresh challenge; or an API key a manager made | 15 minutes; 5 minutes; until it expires |
+| Agent on its own | a key; or an API key | 5 minutes; until it expires |
 | An attempt | given with a claim | as long as the claim |
 
 ## Flows
@@ -33,17 +33,20 @@ token of that login is revoked. `/auth/revoke` ends the whole login too.
 once. The signature covers `stafet-auth-v1`, audience, principal and nonce.
 The audience stops one server replaying it to another.
 
-**Invites** are single use, for a person, agent or runner that has nothing
-yet. The first start writes one for the first admin to a file only its owner
+**Invites** are single use, for a person, a service account or an agent that
+has nothing yet. Redeeming one for a service account or an agent registers
+the key it comes with. The first start writes one for the first admin to a file only its owner
 can read (`STAFET_BOOTSTRAP_FILE`); see [09_access.md](09_access.md).
 
-**Trust rules** map a workload token to an agent: an https issuer, audience,
+**Trust rules** map a workload token to a service account (never an agent): an https issuer, audience,
 an exact or prefix subject, and claims that must equal the token's exactly, as
 JSON (`1` is not `"1"`). A rule without an audience is refused, and so is a
 bare `*` subject. A prefix ends in `:` or `/` and must be followed by
 something, so `repo:acme/web:*` matches neither `repo:acme/web-evil:x` nor
-`repo:acme/web:`. A token that more than one rule maps to different agents is
-refused. Admins write the rules.
+`repo:acme/web:`. A token that more than one rule maps to different accounts is
+refused. A rule naming an agent, or an account that does not exist, is refused;
+rules written before the identity rework that name an agent are refused at
+sign-in, with a message saying so. Admins write the rules.
 
 **Failures are limited.** `/auth/token` answers 429 to an address after 20
 refusals in a minute; IPv6 addresses count by their /64. The count is kept in
@@ -51,14 +54,36 @@ each copy's memory.
 
 **API keys** are the last resort: named, expiring, listed, revocable.
 
-## Runners
+## Service accounts
 
-A runner belongs to the person who enrolled it, with `POST /runners` and its
-public key, or by redeeming a runner invite an admin made. It hosts that
-person's own agents, and agents of a pool that granted it `host` on
-`pool:NAME`; the pools it lists itself are labels, not rights. Its owner and
-admins list and remove it. Removing it, or enrolling a new key under its
-name, revokes its tokens. `identity::runner_owner` says whose it is.
+A service account is a name, `svc:NAME`, for what runs without a person: a
+pipeline, a build machine, a runner. An admin makes it with `PUT
+/service-accounts/NAME` and names its managers, users or teams, who hold
+`manage` on `svc:NAME` (kept by that route; `GET /grants?resource=svc:NAME`
+shows them). A manager makes its invites and API keys, lists and ends its
+sessions, and applies agents it owns. Removing it ends its sessions and
+revokes its keys, tokens and trust rules. Agents it owned stay in the
+directory, owned by a name that no longer signs in, until an account applies
+them again.
+
+## Runners have no identity
+
+A runner is a process, not a principal: `stafet runner start` signs in as the
+account it is run as (a person's login, or a service account's key, API key
+or workload token) and opens a **session** with `POST /sessions`: the agents
+it serves, its slots and labels (`host` is the machine's name). Its claims
+carry the session; an attempt token's `via` is the session's ID.
+
+The server sees a session whenever it polls a claim or renews a lease, by the
+database's clock. A session unseen for 120 seconds is marked ended `not
+seen`, and is live again if its runner shows up. Stopping the runner ends the
+session; an account, its managers or an admin may end it too, which revokes
+the attempt tokens that came through it. `GET /sessions` lists them.
+
+Before the identity rework a runner had its own name (`runner:NAME`), key,
+enrollment and pools. Those tables and columns (`runners`, `secret_audit.runner`,
+`tokens.via` text of old rows, grants with verb `host`, `secret_*` tables, grants with verb `use` or on `secret:`) are unused since the
+identity rework: migrations only add, so they stay, and nothing reads them.
 
 ## The one outbound call
 

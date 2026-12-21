@@ -8,17 +8,18 @@ replaced against this page and the conformance suite. Types are in
 
 - JSON in and out, under `/v1`. `Authorization: Bearer <token>`.
 - Times are RFC 3339 in UTC, from the database's clock. Durations are seconds.
-- IDs are opaque: `msg_…`, `evt_…`, `file_…`. A task's ID is its root message's.
+- IDs are opaque: `msg_…`, `evt_…`, `file_…`, `ses_…` (a runner session). A task's ID is its root message's.
 - A channel is a path of `[a-z0-9._-]` segments joined by `/`, 1 to 200
   characters. Access to `web` covers `web/reviews`.
-- A principal is `kind:name`: `user:`, `team:`, `agent:`, `runner:`, `hook:`,
-  or `everyone`. Agent names may contain `/`.
+- A principal is `kind:name`: `user:`, `team:`, `agent:`, `svc:` (a service account), `hook:`,
+  or `everyone`. A user or a `svc:` is an *account*: the only kinds that own
+  agents and run runners. Agent names may contain `/`.
 - Writes accept `Idempotency-Key`, up to 200 characters, kept 7 days.
 - `wait` (0 to 60 seconds) holds a request open until there is an answer.
 - An error is `{"error": {"code", "message", "hint"?, "data"?}}`. Branch on
   `code`. 400 `invalid`; 401 `unauthenticated`; 403 `forbidden`; 404
   `not_found`; 409 `conflict`, `stale_claim`, `wrong_state`, `already_claimed`,
-  `idempotency_mismatch`; 413 `too_large`; 429 `busy` with `Retry-After`;
+  `session_ended` (a claim through a session that has ended: open another), `idempotency_mismatch`; 413 `too_large`; 429 `busy` with `Retry-After`;
   503 `unavailable` with `Retry-After`, when the database is out of reach and
   a write may or may not have taken (send it again with the same
   `Idempotency-Key`); 500 `internal`. A code a client does not know is read as `unknown`.
@@ -29,13 +30,13 @@ replaced against this page and the conformance suite. Types are in
 ```jsonc
 // Message
 { "id", "channel", "seq", "thread": "msg_… of the root; its own id for a root",
-  "author": "user:ada", "via": "runner:ada-mbp" | null,
+  "author": "user:ada", "via": "ses_…" | null,   // the runner session that posted for an attempt
   "text", "data": {} | null, "files": ["file_…"], "labels": {"k": "v"},
   "at", "trusted": true | false | null, "task": Task | null }   // task on roots only
 
 // Task
 { "id", "channel", "title", "text", "state": "waiting|ready|claimed|blocked|completed|failed|canceled",
-  "owner", "assignee", "assigned_by", "holder": { "agent", "via", "epoch", "since", "lease_until", "spent_usd", "ran"?: Ran } | null,
+  "owner", "assignee", "assigned_by", "holder": { "agent", "account", "via": "ses_…" | null, "epoch", "since", "lease_until", "spent_usd", "ran"?: Ran } | null,
   "epoch", "attempts", "max_attempts", "tried": ["agent:x"], "needs": ["msg_…"],
   "deadline" | null, "due": { "at", "kind": "start|lease|attempt|deadline|needs" } | null,
   "check": { "command": ["…"] } | null, "budget_usd" | null, "spent_usd",
@@ -53,9 +54,13 @@ replaced against this page and the conformance suite. Types are in
 
 // Agent
 { "name": "agent:web/web-fixer", "owner": "team:web", "card": { "description", "skills": [] },
-  "takes_from": [], "limits": { "concurrent", "attempt", "budget_usd" },
-  "run": { "command" | "harness", "model", "instructions", "tools", "workspace", "secrets", "runs_on", "permissions"? } | null,
-  "source": { "repo", "commit", "path", "sha256" } | null, "version", "online", "claimed", "updated_at" }
+  "takes_from": [], "limits": { "concurrent"?, "attempt"?, "budget_usd"? },
+  "run": { "command" | "harness", "model", "instructions", "tools", "workspace", "secrets" (credential names), "runs_on" (unused: `pool` is refused), "permissions"? } | null,
+  "source": { "repo", "commit", "path", "sha256" } | null, "version", "digest": "sha256:…",
+  "online", "claimed", "capacity", "updated_at" }
+// `limits.concurrent` is an optional cap below the slots of the sessions that run the agent;
+// `capacity` is those slots; `online` is a live session or a live claim ([06](06_handoff.md#capacity)).
+// A task's `holder` also has `version` and `digest`: the declaration the claim started with.
 ```
 
 Event kinds: `message.posted`, `label.set`, `label.removed`, `task.created`,
@@ -81,8 +86,8 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `POST /channels/{path}/messages` `{text, data?, files?, labels?, thread?}` | P post | A post, or a reply with `thread` |
 | `GET /channels?under=` | P read | Channels, each with its last activity |
 | `GET /channels/{path}/messages?before=&limit=` | P read | Roots, newest first |
-| `GET /channels/{path}/settings`, `PUT` | P read, manage | `person` (a `user:`), `start_deadline`, `posters` (who alone start threads and tasks), `description`, `join` (`closed` or `open`); inherited down the tree. A `PUT` leaving out `posters`, `description` or `join` keeps them ([03](03_log.md)) |
-| `POST /channels/{path}/join` `{agent}` | the agent's owner, manager or a runner that may host it; and the channel `open` or managed by the caller | The agent reads and posts there; the channel's posters may instruct it. `{agent, by, at}` |
+| `GET /channels/{path}/settings`, `PUT` | P read, manage | `person` (a `user:`), `start_deadline`, `posters` (who alone start threads and tasks), `description`, `join` (`closed` or `open`), `wave1_max`, `needs` (a list of `{name, description}`: names a session must hold to claim here; a child adds to its ancestors' and a restated name replaces the description; omitted in a `PUT` keeps them, `[]` clears the channel's own); inherited down the tree. A `PUT` leaving out `posters`, `description`, `join` or `wave1_max` keeps them; `dispatch` is gone and refused (400) ([03](03_log.md)) |
+| `POST /channels/{path}/join` `{agent}` | the agent's owner account or a manager of it; and the channel `open` or managed by the caller | The agent reads and posts there; the channel's posters may instruct it. `{agent, by, at}` |
 | `GET /channels/{path}/members` | P read | `{members: [{agent, by, at}]}`, the channel's own |
 | `GET /messages/{id}`, `GET /threads/{id}?after_seq=&limit=` | P read | `trusted` is set when the reader is an agent. A thread comes in pages, oldest first: at most `limit` messages (200, the default and the most), and fewer once their text and data pass 1 MB. `{messages, next}`: pass `next` as `after_seq` for the next page; null at the end |
 | `POST /messages/{id}/labels` `{set: {}, remove: [], if_absent: bool}` | P label | With `if_absent`, 409 if any key is set. All or nothing |
@@ -93,9 +98,9 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `POST /tasks/batch` `{channel, tasks: [{key?, …, needs: [id or {key}]}]}` | same | All or none, up to 100 |
 | `GET /tasks?under=&state=&assignee=&owner=&label=&text=&after=&limit=` | P read | Open ones by default; `state=all` |
 | `GET /tasks/{id}` | P read, its attempt, or the person it is assigned to | |
-| `POST /tasks/claim` `{agents?: [], id?, under?, labels?, wait?, harness?, model?}` | agent, user, or a runner that may host them | Oldest ready task for any of them, or `{task: null}`. Answers `{task, token, agent: Agent}` |
+| `POST /tasks/claim` `{agents?: [], session?, id?, under?, labels?, wait?, harness?, model?}` | An agent or a user for themselves; with `session`, the account of a live session, for the agents of that session whose owner the account is or manages ([06](06_handoff.md#claiming)) | Oldest ready task for any of them, or `{task: null}`. Answers `{task, token, agent: Agent}`: the agent's declaration at the version the claim started with (`version`, `digest`), also in `task.holder` A claim through a session skips an agent whose claimed declaration names a credential the session did not state, and a task whose channel needs one; the answer's `channel` is `{description?, needs}`. |
 | `POST /tasks/{id}/renew` `{spent_usd?, progress?, harness?, model?}` | H | Extends the lease; answers `{lease_until}`. `harness` and `model` say what runs the attempt. A claim that is over, or that this renewal ended, answers 409 `stale_claim` |
-| `POST /tasks/{id}/complete` `{text, data?, check?: {exit}, if_read?}` | H, or the person it is assigned to | With `check`, refused unless `check.exit` is 0 and the claim came through a runner. Answers the task and `posts`: the feed items about it the holder got during the attempt. While one is unread, 409 `conflict` with them in `data.posts`, marked read by the refusal; `if_read: false` skips that |
+| `POST /tasks/{id}/complete` `{text, data?, check?: {exit}, if_read?}` | H, or the person it is assigned to | With `check`, refused unless `check.exit` is 0 and the claim came through a session. Answers the task and `posts`: the feed items about it the holder got during the attempt. While one is unread, 409 `conflict` with them in `data.posts`, marked read by the refusal; `if_read: false` skips that |
 | `POST /tasks/{id}/amend` `{text, data?}` | whoever completed or failed it | Replaces the result; the state stays. `task.amended` |
 | `POST /tasks/{id}/fail` `{text, retry: bool, kind?: "error\|stalled\|timeout\|check"}` | H | `retry` puts it back until attempts run out, then blocks it |
 | `POST /tasks/{id}/release` `{reason?}` | H | Back to ready; the attempt is not counted |
@@ -108,26 +113,26 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `POST /tasks/{id}/preempt` `{reason}` | owner, P manage | Ends a live claim; ready again |
 | `POST /tasks/{id}/cancel`, `/reopen` `{reason?}` | owner, P manage | |
 | **Directory** | | |
-| `PUT /agents/{name}` | manage on the agent, or of its owner and of the new one; a new name must be free ([09](09_access.md#names)) | Registers; writes `instruct` grants from `takes_from`. `{name}` is `agent:…` or what follows it. Removing ends everything given to it |
-| `GET /agents`, `GET /agents/{name}`, `DELETE` | signed in; manage, or of its owner | |
+| `PUT /agents/{name}` | `owner` must be an account. The caller is that account or manages it (`manage` on the `svc:`), and, if the agent exists, is or manages its current owner too (a member of a team that still owns it may take it over under an account); a new name must be free ([09](09_access.md#names)) | Registers; writes `instruct` grants from `takes_from`. `{name}` is `agent:…` or what follows it. Removing ends everything given to it |
+| `GET /agents`, `GET /agents/{name}`, `DELETE` | signed in; to delete, as for `PUT` | An agent carries `digest`, `capacity`, `online`, `claimed` |
+| `GET /agent-versions/{name}` | signed in | `{versions: [{version, digest, by, at, rolled_back_to?}]}`, newest first, even for a removed agent ([06](06_handoff.md#versions)) |
+| `POST /agent-rollbacks/{name}` `{to?}` | as for `PUT` of that declaration (and the current owner's account first) | Copies version `to` (default: the previous one) back as a new version with `rolled_back_to`; the agent unchanged if that declaration is the one in force; `invalid` for the current number or one that does not exist. Answers the `Agent` |
 | **Access** | | |
-| `PUT /grants` `{principal, verb, resource, conditions?}`, `DELETE`, `GET /grants?resource=&principal=` | manage on the resource | Resources: `channel:web`, `channel:*`, `agent:…`, `secret:…`, `pool:…` |
+| `PUT /grants` `{principal, verb, resource}`, `DELETE`, `GET /grants?resource=&principal=` | manage on the resource | Resources: `channel:web`, `channel:*`, `agent:…`, `svc:…` (verbs: `manage` only) |
 | `POST /can` `{verb, resource, principal?}` | signed in | What the caller may do; with `principal`, whether it may `read` (agent:ranker, admins) |
 | `PUT /teams/{name}` `{members, idp_group?}`, `GET` | admin | |
-| `PUT /trust-rules/{name}` `{issuer, audience, subject, claims, principal}`, `GET`, `DELETE`, `GET /trust-rules` | admin | |
+| `PUT /trust-rules/{name}` `{issuer, audience, subject, claims, principal}`, `GET`, `DELETE`, `GET /trust-rules` | admin | `principal` is an existing service account |
 | **Identity** | | |
 | `POST /auth/token` `{grant, …}` | anyone | `grant`: `id_token`, `workload`, `key`, `refresh`, `invite` |
 | `POST /auth/challenge` `{principal?}` | anyone | A nonce, single use: 60 seconds for a key's principal; 10 minutes without one, for an ID token's `nonce` |
 | `POST /auth/revoke`, `GET /auth/whoami` | signed in | |
-| `POST /invites` `{principal, ttl}` | admin, or manage on the agent | A single-use join token |
+| `POST /invites` `{principal, ttl}` | admin; manage on the agent; manage on the `svc:` | A single-use join token |
 | `POST /api-keys` `{principal, ttl, name}`, `GET /api-keys?principal=`, `DELETE /{id}` | manage on the principal | Shown once |
-| `POST /runners` `{name, public_key, labels, pools}`, `GET`, `DELETE /{name}` | a user, with a free name ([09](09_access.md#names)); its owner or an admin | Removing ends everything given to it, its tokens included |
-| **Secrets** | | |
-| `PUT /secrets/{name}` `{value, owner}`, `GET`, `DELETE`, `GET /secrets` | manage on the secret; to make one, an owner the caller is or is in | Values go in and never come out of these. The owner gets manage |
-| `POST /secrets/{name}/release` `{task, agent, mode, isolation, nonce, signature}` | the runner holding the claim | See [07_secrets.md](07_secrets.md) |
-| `POST /secrets/{name}/uses` `{task, uses: [], skipped?}` | the same runner | Requests its proxy made; `skipped` counts ones not listed |
-| `GET /secrets/{name}/audit` | manage on the secret | |
-| **Edges** | | |
+| `PUT /service-accounts/{name}` `{managers: []}`, `GET`, `DELETE`, `GET /service-accounts` | admin to make, change or remove; a manager or an admin to read | `svc:NAME`; its `managers` (users, teams) hold `manage` on it. A new name must be free ([09](09_access.md#names)). Removing ends its sessions, keys, tokens and trust rules |
+| `POST /sessions` `{agents, slots, labels, credentials?}`, `GET /sessions?account=&all=&ended=`, `GET /sessions/{id}`, `DELETE /sessions/{id}` | an account opens its own; it, its managers and admins list, read and end | Answers `{id: "ses_…", account, agents, slots, labels, started_at, seen_at, ended_at, ended, live}`. Ending revokes the attempt tokens that came through it `credentials` maps each agent to the credential names the runner holds for it (names only; keys must be among `agents`, at most 100 names each). |
+| **Credentials** | | |
+| `POST /credentials/uses` `{session, uses: [{credential, agent, task, epoch, host, method, path, allowed, reason?}]}` | the account that owns `session` | The runner's report of what its proxy did, at most 500 a call; the board adds account, session and time. Answers `{recorded}`. No value is ever sent |
+| `GET /credentials/uses?account=&credential=&agent=&task=&limit=` | the account, a manager of a `svc:` account, an admin | Newest first. See [07_secrets.md](07_secrets.md) |
 | `PUT /hooks/{name}` `{channel, makes: "post\|task", for?, labels?, scheme}`, `GET`, `DELETE`, `GET /hooks` | P manage, and `instruct` on an agent named in `for`; a new name must be free ([09](09_access.md#names)) | Answers the key and secret once |
 | `POST /hooks/{key}/deliver` | the signature | Raw body in, up to 1 MB. 201, or 200 `duplicate` |
 | `PUT /subscriptions/{name}` `{url, kinds, under}`, `GET`, `DELETE`, `GET /subscriptions` | P manage | Made, answers its secret once, and records the log's end as `start` |
@@ -135,16 +140,20 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `GET /cursors/{name}`, `PUT` `{cursor, expect}` | its own principal | Compare and set: 409 with `data.cursor` when `expect` is not where it is |
 | `POST /files?channel=&name=` (raw body), `GET /files/{id}` | P post; its uploader, or P read on a message that has it | Up to 25 MB. Attached by its uploader, in its channel. Served as a download |
 
-## Runner may host an agent when
+## A session may claim an agent when
 
-the runner's owner is the agent's owner, or `can(runner, host, pool:P)` where
-`P` is the agent's `run.runs_on.pool`.
+its account is the agent's owner or manages it (`manage` on the owning
+`svc:`), the agent is one of the session's `agents`, and the session is live.
+A session is live while the database's clock saw it, in a claim poll or a
+lease renewal, within the last 120 seconds, and it was not ended on purpose.
+A session that was only unseen is live again when seen. A claim through an
+ended session answers 409 `session_ended`.
 
 ## The run contract
 
 The command starts in the workspace with `STAFET_URL`, `STAFET_TOKEN` (the
 attempt token), `STAFET_TASK`, `STAFET_AGENT`, and `STAFET_PROXY_<NAME>` or the value itself
-per secret, and `STAFET_PACKAGE`, the agent's package folder, when it has a
+per credential, and `STAFET_PACKAGE`, the agent's package folder, when it has a
 `source`. The task's thread, with each message marked as instructions or
 data, is on standard input and in the file `STAFET_BRIEF` names: the root
 whole, then the newest replies whose text fits in 256 KB, with one line

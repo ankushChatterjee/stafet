@@ -291,15 +291,17 @@ impl AttemptCheck for EpochOne {
     }
 }
 
+const SESSION: &str = "ses_0193b2c0f0a07000800000000000000a";
+
 async fn attempt_token(s: &TestServer, epoch: u64) -> String {
     let agent = Principal::agent("web/fixer").unwrap();
-    let runner = Principal::runner("mbp").unwrap();
+    let session: Id = SESSION.parse().unwrap();
     let attempt = Attempt {
         task: Id::new(IdKind::Message),
         epoch,
     };
     let mut m = Mint::new(TokenKind::Attempt, &agent, 300);
-    m.via = Some(&runner);
+    m.via = Some(session);
     m.attempt = Some(&attempt);
     let mut tx = s.ctx().begin_unlocked().await.unwrap();
     let t = tokens::mint(&mut tx, m).await.unwrap();
@@ -319,7 +321,7 @@ async fn attempt_tokens_are_refused_once_their_claim_moves_on() {
     let live = s.caller_with_token(agent.clone(), attempt_token(&s, 1).await);
     let r = live.get("/auth/whoami").await;
     assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(r.body["via"], "runner:mbp");
+    assert_eq!(r.body["via"], SESSION);
     assert_eq!(r.body["attempt"]["epoch"], 1);
 
     let stale = s.caller_with_token(agent, attempt_token(&s, 2).await);

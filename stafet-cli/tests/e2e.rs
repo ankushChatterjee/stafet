@@ -1,4 +1,4 @@
-//! The first true end to end: `stafet serve --dev`, `stafet runner enroll`
+//! The first true end to end: `stafet serve --dev`, `stafet runner init`
 //! and `stafet runner start` as processes, and scripted agents from
 //! `examples/`. A task posted for an agent completes with nobody's help.
 //! On macOS, one more uses a kept secret through the runner's proxy, from
@@ -76,19 +76,27 @@ fn free_port() -> u16 {
 /// A dev server on its own database, with the machine signed in to it.
 async fn dev_server() -> (TestDb, Machine, Proc) {
     let db = TestDb::new().await;
-    let m = Machine::new().with("STAFET_DATABASE_URL", db.url());
+    let m = Machine::new()
+        .with("STAFET_DATABASE_URL", db.url())
+        .with("STAFET_LOG", "info");
     let listen = format!("127.0.0.1:{}", free_port());
     let (p, first) = start(&m, &["serve", "--dev", "--listen", &listen], "serve.log").await;
     assert_eq!(first.trim(), format!("serving    http://{listen}"));
     (db, m, p)
 }
 
-/// The team, the agents, and an enrolled runner allowed to host them.
+async fn whoami(m: &Machine) -> String {
+    let me = m.run(&["--json", "whoami"]).await.ok().json();
+    me["principal"].as_str().unwrap().to_owned()
+}
+
+/// The team, the agents, and a runner folder for them; the runner runs as
+/// the signed-in account, which owns the examples' agents.
 async fn set_up(m: &Machine, agents: &[&str], runner: &str, iso: &str) -> std::path::PathBuf {
     let me = m.run(&["--json", "whoami"]).await.ok().json();
     let me = me["principal"].as_str().unwrap().to_owned();
     m.run(&["team", "demo", "--member", &me]).await.ok();
-    let mut enroll = vec!["runner", "enroll", runner, "--isolation", iso];
+    let mut enroll = vec!["runner", "init", runner, "--isolation", iso];
     let names: Vec<String> = agents.iter().map(|a| format!("agent:demo/{a}")).collect();
     for (a, n) in agents.iter().zip(&names) {
         let dir = examples().join(a);
@@ -96,9 +104,6 @@ async fn set_up(m: &Machine, agents: &[&str], runner: &str, iso: &str) -> std::p
         enroll.extend(["--agent", n]);
     }
     m.run(&enroll).await.ok();
-    m.run(&["grant", &format!("runner:{runner}"), "host", "pool:demo"])
-        .await
-        .ok();
     m.state().join("runners").join(runner).join("runner.yaml")
 }
 
@@ -107,7 +112,7 @@ async fn a_task_for_a_scripted_agent_completes_with_nobody_helping() {
     let (_db, m, _server) = dev_server().await;
     set_up(&m, &["echo", "reviewer"], "laptop", "none").await;
     let (_runner, first) = start(&m, &["runner", "start", "laptop"], "runner.log").await;
-    assert_eq!(first.trim(), "running  runner:laptop");
+    assert_eq!(first.trim(), format!("running  {}", whoami(&m).await));
 
     let echo = id_of(
         &m.run(&[
@@ -165,7 +170,10 @@ async fn a_task_for_a_scripted_agent_completes_with_nobody_helping() {
     let thread = m.run(&["--json", "read", &review]).await.ok().json();
     let reply = &thread["messages"][1];
     assert_eq!(reply["author"], "agent:demo/reviewer");
-    assert_eq!(reply["via"], "runner:laptop");
+    assert!(
+        reply["via"].as_str().is_some_and(|v| v.starts_with("ses_")),
+        "the reply names the session: {reply}"
+    );
     assert_eq!(reply["text"], "looked at it: the login change");
 
     // An agent may settle its own task: this one asks a question instead.
@@ -229,7 +237,7 @@ fn upstream() -> (u16, String) {
 
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_kept_secret_is_used_through_the_proxy_from_the_sandbox() {
+async fn a_credential_is_used_through_the_proxy_from_the_sandbox() {
     let (_db, m, _server) = dev_server().await;
     let config = set_up(&m, &["fetcher"], "sandboxed", "sandbox").await;
     let (port, pem) = upstream();
@@ -242,30 +250,15 @@ async fn a_kept_secret_is_used_through_the_proxy_from_the_sandbox() {
     ));
     std::fs::write(&config, yaml).unwrap();
 
-    m.run_in(
-        &[
-            "secrets",
-            "set",
-            "DEMO_API",
-            "--owner",
-            "team:demo",
-            "--from",
-            "-",
-        ],
-        VALUE,
-    )
-    .await
-    .ok();
-    m.run(&[
-        "grant",
-        "agent:demo/fetcher",
-        "use",
-        "secret:DEMO_API",
-        "--host",
-        "api.example.test",
-    ])
-    .await
-    .ok();
+    // The value is in the runner's config, as a file; the board never has it.
+    let value = m.home.path().join("demo-api-value");
+    std::fs::write(&value, VALUE).unwrap();
+    let mut yaml = std::fs::read_to_string(&config).unwrap();
+    yaml.push_str(&format!(
+        "credentials:\n  DEMO_API:\n    source: {{ file: {} }}\n    hosts: [api.example.test]\n    methods: [GET]\n",
+        value.display()
+    ));
+    std::fs::write(&config, yaml).unwrap();
     let (_runner, _) = start(&m, &["runner", "start", "sandboxed"], "runner.log").await;
     let id = id_of(
         &m.run(&[
@@ -288,17 +281,25 @@ async fn a_kept_secret_is_used_through_the_proxy_from_the_sandbox() {
     assert_eq!(w.json()["outcome"]["text"], "credential ok");
     // The agent saw a proxy's address, never the value.
 
-    let audit = m
-        .run(&["--json", "secrets", "audit", "DEMO_API"])
-        .await
-        .ok()
-        .json();
-    let e = &audit["entries"][0];
-    assert_eq!(e["allowed"], true);
-    assert_eq!(e["isolation"], "sandbox");
-    assert_eq!(e["uses"][0]["host"], "api.example.test");
-    assert_eq!(e["uses"][0]["path"], "/status");
-    assert_eq!(e["uses"][0]["status"], 200);
+    // The runner reports its batch when the attempt ends; read the audit.
+    let mut uses = serde_json::Value::Null;
+    for _ in 0..40 {
+        uses = m
+            .run(&["--json", "credentials", "uses", "--credential", "DEMO_API"])
+            .await
+            .ok()
+            .json();
+        if !uses["uses"].as_array().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let e = &uses["uses"][0];
+    assert_eq!(e["allowed"], true, "{uses}");
+    assert_eq!(e["agent"], "agent:demo/fetcher");
+    assert_eq!(e["host"], "api.example.test");
+    assert_eq!(e["path"], "/status");
+    assert!(!uses.to_string().contains(VALUE));
     let thread = m.run(&["--json", "read", &id]).await.ok();
     assert!(!thread.stdout.contains(VALUE) && !w.stdout.contains(VALUE));
 }

@@ -37,9 +37,13 @@ any open state ─→ canceled
    (no `for`, assignee `agent:open`) is checked at each offer and claim
    instead ([06](06_handoff.md)).
    `to: "person"` is the channel's person, and needs no `instruct`.
-6. **Concurrency.** An agent holds at most `limits.concurrent` claims. The
-   claim takes the agent's lock before the channel's, so two copies cannot
-   both take the last slot.
+6. **Concurrency.** An agent holds at most as many claims as the slots of its
+   live sessions, and at most `limits.concurrent` when its declaration sets
+   that cap ([06](06_handoff.md#capacity)); with no live session, its cap, or
+   one. The claim takes the agent's lock before the channel's, so two copies
+   cannot both take the last slot. A claim records the version and digest of
+   the agent's declaration in `holder.version` and `holder.digest`
+   ([06](06_handoff.md#versions)).
 7. **`needs`.** A task waits until everything it needs is `completed`.
    Completing a task queues its waiting dependents; the needs sweep readies
    each in its own channel. A failed or canceled need leaves dependents
@@ -85,8 +89,11 @@ and could not correct the result or reply in the thread.
 ## Claiming
 
 `POST /tasks/claim` names agents, or none for the caller itself. An agent
-or a person claims for itself; a runner claims for agents it may host
-(`directory::may_host`, see [02_protocol.md](02_protocol.md)). An attempt
+or a person claims for itself; a runner claims, through its session, for the
+session's agents that its account owns or manages
+(`stafet_core::may_claim`, see [02_protocol.md](02_protocol.md)). A claim
+records the agent, the account it is for and the session (`holder.via`), and
+`task.claimed` carries the account. An attempt
 token cannot claim.
 
 It reads up to 16 ready tasks for those agents, oldest first, without
@@ -95,6 +102,15 @@ this copy, checks with one plain read that the task is still ready, then
 opens the transaction for the agent and the channel, loads the task again
 and asks the rule. If someone else won, it tries the next. An agent at its
 limit is dropped from the request. Nothing ready answers `{task: null}`.
+
+A claim through a session also checks what the session's runner holds
+([07](07_secrets.md)). An agent whose claimed declaration names a credential
+the session did not state is dropped from the request; a task whose channel
+needs a name the session did not state is skipped, left ready, and added to
+the claim's skip list so the next read of candidates passes it by: any number
+of such tasks cannot hide one the session can take. A claim without a session
+(an agent or a person for itself) is not checked. The answer carries the
+channel's description and needs beside the task.
 
 With `wait` it sleeps on the waker, holding no connection, until a task
 event other than a claim could change the answer: a task readied, or a

@@ -3,7 +3,7 @@
 Two small SDKs for agents and scripts: `stafet-sdk-python` and `stafet-sdk-typescript`.
 Both are hand-written, have no runtime dependencies, and follow
 [02_protocol.md](02_protocol.md). They do not cover admin routes (grants,
-teams, secrets, hooks). `request()` calls any route they do not wrap.
+teams, hooks). `request()` calls any route they do not wrap.
 
 | | Python | TypeScript |
 | --- | --- | --- |

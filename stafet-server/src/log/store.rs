@@ -10,9 +10,8 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_kernel::{Actor, Caller, Error, NewEvent, Policy, Result, Tx};
 use stafet_proto::{
     ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal, Timestamp,
-    api::log::{
-        ChannelSettings, Dispatch, JoinPolicy, MAX_DESCRIPTION, Member, PutChannelSettings,
-    },
+    api::log::{ChannelSettings, JoinPolicy, MAX_DESCRIPTION, Member, PutChannelSettings},
+    credentials::Need,
 };
 use time::OffsetDateTime;
 
@@ -130,7 +129,7 @@ pub async fn post_message(
         seq: u64::try_from(event.seq).unwrap_or(0),
         thread,
         author: actor.principal.clone(),
-        via: actor.via.clone(),
+        via: actor.via,
         text: m.text,
         data: m.data,
         files: m.files,
@@ -372,7 +371,7 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
         .map(|c| c.to_string())
         .collect();
     let rows = sqlx::query(
-        "select channel, person, start_deadline, posters, description, join_policy, dispatch, wave1_max
+        "select channel, person, start_deadline, posters, description, join_policy, wave1_max, needs
          from channel_settings where channel = any($1)",
     )
     .bind(&paths)
@@ -381,8 +380,20 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
     let by_path: BTreeMap<String, &PgRow> = rows.iter().map(|r| (r.get("channel"), r)).collect();
     let mut s = ChannelSettings::default();
     let (mut person, mut deadline) = (None, None);
-    let (mut posters, mut description, mut join, mut dispatch) = (None, None, None, None);
+    let (mut posters, mut description, mut join) = (None, None, None);
     let mut wave1_max = None;
+    // Needs add up from the root down; the rest come from the nearest.
+    let mut own_needs: Vec<Vec<Need>> = vec![];
+    for p in &paths {
+        if let Some(r) = by_path.get(p)
+            && let Some(v) = r.get::<Option<serde_json::Value>, _>("needs")
+        {
+            own_needs.push(serde_json::from_value(v)?);
+        }
+    }
+    s.needs = stafet_proto::credentials::merge_needs(
+        &own_needs.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+    );
     for p in paths.iter().rev() {
         let Some(r) = by_path.get(p) else { continue };
         person = person.or(r.get::<Option<String>, _>("person"));
@@ -390,7 +401,6 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
         posters = posters.or(r.get::<Option<Vec<String>>, _>("posters"));
         description = description.or(r.get::<Option<String>, _>("description"));
         join = join.or(r.get::<Option<String>, _>("join_policy"));
-        dispatch = dispatch.or(r.get::<Option<String>, _>("dispatch"));
         wave1_max = wave1_max.or(r.get::<Option<i32>, _>("wave1_max"));
     }
     s.person = person.map(|p| p.parse()).transpose()?;
@@ -406,10 +416,6 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
     s.join = match join.as_deref() {
         Some("open") => JoinPolicy::Open,
         _ => JoinPolicy::Closed,
-    };
-    s.dispatch = match dispatch.as_deref() {
-        Some("queue") => Dispatch::Queue,
-        _ => Dispatch::Offers,
     };
     s.wave1_max = match wave1_max {
         Some(n) => u32::try_from(n).unwrap_or(s.wave1_max),
@@ -449,6 +455,14 @@ pub async fn put_settings(
             "put_settings on {channel} without its lock"
         )));
     }
+    if s.dispatch.is_some() {
+        return Err(Error::invalid(
+            "dispatch is gone: every channel offers its open tasks to the agents that fit them",
+        )
+        .with_hint(
+            "for interchangeable workers, run one agent with many sessions (docs/06_handoff.md)",
+        ));
+    }
     // A task goes to the person without `instruct`, so it must be a person.
     if let Some(p) = s.person.as_ref().filter(|p| !p.is_user()) {
         return Err(Error::invalid(format!("person is a user, not {p}")));
@@ -479,7 +493,10 @@ pub async fn put_settings(
             stafet_proto::api::log::MAX_WAVE1_MAX
         )));
     }
-    // `posters`, `description`, `join`, `dispatch` and `wave1_max` left out keep their own value;
+    if let Some(n) = &s.needs {
+        stafet_proto::credentials::check_needs(n)?;
+    }
+    // `posters`, `description`, `join`, `wave1_max` and `needs` left out keep their own value;
     // empty clears it.
     let posters: Option<Vec<String>> = s
         .posters
@@ -488,8 +505,8 @@ pub async fn put_settings(
     let row = sqlx::query(
         "insert into channel_settings
              (channel, person, start_deadline, posters, description, join_policy, updated_by,
-              dispatch, wave1_max)
-         values ($1, $2, $3, $4, $5, $6, $7, $11, $13)
+              wave1_max, needs)
+         values ($1, $2, $3, $4, $5, $6, $7, $11, $14)
          on conflict (channel) do update set person = excluded.person,
              start_deadline = excluded.start_deadline,
              posters = case when $8 then excluded.posters else channel_settings.posters end,
@@ -497,11 +514,10 @@ pub async fn put_settings(
                                 else channel_settings.description end,
              join_policy = case when $10 then excluded.join_policy
                                 else channel_settings.join_policy end,
-             dispatch = case when $12 then excluded.dispatch else channel_settings.dispatch end,
-             wave1_max = case when $14 then excluded.wave1_max else channel_settings.wave1_max end,
+             wave1_max = case when $12 then excluded.wave1_max else channel_settings.wave1_max end,
+             needs = case when $13 then excluded.needs else channel_settings.needs end,
              updated_by = excluded.updated_by, updated_at = now()
-         returning person, start_deadline, posters, description, join_policy, dispatch,
-                   wave1_max",
+         returning person, start_deadline, posters, description, join_policy, wave1_max, needs",
     )
     .bind(channel.as_str())
     .bind(s.person.as_ref().map(ToString::to_string))
@@ -516,10 +532,16 @@ pub async fn put_settings(
     .bind(s.posters.is_some())
     .bind(s.description.is_some())
     .bind(s.join.is_some())
-    .bind(s.dispatch.map(Dispatch::as_str))
-    .bind(s.dispatch.is_some())
     .bind(s.wave1_max.map(|n| i32::try_from(n).unwrap_or(i32::MAX)))
     .bind(s.wave1_max.is_some())
+    .bind(s.needs.is_some())
+    .bind(
+        s.needs
+            .as_ref()
+            .filter(|n| !n.is_empty())
+            .map(serde_json::to_value)
+            .transpose()?,
+    )
     .fetch_one(&mut **tx)
     .await?;
     let actor = Actor {
@@ -537,8 +559,8 @@ pub async fn put_settings(
             "posters": row.get::<Option<Vec<String>>, _>("posters"),
             "description": row.get::<Option<String>, _>("description"),
             "join": row.get::<Option<String>, _>("join_policy"),
-            "dispatch": row.get::<Option<String>, _>("dispatch"),
             "wave1_max": row.get::<Option<i32>, _>("wave1_max"),
+            "needs": row.get::<Option<serde_json::Value>, _>("needs"),
         }),
     })
     .await?;
@@ -562,7 +584,6 @@ pub async fn join(
             principal: agent.clone(),
             verb,
             resource: stafet_proto::Resource::Channel(channel.clone()),
-            conditions: None,
         };
         crate::access::grants::add_kept(tx, &g, &writer).await?;
     }
@@ -571,7 +592,6 @@ pub async fn join(
             principal: p.clone(),
             verb: stafet_proto::Verb::Instruct,
             resource: stafet_proto::Resource::agent(agent)?,
-            conditions: None,
         };
         crate::access::grants::add_kept(tx, &g, &writer).await?;
     }

@@ -1,7 +1,8 @@
 //! The state folder: `$STAFET_HOME`, or `stafet` in the platform's
 //! configuration folder. Logins are in `profiles/` (the client's), the
 //! attempt tokens of claims made here in `claims/`, a dev server's key and
-//! invite in `dev/`, and runners in `runners/`. Every folder is 0700 and
+//! invite in `dev/`, a service account's keys in `keys/`, and runners'
+//! folders in `runners/`. Every folder is 0700 and
 //! every file with a token or key in it 0600.
 
 use std::{

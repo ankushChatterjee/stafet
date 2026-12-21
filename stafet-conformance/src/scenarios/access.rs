@@ -105,18 +105,13 @@ async fn strangers_get_what_the_table_says(w: World) -> Check {
             )
             .await
             .map_err(|e| fail("an answer", e))?;
-        // A server with no keyring refuses secret writes and releases with
-        // 409 before it looks at who asks; that tells nobody anything.
-        let no_keyring = r.path.starts_with("/secrets/") && resp.status == 409;
-        let fine = no_keyring
-            || match r.stranger {
-                // Open routes answer whatever their body earns.
-                Stranger::Anyone => resp.status < 500,
-                Stranger::Ok => (200..300).contains(&resp.status),
-                Stranger::Hidden => resp.status == 404,
-                Stranger::Forbidden => resp.status == 403,
-                Stranger::BadBody => resp.status == 400,
-            };
+        let fine = match r.stranger {
+            // Open routes answer whatever their body earns.
+            Stranger::Anyone => resp.status < 500,
+            Stranger::Ok => (200..300).contains(&resp.status),
+            Stranger::Hidden => resp.status == 404,
+            Stranger::Forbidden => resp.status == 403,
+        };
         if !fine {
             misses.push(format!(
                 "{} {} {:?} got {} {}",

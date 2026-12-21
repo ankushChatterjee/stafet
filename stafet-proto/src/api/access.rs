@@ -7,41 +7,12 @@ use serde_json::Value;
 
 use crate::{Principal, Resource, Timestamp, Verb};
 
-/// Limits on a grant. Only `use` on a secret has them today.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Conditions {
-    /// Hosts the proxy may send the secret to.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub methods: Vec<String>,
-    /// Path prefixes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paths: Vec<String>,
-    /// Runner pools that may receive the value; any when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pools: Vec<String>,
-    /// Whether the value may be given to the agent itself (`expose: env`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub expose: bool,
-    /// Whether a kept secret may go to an agent that is not isolated.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub allow_unisolated: bool,
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
 /// Who may do what to what.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub principal: Principal,
     pub verb: Verb,
     pub resource: Resource,
-    #[serde(default)]
-    pub conditions: Option<Conditions>,
 }
 
 /// `PUT /grants`.
@@ -51,8 +22,6 @@ pub struct PutGrant {
     pub principal: Principal,
     pub verb: Verb,
     pub resource: Resource,
-    #[serde(default)]
-    pub conditions: Option<Conditions>,
 }
 
 impl From<PutGrant> for Grant {
@@ -61,7 +30,6 @@ impl From<PutGrant> for Grant {
             principal: g.principal,
             verb: g.verb,
             resource: g.resource,
-            conditions: g.conditions,
         }
     }
 }
@@ -101,12 +69,9 @@ pub struct CanRequest {
     pub principal: Option<Principal>,
 }
 
-/// `conditions` has one entry per grant that allows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanResponse {
     pub allowed: bool,
-    #[serde(default)]
-    pub conditions: Vec<Conditions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

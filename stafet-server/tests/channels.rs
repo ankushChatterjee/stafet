@@ -266,15 +266,8 @@ async fn the_ranker_follows_a_channel_made_after_it_started_with_no_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_queue_channel_hands_each_open_task_to_whoever_claims_first() {
+async fn dispatch_is_gone_and_an_open_task_waits_for_its_offer() {
     let (s, orch) = setup().await;
-    agent_with(
-        &s,
-        "worker-2",
-        json!({"owner": "user:ada", "card": {"description": "worker-2"}, "takes_from": [],
-               "limits": {"concurrent": 1}}),
-    )
-    .await;
     set(
         &orch,
         "swarm/acme",
@@ -282,50 +275,52 @@ async fn a_queue_channel_hands_each_open_task_to_whoever_claims_first() {
     )
     .await;
     let ada = s.caller("user:ada").await;
-    for w in [WORKER, "agent:worker-2"] {
-        assert_eq!(join(&ada, "swarm/acme", w).await.status, 200);
+    assert_eq!(join(&ada, "swarm/acme", WORKER).await.status, 200);
+
+    // Every value is refused, with a way forward; nothing else changes.
+    for d in ["queue", "offers"] {
+        let r = set(&orch, "swarm/acme", json!({"dispatch": d})).await;
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(
+            r.body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("dispatch is gone"),
+            "{:?}",
+            r.body
+        );
+        assert!(
+            r.body["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("sessions")
+        );
     }
-    let open = |text: &str| {
-        let orch = orch.clone();
-        let body = json!({"channel": "swarm/acme", "text": text});
-        async move {
-            let r = orch.post("/tasks", &body).await;
-            assert_eq!(r.status, 201, "{:?}", r.body);
-            r.body["id"].as_str().unwrap().to_owned()
-        }
-    };
-    let first = open("first").await;
-    let second = open("second").await;
+    let r = orch.get("/channels/swarm/acme/settings").await;
+    assert_eq!(r.body["join"], "open", "a refused put changed nothing");
+    assert!(r.body.get("dispatch").is_none(), "{:?}", r.body);
+
+    // The one mode: nobody claims an open task until the ranker offers it,
+    // and the ranker is told nothing of a queue.
+    let body = json!({"channel": "swarm/acme", "text": "first"});
+    let r = orch.post("/tasks", &body).await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let id = r.body["id"].as_str().unwrap().to_owned();
     let worker = s.caller(WORKER).await;
-    let worker2 = s.caller("agent:worker-2").await;
-
-    // With offers (the default), nobody claims an open task until the
-    // ranker offers it.
     assert!(claim(&s, &worker, json!({})).await.is_none());
-
-    // As a queue, the first to ask takes the oldest; the next, the next.
-    let r = set(&orch, "swarm/acme", json!({"dispatch": "queue"})).await;
-    assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(r.body["dispatch"], "queue");
-    assert_eq!(r.body["join"], "open", "other settings stay");
-    let (t, _) = claim(&s, &worker2, json!({})).await.unwrap();
-    assert_eq!(t["id"], first.as_str());
-    let (t, _) = claim(&s, &worker, json!({})).await.unwrap();
-    assert_eq!(t["id"], second.as_str());
-
-    // The ranker leaves a queue's tasks alone: told so, and refused.
-    let third = open("third").await;
     let ranker = s.caller("agent:ranker").await;
-    let r = ranker.get(&format!("/route/tasks/{third}")).await;
+    let r = ranker.get(&format!("/route/tasks/{id}")).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(r.body["queue"], true);
+    assert!(r.body.get("queue").is_none(), "{:?}", r.body);
     let r = ranker
         .put(
-            &format!("/route/tasks/{third}/offers/1"),
+            &format!("/route/tasks/{id}/offers/1"),
             &json!({"order": [{"agent": WORKER, "score": 0.9}], "other": 0.0, "by": "test"}),
         )
         .await;
-    assert_eq!(r.status, 409, "{:?}", r.body);
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let (t, _) = claim(&s, &worker, json!({})).await.unwrap();
+    assert_eq!(t["id"], id.as_str());
 }
 
 #[tokio::test(flavor = "multi_thread")]

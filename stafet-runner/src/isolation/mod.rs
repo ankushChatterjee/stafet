@@ -6,13 +6,27 @@ mod sandbox;
 
 use std::path::{Path, PathBuf};
 
-use stafet_proto::api::secrets::Isolation as Reported;
-
 use crate::{
     config::{IsolationConfig, Network},
     error::{Error, Result},
     supervisor::Launch,
 };
+
+/// How an agent is kept apart from its runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    None,
+    Container,
+    Sandbox,
+}
+
+impl Kind {
+    /// Whether a proxied credential may sit beside the agent without the
+    /// credential's own `allow_unisolated`.
+    pub fn is_isolated(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
 
 pub use container::Container;
 pub use sandbox::Sandbox;
@@ -33,8 +47,8 @@ pub struct Places {
 }
 
 pub trait Isolation: Send + Sync {
-    /// What the runner reports to the board when asking for a secret.
-    fn kind(&self) -> Reported;
+    /// How far the agent is kept from the runner.
+    fn kind(&self) -> Kind;
 
     /// Whether the agent must reach the board through the runner's relay
     /// because it may not connect out itself.
@@ -51,8 +65,8 @@ pub trait Isolation: Send + Sync {
 pub struct NoIsolation;
 
 impl Isolation for NoIsolation {
-    fn kind(&self) -> Reported {
-        Reported::None
+    fn kind(&self) -> Kind {
+        Kind::None
     }
 
     fn needs_relay(&self) -> bool {

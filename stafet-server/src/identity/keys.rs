@@ -27,7 +27,8 @@ const MAX_API_KEY_TTL: u64 = 365 * 24 * 3600;
 const MIN_TTL: u64 = 60;
 
 /// Whether `caller` may make tokens for `p`: an admin for anyone, a person
-/// for themself, and whoever manages an agent or is (in) its owner.
+/// for themself, whoever manages a service account, and whoever manages an
+/// agent or is (in) its owner.
 async fn may_manage(conn: &mut PgConnection, caller: &Caller, p: &Principal) -> Result<bool> {
     if caller.is_admin() {
         return Ok(true);
@@ -37,6 +38,7 @@ async fn may_manage(conn: &mut PgConnection, caller: &Caller, p: &Principal) -> 
     }
     match p.kind() {
         PrincipalKind::User => Ok(*p == caller.principal),
+        PrincipalKind::Svc => Ok(caller.can(Verb::Manage, &Resource::svc(p)?)),
         PrincipalKind::Agent => {
             if caller.can(Verb::Manage, &Resource::agent(p)?) {
                 return Ok(true);
@@ -56,7 +58,8 @@ fn ttl(ttl: u64, max: u64) -> Result<u64> {
     }
 }
 
-/// `POST /invites`: for a person, agent or runner that has nothing yet.
+/// `POST /invites`: for a person, an agent or a service account that has
+/// nothing yet.
 pub(super) async fn invite(
     State(ctx): State<Ctx>,
     caller: Caller,
@@ -67,7 +70,13 @@ pub(super) async fn invite(
     let mut tx = ctx.begin_for([&p], []).await?;
     let allowed = match p.kind() {
         PrincipalKind::Agent => may_manage(&mut tx, &caller, &p).await?,
-        PrincipalKind::User | PrincipalKind::Runner => caller.is_admin(),
+        PrincipalKind::Svc => {
+            if !super::accounts::exists(&mut tx, &p).await? {
+                return Err(Error::not_found(format!("no service account {p}")));
+            }
+            may_manage(&mut tx, &caller, &p).await?
+        }
+        PrincipalKind::User => caller.is_admin(),
         _ => return Err(Error::invalid(format!("{p} cannot sign in"))),
     };
     if !allowed {
@@ -93,11 +102,10 @@ pub(super) async fn invite(
     Ok((StatusCode::CREATED, Json(answer)).into_response())
 }
 
-/// A key, an enrolled runner, or a provider's identity.
+/// A key, or a provider's identity.
 async fn has_something(conn: &mut PgConnection, p: &Principal) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "select exists (select 1 from principal_keys where principal = $1)
-             or exists (select 1 from runners where name = $1)
              or exists (select 1 from identities where principal = $1)",
     )
     .bind(p.to_string())

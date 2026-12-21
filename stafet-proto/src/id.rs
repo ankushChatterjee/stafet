@@ -15,16 +15,19 @@ pub enum IdKind {
     ApiKey,
     Invite,
     Challenge,
+    /// A runner's session.
+    Session,
 }
 
 impl IdKind {
-    pub const ALL: [IdKind; 6] = [
+    pub const ALL: [IdKind; 7] = [
         Self::Message,
         Self::Event,
         Self::File,
         Self::ApiKey,
         Self::Invite,
         Self::Challenge,
+        Self::Session,
     ];
 
     pub fn prefix(self) -> &'static str {
@@ -35,6 +38,7 @@ impl IdKind {
             Self::ApiKey => "key",
             Self::Invite => "inv",
             Self::Challenge => "chl",
+            Self::Session => "ses",
         }
     }
 }
@@ -88,6 +92,13 @@ impl Id {
     pub fn uuid(&self) -> Uuid {
         self.uuid
     }
+}
+
+/// A `via` read leniently: a session's ID, or `None` for anything else, so
+/// a row written before sessions (`runner:mbp`) still reads.
+pub fn lenient_session<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Id>, D::Error> {
+    let s: Option<String> = serde::Deserialize::deserialize(d)?;
+    Ok(s.and_then(|s| Id::parse_as(IdKind::Session, &s).ok()))
 }
 
 impl fmt::Display for Id {

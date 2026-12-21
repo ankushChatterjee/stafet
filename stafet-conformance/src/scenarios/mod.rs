@@ -10,6 +10,7 @@ mod hostile;
 mod log;
 mod names;
 mod tasks;
+mod versions;
 
 use crate::Scenario;
 
@@ -23,5 +24,6 @@ pub(crate) fn all() -> Vec<Scenario> {
     v.extend(access::all());
     v.extend(hostile::all());
     v.extend(names::all());
+    v.extend(versions::all());
     v
 }

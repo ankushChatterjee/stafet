@@ -3,6 +3,7 @@
 //! Request bodies and queries carry `deny_unknown_fields`; responses do not.
 
 pub mod access;
+pub mod credentials;
 pub mod directory;
 pub mod edges;
 pub mod identity;
@@ -10,7 +11,6 @@ pub mod log;
 pub mod meta;
 pub mod route;
 pub mod routes;
-pub mod secrets;
 pub mod tasks;
 
 /// A string that must not be shown: a secret's value, a token. Its `Debug`

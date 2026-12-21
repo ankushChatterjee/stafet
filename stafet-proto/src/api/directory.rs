@@ -27,3 +27,35 @@ pub struct PutAgent {
 pub struct Agents {
     pub agents: Vec<Agent>,
 }
+
+/// One applied version of an agent's declaration. [`AgentVersions`] lists
+/// them newest first; the declaration of the current one is
+/// `GET /agents/{name}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentVersion {
+    pub version: u64,
+    /// `sha256:` and 64 hex digits over the canonical declaration.
+    pub digest: String,
+    pub by: Principal,
+    pub at: crate::Timestamp,
+    /// Set when this version is a rollback: the version whose declaration
+    /// it copied back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back_to: Option<u64>,
+}
+
+/// `GET /agent-versions/{name}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentVersions {
+    pub versions: Vec<AgentVersion>,
+}
+
+/// `POST /agent-rollbacks/{name}`: applies an earlier declaration again
+/// as a new version.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackAgent {
+    /// The version to copy back. Left out: the one before the current.
+    #[serde(default)]
+    pub to: Option<u64>,
+}

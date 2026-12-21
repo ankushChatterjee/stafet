@@ -48,10 +48,11 @@ impl Policy {
                 coalesce((
                     select jsonb_agg(jsonb_build_object(
                         'principal', g.principal, 'verb', g.verb,
-                        'resource', g.resource, 'conditions', g.conditions))
+                        'resource', g.resource))
                     from grants g
-                    where g.principal = $1 or g.principal = 'everyone'
-                       or g.principal in (select 'team:' || team from team_members where member = $1)
+                    where g.verb not in ('host', 'use') and g.resource not like 'secret:%'
+                       and (g.principal = $1 or g.principal = 'everyone'
+                       or g.principal in (select 'team:' || team from team_members where member = $1))
                 ), '[]') as grants",
         )
         .bind(principal.to_string())
@@ -104,10 +105,7 @@ impl Policy {
             return Decision::default();
         }
         if self.is_admin() && verb != Verb::Instruct {
-            return Decision {
-                allowed: true,
-                conditions: vec![],
-            };
+            return Decision { allowed: true };
         }
         core::decide(
             &self.grants,
@@ -182,7 +180,6 @@ mod tests {
             principal: agent.clone(),
             verb: Verb::Manage,
             resource: "channel:web".parse().unwrap(),
-            conditions: None,
         }];
         let admin = vec!["team:admin".parse().unwrap()];
         let web: Resource = "channel:web".parse().unwrap();

@@ -1,15 +1,46 @@
 # 13 The runner
 
 `stafet runner start` turns claimed tasks into processes on one machine, and
-watches them. It knows nothing of routing, models or harnesses. The code is
+watches them. It runs **as the account that is signed in** (a person's login,
+or a service account's key, API key or workload token) and has no identity
+of its own. It knows nothing of routing, models or harnesses. The code is
 `stafet-runner`; it talks to the board only through `stafet-client`.
+
+## The session
+
+On start the runner opens a session with `POST /sessions`: the account it runs
+as, the agents of its config, its slots, and labels (`host` is the machine's
+name, plus the config's `labels`). Every claim names the session, and the
+server lets it claim only for agents its account owns, or manages as a
+service account. The session is kept alive by the claim polls and lease
+renewals themselves; the server marks it ended after 120 seconds without
+either, and it comes back if the runner does. On stop the runner ends it. If
+the server says `session_ended` the runner opens a new one and goes on. An
+attempt token's `via` is the session's ID, which is what the audit and the
+thread show for work done through it.
+
+**Capacity.** An agent holds as many tasks at once as the slots of the live
+sessions that run it, so more runners, or more `slots`, for the same agent
+are more workers of one agent ([06](06_handoff.md#capacity)). A session that
+lists several agents counts its slots in full toward each of them; one slot
+takes whichever claim comes first, and the board's check under the agent's
+lock keeps each agent within its own limit. `stafet agent list` shows the
+total.
+
+**An attempt runs on the declaration it was claimed with.** The claim's
+answer carries the agent as declared at that moment (with its `version` and
+`digest`, recorded on the task's `holder` too), and the runner starts the
+package, command, credential names and limits from that answer alone. It never asks
+the board for the agent again, so a version applied while the attempt runs
+(or a rollback) changes the next claim, not this one. This is tested
+(`tests/attempts.rs`).
 
 ## One slot
 
 ```
-claim (long-poll) → fetch the package → workspace → secrets and proxy
+claim (long-poll) → fetch the package → workspace → credentials and proxy
   → start the command → renew while it lives and makes progress
-  → check → settle → report secret uses, remove the workspace
+  → check → settle → flush the audit, remove the workspace
 ```
 
 Every step that fails settles the task with a reason. Nothing is left to the
@@ -21,7 +52,7 @@ claiming for the runner's `agents` with `claim_wait` seconds of long-poll.
 | `PackageSource` | the agent's folder at its pin | `dir`, `git` (checked against commit and SHA-256) |
 | `Workspace` | where it works | `none` (an empty folder), `worktree`, `dir` |
 | `Isolation` | what it can reach on the machine | `none`, `sandbox` (Seatbelt on macOS, bubblewrap on Linux), `container` (Docker or Podman) |
-| `SecretSource` | where a runner-local value comes from | `env`, `file`, `command` (so Vault is `vault kv get …`) |
+| `ValueSource` | where a credential's value comes from | `env`, `file`, `command` (so Vault is `vault kv get …`) |
 | `Spend` | what the attempt has spent, sent with each renewal | `SpendFile`: a number in `$HOME/.stafet-spend` |
 
 `git` fetches the one commit into `packages/<sha256>` under the work folder,
@@ -30,9 +61,15 @@ then moves it into place. `dir` looks in configured folders and checks the
 hash only. `worktree` is `git worktree add --detach` from a repo named in the
 config; it is removed after the attempt.
 
-Every secret is released by the board, signed with the runner's key for this
-task and epoch. A runner-local source then replaces the value; the board's
-release still decides whether the agent may have it.
+The board holds no value. Each credential is read by the runner from its
+`source` when an attempt starts ([07](07_secrets.md)): the union of the
+agent's `run.secrets` and the names its channel needs. A name the runner does
+not hold for the agent fails the attempt with a message naming it, never a
+value. Before any claim the runner checks the current declaration of each
+agent it runs and refuses to start if one names a credential it cannot fill.
+At session open it states the names held per agent. What the agent is shown
+(`STAFET_BRIEF`) starts with the channel's description and its needs, each with
+how to reach it (`STAFET_PROXY_<NAME>` or `<NAME>`).
 
 `harness: x` becomes `[<this binary>, "acp", "x"]` in `agent_command`, and
 nowhere else.
@@ -100,13 +137,16 @@ It is bounded: the root whole, then the newest replies whose text fits in
 256 KB. When some are left out, one line says how many and how to read
 them. The runner reads the thread page by page and keeps no more than that.
 
-## The secret proxy
+## The credential proxy
 
-One per attempt with kept secrets, on `127.0.0.1` and a random port. Each
-secret gets its own random password; the agent gets
+One per attempt with proxied credentials, on `127.0.0.1` and a random port. Each
+credential gets its own random password; the agent gets
 `STAFET_PROXY_<NAME>=http://127.0.0.1:<port>/<password>` and sends
 `<that>/<host>/<path>`. It takes plain HTTP, adds the credential, and sends
-HTTPS to a host the grant allows.
+HTTPS to a host the credential's limits allow, for an agent it serves,
+  **only while the claim is live**: the proxy's gate is opened for a lease,
+  extended by each accepted renewal, and shut at once when a renewal is
+  refused or the attempt ends (403, "the claim has ended").
 
 - Host, method and path are checked before anything is sent. Refused: a
   request in absolute form, a `Host` that is missing, repeated or not the
@@ -125,15 +165,17 @@ HTTPS to a host the grant allows.
   in base64 at each of its three alignments, in hex and percent-encoded.
   Responses are asked for uncompressed, and one that comes back with a
   `Content-Encoding` is refused with 502.
-- Each request is reported for the audit with each renewal, and the rest
-  when the attempt ends: method, host, path, status, time. A runner killed
-  mid-attempt loses at most a third of a lease of them. Between two reports
-  the proxy lists at most 1,000 per secret and counts the rest, and the
-  count reaches the audit as `uses_skipped`.
+- Each request, allowed or refused, is handed to the runner's `Audit`
+  before it is forwarded, and sent to `POST /credentials/uses` in batches off
+  the proxy's path: every 2 seconds or 500 entries, one report per session,
+  and a flush when the attempt ends. Failures are retried in order. Entries
+  are lost if the runner dies with some unsent, or past a queue of 10,000
+  (newest dropped, logged as a count). A request that names no credential is
+  nobody's use and is not reported. The name, never the value, is reported.
 
 ## Isolation
 
-A kept secret needs `sandbox` or `container`, unless its owner waived it. The
+A proxied credential needs `sandbox` or `container`, unless its entry sets `allow_unisolated: true`. The
 attempt sees its workspace, its home and its package (read only).
 
 The sandbox's network is one of two policies:
@@ -144,14 +186,14 @@ The sandbox's network is one of two policies:
 - `open`: any network, as the user.
 
 On macOS the sandbox is a Seatbelt profile run with `sandbox-exec`. The tests
-run it for real: the agent cannot read the state folder or its key, the
+run it for real: the agent cannot read the state folder, the
 user's home, or write outside its workspace and home; it cannot list
 processes; it connects only to the ports it is given.
 
 Seatbelt does not stop a process from reading another process's start-up
 environment through `sysctl(KERN_PROCARGS2)` when both run as the same user.
 So a value given to another of the user's processes in its environment can be
-read. Keep runner-local secrets in `file` or `command` sources, not `env`, and
+read. Keep credentials in `file` or `command` sources, not `env`, and
 run the runner as its own user where that matters.
 
 On Linux the sandbox is `bwrap` with `open` network only; `board` is refused
@@ -169,15 +211,20 @@ fake `docker`; it has not run against a real daemon.
 `runner.yaml` is read strictly: an unknown field is an error.
 
 ```yaml
-name: runner:mac-mini
-url: https://stafet.example.com
-agents: [agent:web/fixer]
-state_dir: /var/lib/stafet-runner   # its key; the agent never sees it
+agents: [agent:web/fixer]           # each owned by the account it runs as
+labels: { zone: eu }                # shown on its session; `host` is added
+state_dir: /var/lib/stafet-runner   # its records; the agent never sees it
 work_dir: /var/tmp/stafet-work
 slots: 2
 isolation: { kind: sandbox, network: board }
-secrets:
-  GITHUB_TOKEN: { command: [vault, kv, get, -field=token, kv/github] }
+credentials:
+  GITHUB_TOKEN:
+    source: { command: [vault, kv, get, -field=token, kv/github] }
+    agents: [agent:web/fixer]       # omitted: all of this runner's
+    hosts: [api.github.com]
+    methods: [GET]
+    paths: [/repos/acme]
+    # expose: true                  # the agent gets the value, not a proxy
 env: [SSL_CERT_FILE]
 timing: { claim_wait: 30, stall: 900, kill_grace: 10, drain: 60 }
 proxy: { ca_files: [/etc/ssl/private-ca.pem], resolve: { api.internal: "10.0.0.5:443" } }
@@ -188,10 +235,11 @@ harnesses: { my-agent: [my-agent, --acp] }
 built-in replaces it. An agent picks one with `harness:`.
 
 `proxy` is for an API behind a private CA or off DNS: further CAs the
-proxy trusts, and fixed addresses for host names. The grant still decides
-which hosts a secret may go to.
+proxy trusts, and fixed addresses for host names. The credential's `hosts`
+still decide where it may go.
 
-The runner's key, ML-DSA-65, is `runner.key` in the state folder, mode 0600.
-It signs the login challenge and each secret release. `agent.yaml` is read by
+`name:` and `url:` are gone: the runner uses the login's server and account
+(`stafet login`, or `stafet service-account login` on a machine with no
+person). `stafet runner init NAME --agent AGENT` writes the file. `agent.yaml` is read by
 `AgentFile`, which also makes the `PUT /agents` body and, from git, the
 package pin.

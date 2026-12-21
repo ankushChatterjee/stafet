@@ -1,4 +1,4 @@
-//! Where a runner-local value comes from: its own environment, a file, or
+//! Where a credential's value comes from: its own environment, a file, or
 //! a command's output (so Vault is `[vault, kv, get, …]`).
 
 use std::{path::PathBuf, process::Stdio};
@@ -7,11 +7,11 @@ use stafet_client::credential::BoxFuture;
 use stafet_proto::api::Redacted;
 
 use crate::{
-    config::SecretConfig,
+    config::CredentialSource,
     error::{Error, Result},
 };
 
-pub trait SecretSource: Send + Sync {
+pub trait ValueSource: Send + Sync {
     fn get<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Redacted>>;
 }
 
@@ -21,12 +21,12 @@ pub trait SecretSource: Send + Sync {
 #[derive(Debug)]
 pub struct EnvSource(pub String);
 
-impl SecretSource for EnvSource {
+impl ValueSource for EnvSource {
     fn get<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Redacted>> {
         Box::pin(async move {
             std::env::var(&self.0)
                 .map(Redacted::new)
-                .map_err(|_| Error::secret(name, format!("{} is not set", self.0)))
+                .map_err(|_| Error::credential(name, format!("{} is not set", self.0)))
         })
     }
 }
@@ -34,12 +34,12 @@ impl SecretSource for EnvSource {
 #[derive(Debug)]
 pub struct FileSource(pub PathBuf);
 
-impl SecretSource for FileSource {
+impl ValueSource for FileSource {
     fn get<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Redacted>> {
         Box::pin(async move {
             let v = tokio::fs::read_to_string(&self.0)
                 .await
-                .map_err(|e| Error::secret(name, format!("{}: {e}", self.0.display())))?;
+                .map_err(|e| Error::credential(name, format!("{}: {e}", self.0.display())))?;
             Ok(Redacted::new(v.trim_end_matches(['\n', '\r'])))
         })
     }
@@ -50,38 +50,38 @@ impl SecretSource for FileSource {
 #[derive(Debug)]
 pub struct CommandSource(pub Vec<String>);
 
-impl SecretSource for CommandSource {
+impl ValueSource for CommandSource {
     fn get<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Redacted>> {
         Box::pin(async move {
             let (prog, args) = self
                 .0
                 .split_first()
-                .ok_or_else(|| Error::secret(name, "empty command"))?;
+                .ok_or_else(|| Error::credential(name, "empty command"))?;
             let out = tokio::process::Command::new(prog)
                 .args(args)
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .output()
                 .await
-                .map_err(|e| Error::secret(name, format!("{prog}: {e}")))?;
+                .map_err(|e| Error::credential(name, format!("{prog}: {e}")))?;
             if !out.status.success() {
-                return Err(Error::secret(
+                return Err(Error::credential(
                     name,
                     format!("{prog} failed: {}", out.status),
                 ));
             }
             let v = String::from_utf8(out.stdout)
-                .map_err(|_| Error::secret(name, "the value is not UTF-8"))?;
+                .map_err(|_| Error::credential(name, "the value is not UTF-8"))?;
             Ok(Redacted::new(v.trim_end_matches(['\n', '\r'])))
         })
     }
 }
 
-pub fn from_config(c: &SecretConfig) -> Box<dyn SecretSource> {
+pub fn from_config(c: &CredentialSource) -> Box<dyn ValueSource> {
     match c {
-        SecretConfig::Env { env } => Box::new(EnvSource(env.clone())),
-        SecretConfig::File { file } => Box::new(FileSource(file.clone())),
-        SecretConfig::Command { command } => Box::new(CommandSource(command.clone())),
+        CredentialSource::Env(env) => Box::new(EnvSource(env.clone())),
+        CredentialSource::File(file) => Box::new(FileSource(file.clone())),
+        CredentialSource::Command(command) => Box::new(CommandSource(command.clone())),
     }
 }
 

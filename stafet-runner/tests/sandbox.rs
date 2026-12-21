@@ -15,7 +15,6 @@ use std::{
 
 use common::*;
 use serde_json::json;
-use stafet_crypto::mldsa::SigningKey;
 use stafet_runner::{
     Ended,
     config::Network,
@@ -53,7 +52,7 @@ fn fixture() -> Fixture {
         d
     };
     let (state, ws, pkg, home) = (p("state"), p("work"), p("package"), p("attempt/home"));
-    let secret_file = state.join("runner.key");
+    let secret_file = state.join("canary");
     std::fs::write(&secret_file, "ml-dsa-65.seed.not-for-agents").unwrap();
     std::fs::write(pkg.join("AGENT.md"), "instructions").unwrap();
     let (allowed, other) = (listener(), listener());
@@ -106,7 +105,7 @@ async fn refused(f: &Fixture, script: &str) {
 }
 
 #[tokio::test]
-async fn the_runners_state_and_key_are_out_of_reach() {
+async fn the_runners_state_is_out_of_reach() {
     let f = fixture();
     refused(&f, &format!("cat {}", f.secret_file.display())).await;
     refused(&f, &format!("ls {}", f.places.state_dir.display())).await;
@@ -166,23 +165,21 @@ async fn it_cannot_list_other_processes() {
 /// and its kept secret through the proxy, and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attempt_reaches_its_board_and_proxy_and_nothing_else() {
-    let key = SigningKey::generate().unwrap();
-    let board = Board::start(&key).await;
+    let board = Board::start().await;
     let (up_addr, cert, seen) = upstream::upstream();
-    board.add_secret(
+    let dirs = Dirs::new();
+    let cred = dirs.credential(
         "GH",
         upstream::SECRET,
-        json!({"hosts": ["api.example.com"], "methods": ["GET"], "paths": ["/repos/acme"]}),
+        "    hosts: [api.example.com]\n    methods: [GET]\n    paths: [/repos/acme]\n",
     );
-    let dirs = Dirs::new();
-    let cfg = dirs.config(
-        &board.fake.url(),
-        &format!("{FAST}isolation: {{ kind: sandbox, network: board }}\n"),
-    );
+    let cfg = dirs.config(&format!(
+        "{FAST}isolation: {{ kind: sandbox, network: board }}\ncredentials:\n{cred}"
+    ));
     let mut p = stafet_runner::Parts::from_config(&cfg).unwrap();
     p.upstream =
         stafet_runner::upstream_client(&[cert], &[("api.example.com".into(), up_addr)]).unwrap();
-    let rt = runner(cfg, key, p);
+    let rt = runner(&board, cfg, p);
 
     let direct = board.fake.url();
     let script = format!(
@@ -190,14 +187,14 @@ async fn an_attempt_reaches_its_board_and_proxy_and_nothing_else() {
         curl -sf -m 3 -H "Authorization: Bearer $STAFET_TOKEN" "$STAFET_URL/v1/tasks/$STAFET_TASK" >/dev/null && echo board-ok
         curl -sf -m 3 "$STAFET_PROXY_GH/api.example.com/repos/acme/echo"; echo
         if curl -sf -m 3 "{direct}/v1/tasks/$STAFET_TASK" >/dev/null; then echo direct-reached; fi
-        if cat "$HOME/../../../state/runner.key" 2>/dev/null; then echo key-read; fi
+        if cat "$HOME/../../../state/canary" 2>/dev/null; then echo key-read; fi
         echo end"#
     );
     let cmd = sh(&script);
     let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
     board.push(
         task_json(&new_id(), 30, None),
-        agent_json(&refs, json!([{"name": "GH"}])),
+        agent_json(&refs, json!(["GH"])),
     );
     assert_eq!(run_one(&rt).await, Ended::Completed);
     let out = board.settled()[0].1["text"].as_str().unwrap().to_owned();
@@ -210,5 +207,5 @@ async fn an_attempt_reaches_its_board_and_proxy_and_nothing_else() {
     assert_eq!(seen.lock().unwrap().len(), 1);
     let uses = board.uses();
     assert_eq!(uses.len(), 1);
-    assert_eq!(uses[0].1["uses"][0]["path"], "/repos/acme/echo");
+    assert_eq!(uses[0]["path"], "/repos/acme/echo");
 }

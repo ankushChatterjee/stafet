@@ -40,8 +40,13 @@ pub struct Candidate {
     #[serde(default)]
     pub wants: Vec<Want>,
     pub online: bool,
-    /// At its limit of claims.
+    /// Its live claims have reached its capacity (the slots of its live
+    /// sessions), or its `limits.concurrent` cap when it sets one.
     pub busy: bool,
+    /// The slots of the live sessions that run it: how many claims it
+    /// can hold at once. 0 when no session does.
+    #[serde(default)]
+    pub capacity: u32,
     /// What it is working on: its profile for posts.
     #[serde(default)]
     pub holds: Vec<Held>,
@@ -65,10 +70,6 @@ pub struct TaskRoute {
     /// it is the one named when the task names one. Empty unless the task
     /// is ready or waiting.
     pub candidates: Vec<Candidate>,
-    /// Its channel hands open tasks out as a queue: the ranker writes no
-    /// offers for it.
-    #[serde(default)]
-    pub queue: bool,
 }
 
 /// `GET /route/posts/{id}`: a message and who may read it.

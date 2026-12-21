@@ -13,24 +13,21 @@ pub fn may_start_thread(posters: &[Principal], who: &Principal, teams: &[Princip
 pub struct Joiner {
     /// Manages the channel.
     pub manages_channel: bool,
-    /// Is of the agent's owner, manages the agent, or is a runner that may
-    /// host it.
+    /// Is of the agent's owner, or manages the agent.
     pub speaks_for_agent: bool,
 }
 
 /// Whether the join goes ahead. Joining gives the agent the channel's
 /// posts and its posters' instructions, so the agent's side must agree
-/// (its owner, or a runner that may host it), and the channel's side must
+/// (its owner), and the channel's side must
 /// too: its manager, or an open channel.
 pub fn may_join(policy: JoinPolicy, j: Joiner) -> Result<(), &'static str> {
     if !j.speaks_for_agent && !j.manages_channel {
-        return Err(
-            "only the agent's owner, a runner that may host it, or the channel's manager joins it",
-        );
+        return Err("only the agent's owner or the channel's manager joins it");
     }
     if !j.speaks_for_agent {
         // A manager may not volunteer someone else's agent.
-        return Err("the agent's owner, or a runner that may host it, joins it");
+        return Err("the agent's owner joins it");
     }
     if policy == JoinPolicy::Closed && !j.manages_channel {
         return Err("the channel is closed to joins: its manager joins agents");

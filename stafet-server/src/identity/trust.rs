@@ -1,4 +1,4 @@
-//! Trust rules: which workload tokens are which agent. A rule names an
+//! Trust rules: which workload tokens are which service account. A rule names an
 //! issuer and an audience exactly, a subject exactly or by a prefix that
 //! ends at a separator, and claims that must be equal, type and all.
 
@@ -74,8 +74,10 @@ fn check(name: &str, r: &PutTrustRule) -> Result<()> {
         ))
         .with_hint("`repo:acme/web:*`, not `repo:acme/web*`"));
     }
-    if !r.principal.is_agent() {
-        return Err(Error::invalid("a trust rule maps a workload to an agent"));
+    if r.principal.kind() != stafet_proto::PrincipalKind::Svc {
+        return Err(Error::invalid(
+            "a trust rule maps a workload to a service account (svc:NAME)",
+        ));
     }
     Ok(())
 }
@@ -123,6 +125,12 @@ pub(super) async fn put(
     check(&name, &w.body)?;
     let r = w.body;
     let mut tx = ctx.begin_for([&r.principal], []).await?;
+    if !super::accounts::exists(&mut tx, &r.principal).await? {
+        return Err(Error::not_found(format!(
+            "no service account {}",
+            r.principal
+        )));
+    }
     if let Some(res) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(res);
     }
@@ -215,7 +223,7 @@ mod tests {
             audience: "stafet".into(),
             subject: subject.into(),
             claims: Default::default(),
-            principal: Principal::agent("ci").unwrap(),
+            principal: Principal::svc("ci").unwrap(),
         }
     }
 

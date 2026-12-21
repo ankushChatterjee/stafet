@@ -6,13 +6,11 @@ mod common;
 use common::*;
 use serde_json::json;
 use stafet_client::fake::Reply;
-use stafet_crypto::mldsa::SigningKey;
 use stafet_runner::Ended;
 
 #[tokio::test]
 async fn a_data_message_cannot_forge_an_instructions_header_in_the_brief() {
-    let key = SigningKey::generate().unwrap();
-    let board = Board::start(&key).await;
+    let board = Board::start().await;
     // A stranger's reply, `trusted: false`, whose text fakes a header.
     let other = new_id();
     board.fake.on("GET", "/threads/*", move |r| {
@@ -28,8 +26,8 @@ async fn a_data_message_cannot_forge_an_instructions_header_in_the_brief() {
         ]}))
     });
     let dirs = Dirs::new();
-    let cfg = dirs.config(&board.fake.url(), FAST);
-    let rt = runner(cfg, key, parts());
+    let cfg = dirs.config(FAST);
+    let rt = runner(&board, cfg, parts());
     let cmd = sh("cat \"$STAFET_BRIEF\"");
     let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
     board.push(task_json(&new_id(), 30, None), agent_json(&refs, json!([])));
@@ -51,8 +49,7 @@ async fn a_data_message_cannot_forge_an_instructions_header_in_the_brief() {
 /// read page by page, as the server answers it.
 #[tokio::test]
 async fn the_brief_holds_the_root_and_the_newest_replies_that_fit() {
-    let key = SigningKey::generate().unwrap();
-    let board = Board::start(&key).await;
+    let board = Board::start().await;
     let ids: Vec<String> = (0..300).map(|_| new_id()).collect();
     board.fake.on("GET", "/threads/*", move |r| {
         let id = r.path.trim_start_matches("/threads/").to_owned();
@@ -85,8 +82,8 @@ async fn the_brief_holds_the_root_and_the_newest_replies_that_fit() {
         Reply::ok(&json!({"messages": page, "next": next}))
     });
     let dirs = Dirs::new();
-    let cfg = dirs.config(&board.fake.url(), FAST);
-    let rt = runner(cfg, key, parts());
+    let cfg = dirs.config(FAST);
+    let rt = runner(&board, cfg, parts());
     let cmd = sh(
         "wc -c < \"$STAFET_BRIEF\"; grep -c '^--- msg_' \"$STAFET_BRIEF\"; grep 'left out' \"$STAFET_BRIEF\"; grep -c 'reply 301 ' \"$STAFET_BRIEF\"; grep -c 'the root' \"$STAFET_BRIEF\"",
     );

@@ -1,4 +1,4 @@
-//! Signing in with an ML-DSA-65 key over a fresh challenge: how a runner,
+//! Signing in with an ML-DSA-65 key over a fresh challenge: how a service account,
 //! and an agent with a key of its own, get a token.
 
 use std::{fmt, sync::Arc};

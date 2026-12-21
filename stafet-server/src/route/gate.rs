@@ -113,7 +113,8 @@ async fn candidate(conn: &mut PgConnection, a: Agent, trusts: bool) -> Result<Ca
     Ok(Candidate {
         trusts,
         about: about(&a),
-        busy: a.claimed >= a.limits.concurrent,
+        busy: stafet_core::capacity::is_busy(a.claimed, a.capacity, a.limits.concurrent),
+        capacity: a.capacity,
         online: a.online,
         wants: a.wants,
         holds,
@@ -128,7 +129,18 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
     }
     let author = Policy::load(conn, &t.owner).await?;
     let mut out = Vec::new();
-    for a in directory::list(conn).await? {
+    let all = directory::list(conn).await?;
+    // An agent none of whose live sessions can fill the channel's needs is
+    // not available for the task, though the claim checks it again.
+    let needs = log::settings(conn, &t.channel).await?.needs;
+    let fillers = if needs.is_empty() {
+        None
+    } else {
+        let names: Vec<String> = all.iter().map(|a| a.name.to_string()).collect();
+        let wanted: Vec<&str> = needs.iter().map(|n| n.name.as_str()).collect();
+        Some(crate::sessions::fillers(conn, &names, &wanted).await?)
+    };
+    for a in all {
         let name = a.name.clone();
         if !name.is_named_agent() || t.tried.contains(&name) {
             continue;
@@ -142,7 +154,14 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
         if !reads(conn, &name, &t.channel).await? {
             continue;
         }
-        out.push(candidate(conn, a, true).await?);
+        let mut c = candidate(conn, a, true).await?;
+        if fillers
+            .as_ref()
+            .is_some_and(|f| !f.contains(&name.to_string()))
+        {
+            c.online = false;
+        }
+        out.push(c);
     }
     Ok(out)
 }
@@ -224,13 +243,11 @@ pub(super) async fn task_route(
     .fetch_one(&mut *conn)
     .await?;
     let candidates = task_candidates(&mut conn, &t).await?;
-    let queue = super::offers::queue(&mut conn, &t.channel).await?;
     Ok(Json(TaskRoute {
         text: m.text,
         labels: m.labels,
         offered,
         candidates,
-        queue,
         task: t,
     }))
 }

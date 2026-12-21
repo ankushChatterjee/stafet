@@ -58,7 +58,8 @@ fn actor(caller: &Caller, t: &Task) -> core::Actor {
             || caller.can_on_channel(Verb::Manage, &t.channel));
     core::Actor {
         principal: caller.principal.clone(),
-        via: caller.via.clone(),
+        account: None,
+        via: caller.via,
         attempt,
         manages,
     }
@@ -217,6 +218,7 @@ pub(super) async fn act(
         Some(actor(&caller, &before)),
         shared.settings.lease_secs,
         new_needs.as_deref(),
+        None,
     )
     .await?;
     if let Command::Assign { to, .. } = &cmd {
@@ -307,6 +309,10 @@ pub(super) async fn act(
             let lease_until = h.lease_until;
             let secs = shared.settings.lease_secs + TOKEN_GRACE;
             tokens::extend(&mut tx, caller.token_id, secs).await?;
+            // A renewal is a sighting of the session it runs through.
+            if let Some(session) = caller.via {
+                crate::sessions::touch(&mut tx, session).await?;
+            }
             tx.commit_with(StatusCode::OK, &RenewResponse { lease_until })
                 .await
         }

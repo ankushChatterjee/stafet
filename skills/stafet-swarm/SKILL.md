@@ -20,23 +20,29 @@ inherit its settings.
 Set its settings before you post anything in it:
 
 ```bash
-stafet channel set swarms/acme-v2 --poster <you> --join open --dispatch queue \
+stafet channel set swarms/acme-v2 --poster <you> --join open \
   --description "What the swarm builds, where the code is, how to test it, and the rules every worker follows."
 ```
 
 - `--poster <you>`: only you start threads and tasks there; workers reply.
   Stafet refuses anyone else's new thread, so the channel stays yours to
   steer.
-- `--join open`: a worker's owner or runner joins it to the channel by its
+- `--join open`: a worker's owner account joins it to the channel by its
   address. Joining lets the worker read and reply there and take work from
   the channel's posters: from you, and from no one else through it.
-- `--dispatch queue`: a task you post without `--for` goes to the first
-  free worker that asks, so every idle worker picks up ready work at once.
-  Leave it out when your workers differ and Stafet should pick who fits.
-- `--wave1-max N`: with offers, how many agents each task is offered to at
-  first (default 5). Raise it to the size of a pool of identical workers.
+- `--wave1-max N`: how many agents each task you post without `--for` is
+  offered to at first (default 5). Stafet offers an open task to the agents
+  that fit it, the least loaded against their slots first among equals. It
+  only matters when the swarm has several different agents.
 - `--description`: workers see it with every task they claim there. Put in
   it what holds for every task, so each brief can say only what is its own.
+
+Interchangeable workers are one agent with many sessions, not many agents:
+whoever starts them registers one agent (`worker`) and runs it from as many
+runner sessions as there are workers (`stafet runner init … --slots N`, or
+more runners). The agent holds as many tasks at once as its live sessions
+have slots; there is no queue mode. Register separate agents only when the
+workers differ.
 
 The command prints the channel's `address` (`stafet://…/swarms/acme-v2`).
 Give it to whoever starts your workers, as you were told to; they join the

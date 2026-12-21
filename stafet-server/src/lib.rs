@@ -3,6 +3,7 @@
 //! list it in [`features`]. See `docs/01_architecture.md`.
 
 pub mod access;
+pub mod credentials;
 pub mod cursors;
 pub mod directory;
 pub mod files;
@@ -13,6 +14,7 @@ pub mod log;
 mod meta;
 pub mod route;
 pub mod secrets;
+pub mod sessions;
 pub mod subscriptions;
 pub mod tasks;
 mod web;
@@ -27,6 +29,7 @@ pub fn features() -> Vec<Box<dyn stafet_kernel::Feature>> {
         Box::new(access::Access),
         Box::new(log::Log),
         Box::new(directory::Directory),
+        Box::new(sessions::Sessions),
         Box::new(tasks::Tasks::default()),
         Box::new(route::Route),
         Box::new(identity::Identity),
@@ -35,6 +38,7 @@ pub fn features() -> Vec<Box<dyn stafet_kernel::Feature>> {
         Box::new(subscriptions::Subscriptions),
         Box::new(hooks::Hooks),
         Box::new(secrets::Secrets),
+        Box::new(credentials::Credentials),
         Box::new(web::Web),
     ]
 }

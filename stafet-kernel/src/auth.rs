@@ -14,12 +14,12 @@ use uuid::Uuid;
 
 use crate::{Ctx, Error, Result, access::Policy, log::Actor, sweep::BoxFuture};
 
-/// Who is calling. `via` is what it acts through (an agent through a
-/// runner); `attempt` is set for an attempt token, which covers one claim.
+/// Who is calling. `via` is the runner session it acts through (an agent
+/// through its account's session); `attempt` is set for an attempt token, which covers one claim.
 #[derive(Debug, Clone)]
 pub struct Caller {
     pub principal: Principal,
-    pub via: Option<Principal>,
+    pub via: Option<Id>,
     pub attempt: Option<Attempt>,
     /// The token's row, so the caller can revoke it.
     pub token_id: Uuid,
@@ -69,10 +69,12 @@ const LOAD: &str = "
         coalesce((
             select jsonb_agg(jsonb_build_object(
                 'principal', g.principal, 'verb', g.verb,
-                'resource', g.resource, 'conditions', g.conditions))
+                'resource', g.resource))
             from grants g
-            where g.principal = t.principal or g.principal = 'everyone'
-               or g.principal in (select 'team:' || team from team_members where member = t.principal)
+            -- `host` grants (pools) are unused since the identity rework.
+            where g.verb not in ('host', 'use') and g.resource not like 'secret:%'
+                       and (g.principal = t.principal or g.principal = 'everyone'
+               or g.principal in (select 'team:' || team from team_members where member = t.principal))
         ), '[]') as grants
     from tokens t
     where t.hash = $1 and t.kind = any($2) and t.revoked_at is null and t.expires_at > now()";
@@ -98,7 +100,7 @@ impl Caller {
         let principal: Principal = row.get::<String, _>("principal").parse().map_err(stored)?;
         let via = row
             .get::<Option<String>, _>("via")
-            .map(|v| v.parse())
+            .map(|v| Id::parse_as(IdKind::Session, &v))
             .transpose()
             .map_err(stored)?;
         let attempt = match (
@@ -135,7 +137,7 @@ impl Caller {
             policy: Arc::new(Policy::new(
                 stafet_core::Caller {
                     principal: principal.clone(),
-                    via: via.clone(),
+                    via,
                     attempt: attempt.as_ref().map(|a| (a.task, a.epoch)),
                 },
                 teams,
@@ -152,7 +154,7 @@ impl Caller {
     pub fn actor(&self) -> Actor {
         Actor {
             principal: self.principal.clone(),
-            via: self.via.clone(),
+            via: self.via,
         }
     }
 

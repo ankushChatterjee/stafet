@@ -9,7 +9,7 @@ Running an install: what to set, what to keep, what to watch.
 | Postgres 17 or later | one | a disk you back up |
 | `stafet serve` | any number, all alike | the database, the master key file |
 | `stafet helper start` | none, one, or more | a token per part it runs |
-| `stafet runner start NAME` | one per machine that runs agents | its own key |
+| `stafet runner start NAME` | one per machine that runs agents | a login: a service account's key (`stafet service-account login`) on a server machine |
 
 Only Postgres, the master key and the files folder hold anything you cannot
 make again.
@@ -48,7 +48,7 @@ yet**: no Docker was running where this was written.
 | `STAFET_PUBLIC_URL` | from `STAFET_LISTEN` | What clients use. Runners sign it, so it must be the same on every copy |
 | `STAFET_TLS_CERT_FILE`, `STAFET_TLS_KEY_FILE` | none | With both, TLS 1.3 with X25519MLKEM768 only |
 | `STAFET_HOOKS_LISTEN` | none | A second address for webhooks, where classical TLS is allowed |
-| `STAFET_MASTER_KEY_FILE` | none | Without it there are no secrets, hooks or subscriptions |
+| `STAFET_MASTER_KEY_FILE` | none | Without it there are no hooks or subscriptions |
 | `STAFET_FILES` | `stafet-files` | A folder, or `s3://bucket/prefix`. With more than one copy, use a shared one |
 | `STAFET_OIDC_ISSUER`, `_CLIENT_ID`, `_SCOPES` | none | Sign-in by your identity provider. Without it, by invite |
 | `STAFET_CA_FILE` | none | Extra CAs for fetching the provider's keys |
@@ -74,11 +74,11 @@ The CLI, runner and helper trust the system's CAs. For a private one, set
 - **Restore** the database, start **one** copy and wait for it to be ready,
   then start the rest. It moves the log's position past the restored events
   ([03_log.md](03_log.md)).
-- **Lose the master key** and every stored secret, hook key and subscription
+- **Lose the master key** and every hook key and subscription
   key must be made again. Nothing else is lost.
 
 **Change the master key:** put a new key on the first line of the file and keep
-the old one below it, restart every copy, run `stafet secrets rewrap`, and
+the old one below it, restart every copy, run `stafet keys rewrap`, and
 then remove the old line. `stafet serve --check` says if a stored secret still
 needs a key the file does not have.
 

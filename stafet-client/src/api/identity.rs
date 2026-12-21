@@ -3,8 +3,9 @@ use stafet_proto::{
     api::{
         identity::{
             ApiKeyCreated, ApiKeyRequest, ApiKeys as KeyList, Challenge, ChallengeRequest, Invite,
-            InviteRequest, Runner, RunnerRequest, Runners as RunnerList, TokenRequest,
-            TokenResponse, WhoAmI,
+            InviteRequest, OpenSession, PutServiceAccount, ServiceAccount,
+            ServiceAccounts as AccountList, Session, Sessions as SessionList, SessionsQuery,
+            TokenRequest, TokenResponse, WhoAmI,
         },
         routes,
     },
@@ -76,21 +77,52 @@ impl ApiKeys<'_> {
     }
 }
 
-/// Machines that run agents.
-pub struct Runners<'a>(pub(crate) &'a Client);
+/// Service accounts: admins make them, their managers run them.
+pub struct ServiceAccounts<'a>(pub(crate) &'a Client);
 
-impl Runners<'_> {
-    pub async fn register(&self, r: &RunnerRequest) -> Result<Runner> {
-        self.0.json(Call::post(routes::RUNNERS).json(r)?).await
+impl ServiceAccounts<'_> {
+    /// Makes one, or sets who manages it. `name` is the bare name.
+    pub async fn put(&self, name: &str, r: &PutServiceAccount) -> Result<ServiceAccount> {
+        let path = route(routes::SERVICE_ACCOUNT, &[name]);
+        self.0.json(Call::put(path).json(r)?).await
     }
 
-    pub async fn list(&self) -> Result<RunnerList> {
-        self.0.json(Call::get(routes::RUNNERS)).await
+    pub async fn get(&self, name: &str) -> Result<ServiceAccount> {
+        let path = route(routes::SERVICE_ACCOUNT, &[name]);
+        self.0.json(Call::get(path)).await
+    }
+
+    pub async fn list(&self) -> Result<AccountList> {
+        self.0.json(Call::get(routes::SERVICE_ACCOUNTS)).await
     }
 
     pub async fn delete(&self, name: &str) -> Result<()> {
-        self.0
-            .empty(Call::delete(route(routes::RUNNER, &[name])))
-            .await
+        let path = route(routes::SERVICE_ACCOUNT, &[name]);
+        self.0.empty(Call::delete(path)).await
+    }
+}
+
+/// A runner's sessions: opened by its account, kept alive by its claim
+/// polls and renewals.
+pub struct Sessions<'a>(pub(crate) &'a Client);
+
+impl Sessions<'_> {
+    pub async fn open(&self, r: &OpenSession) -> Result<Session> {
+        self.0.json(Call::post(routes::SESSIONS).json(r)?).await
+    }
+
+    pub async fn list(&self, q: &SessionsQuery) -> Result<SessionList> {
+        self.0.json(Call::get(routes::SESSIONS).query(q)?).await
+    }
+
+    pub async fn get(&self, id: &Id) -> Result<Session> {
+        let path = route(routes::SESSION, &[&id.to_string()]);
+        self.0.json(Call::get(path)).await
+    }
+
+    /// Ends it, and with it the attempt tokens held through it.
+    pub async fn end(&self, id: &Id) -> Result<()> {
+        let path = route(routes::SESSION, &[&id.to_string()]);
+        self.0.empty(Call::delete(path)).await
     }
 }

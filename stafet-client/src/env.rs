@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::{
     Client,
-    credential::{Credential, RefreshLogin, StaticToken},
+    credential::{Credential, KeyCredential, RefreshLogin, StaticToken},
     error::{Error, Result},
     profile::Profiles,
 };
@@ -44,11 +44,19 @@ impl Client {
                 p.url
             )));
         }
-        let cred: Arc<dyn Credential> = match (&p.refresh_token, &p.access_token) {
-            (Some(_), _) => Arc::new(RefreshLogin::new(profiles, name)),
-            (None, Some(t)) => Arc::new(StaticToken::from(t.clone())),
-            (None, None) => return Err(Error::config(format!("profile {name:?} holds no token"))),
-        };
+        let cred: Arc<dyn Credential> =
+            match (&p.key_file, &p.principal, &p.refresh_token, &p.access_token) {
+                (Some(file), Some(principal), _, _) => {
+                    let text = std::fs::read_to_string(file)
+                        .map_err(|e| Error::config(format!("key file {}: {e}", file.display())))?;
+                    let key = stafet_crypto::mldsa::SigningKey::from_stored(text.trim())
+                        .map_err(|e| Error::config(format!("key file {}: {e}", file.display())))?;
+                    Arc::new(KeyCredential::new(principal.clone(), key))
+                }
+                (_, _, Some(_), _) => Arc::new(RefreshLogin::new(profiles, name)),
+                (_, _, None, Some(t)) => Arc::new(StaticToken::from(t.clone())),
+                _ => return Err(Error::config(format!("profile {name:?} holds no token"))),
+            };
         Client::builder(p.url).shared_credential(cred).build()
     }
 }

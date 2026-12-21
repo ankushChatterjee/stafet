@@ -2,15 +2,16 @@
 //! its function in the group's file, and a line in `Command` and `run`.
 
 pub mod access;
+pub mod account;
 pub mod agent;
 pub mod bridges;
+pub mod credentials;
 pub mod edges;
 pub mod identity;
 pub mod log;
 pub mod login;
 mod oidc;
 pub mod runner;
-pub mod secrets;
 pub mod serve;
 pub mod task;
 mod wait;
@@ -47,7 +48,7 @@ pub struct Cli {
 pub enum Command {
     // The server and its local admin.
     Serve(serve::Serve),
-    /// Make a master key file for the server's secrets.
+    /// Make a master key file, and change the server's.
     #[command(after_help = "example:\n  stafet keys new /etc/stafet/master-key")]
     Keys {
         #[command(subcommand)]
@@ -88,10 +89,20 @@ pub enum Command {
         #[command(subcommand)]
         cmd: agent::AgentCmd,
     },
-    /// Run agents on this machine.
+    /// Run agents on this machine, as the account you are signed in as.
     Runner {
         #[command(subcommand)]
         cmd: runner::RunnerCmd,
+    },
+    /// List and end runner sessions.
+    Session {
+        #[command(subcommand)]
+        cmd: account::SessionCmd,
+    },
+    /// Accounts for machines and pipelines: `svc:NAME`.
+    ServiceAccount {
+        #[command(subcommand)]
+        cmd: account::ServiceAccountCmd,
     },
     /// The ranker and the webhook sender.
     Helper {
@@ -102,17 +113,17 @@ pub enum Command {
     Acp(bridges::Acp),
 
     // Access.
-    /// Store secrets, list them and read their audit.
-    Secrets {
+    /// Read the audit of credential use.
+    Credentials {
         #[command(subcommand)]
-        cmd: secrets::SecretsCmd,
+        cmd: credentials::CredentialsCmd,
     },
     Grant(access::GrantArgs),
     Revoke(access::RevokeArgs),
     Grants(access::GrantsArgs),
     Can(access::CanArgs),
     Team(access::TeamArgs),
-    /// Map workload tokens from outside to agents.
+    /// Map workload tokens from outside to service accounts.
     Trust {
         #[command(subcommand)]
         cmd: access::TrustCmd,
@@ -147,6 +158,12 @@ pub enum KeysCmd {
     /// Write a new master key file, 0600; an existing file is never replaced.
     #[command(after_help = "example:\n  stafet keys new /etc/stafet/master-key")]
     New { path: PathBuf },
+    /// Seal every stored value under the master key file's first key.
+    /// Run where the server runs; it needs the database and the key file.
+    #[command(
+        after_help = "example:\n  STAFET_MASTER_KEY_FILE=/etc/stafet/keys stafet keys rewrap"
+    )]
+    Rewrap,
 }
 
 pub async fn run(ctx: &Ctx, cmd: Command) -> Result<()> {
@@ -170,6 +187,9 @@ async fn dispatch(ctx: &Ctx, cmd: Command) -> Result<()> {
         C::Keys {
             cmd: KeysCmd::New { path },
         } => serve::new_key(ctx, &path),
+        C::Keys {
+            cmd: KeysCmd::Rewrap,
+        } => serve::rewrap(ctx).await,
         C::Login(a) => login::login(ctx, a).await,
         C::Logout(_) => login::logout(ctx).await,
         C::Whoami(_) => login::whoami(ctx).await,
@@ -185,10 +205,12 @@ async fn dispatch(ctx: &Ctx, cmd: Command) -> Result<()> {
         C::Task { cmd } => task::run(ctx, cmd).await,
         C::Agent { cmd } => agent::run(ctx, cmd).await,
         C::Runner { cmd } => runner::run(ctx, cmd).await,
+        C::Session { cmd } => account::session(ctx, cmd).await,
+        C::ServiceAccount { cmd } => account::service_account(ctx, cmd).await,
         C::Helper { cmd } => bridges::helper(ctx, cmd).await,
         C::Mcp(a) => bridges::mcp(ctx, a).await,
         C::Acp(a) => bridges::acp(ctx, a).await,
-        C::Secrets { cmd } => secrets::run(ctx, cmd).await,
+        C::Credentials { cmd } => credentials::run(ctx, cmd).await,
         C::Grant(a) => access::grant(ctx, a).await,
         C::Revoke(a) => access::revoke(ctx, a).await,
         C::Grants(a) => access::grants(ctx, a).await,

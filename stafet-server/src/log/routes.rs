@@ -146,8 +146,8 @@ pub(super) async fn channel_put(
     tx.commit_with(StatusCode::OK, &now).await
 }
 
-/// `POST /channels/{path}/join`: the agent's side (its owner, whoever
-/// manages it, or a runner that may host it) joins it, where the channel
+/// `POST /channels/{path}/join`: the agent's side (its owner, or whoever
+/// manages it) joins it, where the channel
 /// allows ([`stafet_core::may_join`]).
 async fn join(
     ctx: Ctx,
@@ -167,8 +167,7 @@ async fn join(
         let s = store::settings(&mut conn, &channel).await?;
         let speaks = caller.principal == a.owner
             || caller.teams().contains(&a.owner)
-            || caller.can(Verb::Manage, &stafet_proto::Resource::agent(&agent)?)
-            || crate::directory::may_host(&mut conn, &caller, &agent).await?;
+            || caller.can(Verb::Manage, &stafet_proto::Resource::agent(&agent)?);
         let j = stafet_core::Joiner {
             manages_channel: caller.can_on_channel(Verb::Manage, &channel),
             speaks_for_agent: speaks,

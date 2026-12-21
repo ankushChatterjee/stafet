@@ -18,21 +18,26 @@ use crate::{
 #[derive(Subcommand)]
 pub enum AgentCmd {
     /// Write a starting agent.yaml in a folder.
-    #[command(after_help = "example:\n  stafet agent init agents/fixer --owner team:web")]
+    #[command(after_help = "example:\n  stafet agent init agents/fixer --owner svc:ci")]
     Init {
         #[arg(default_value = ".")]
         dir: PathBuf,
         /// Its name; the folder's by default.
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = "team:web")]
-        owner: Principal,
+        /// The account that owns it and runs it: a user or a service
+        /// account. The login's own by default.
+        #[arg(long)]
+        owner: Option<Principal>,
     },
     /// Read an agent.yaml and say what it would register.
     #[command(after_help = "example:\n  stafet agent check agents/fixer")]
     Check {
         #[arg(default_value = ".")]
         dir: PathBuf,
+        /// Own it as this account, whatever the file says.
+        #[arg(long)]
+        owner: Option<Principal>,
     },
     /// Register an agent, or change it, from its folder.
     #[command(after_help = "example:\n  stafet agent apply agents/fixer --pin")]
@@ -42,6 +47,11 @@ pub enum AgentCmd {
         /// Pin it to the folder's git commit, so runners fetch exactly that.
         #[arg(long)]
         pin: bool,
+        /// Own it as this account (yours, or a service account you manage),
+        /// whatever the file says. Without it and without `owner:` in the
+        /// file, it is yours.
+        #[arg(long)]
+        owner: Option<Principal>,
     },
     /// List the agents you can see.
     #[command(after_help = "example:\n  stafet agent list")]
@@ -49,6 +59,21 @@ pub enum AgentCmd {
     /// Show one agent.
     #[command(after_help = "example:\n  stafet agent show agent:web/fixer")]
     Show { name: Principal },
+    /// Every version applied to an agent: number, digest, when, who, and
+    /// the version a rollback copied back.
+    #[command(after_help = "example:\n  stafet agent versions agent:web/fixer")]
+    Versions { name: Principal },
+    /// Apply an earlier version again, as a new one. The history only
+    /// grows; running attempts finish on the version they started with.
+    #[command(
+        after_help = "examples:\n  stafet agent rollback agent:web/fixer\n  stafet agent rollback agent:web/fixer --to 3"
+    )]
+    Rollback {
+        name: Principal,
+        /// The version to copy back; the one before the current by default.
+        #[arg(long, value_name = "N")]
+        to: Option<u64>,
+    },
     /// Remove an agent from the directory.
     #[command(after_help = "example:\n  stafet agent remove agent:web/fixer")]
     Remove { name: Principal },
@@ -56,10 +81,14 @@ pub enum AgentCmd {
 
 pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
     match cmd {
-        AgentCmd::Init { dir, name, owner } => init(ctx, &dir, name, &owner),
-        AgentCmd::Check { dir } => {
-            let (f, name) = load(&dir)?;
-            let (_, put) = f.to_put(None)?;
+        AgentCmd::Init { dir, name, owner } => init(ctx, &dir, name, owner),
+        AgentCmd::Check { dir, owner } => {
+            let (mut f, name) = load(&dir)?;
+            if owner.is_some() {
+                f.owner = owner;
+            }
+            let who = signed_in(ctx).unwrap_or_else(|_| "user:you".parse().expect("a principal"));
+            let (_, put) = f.to_put(None, &who)?;
             if ctx.out.json {
                 ctx.out.doc(&json!({ "name": name, "agent": put }));
                 return Ok(());
@@ -73,14 +102,22 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
                     "runs",
                     run.map(how).unwrap_or_else(|| "nowhere; no run".into()),
                 ),
-                ("concurrent", put.limits.concurrent.to_string()),
+                (
+                    "cap",
+                    put.limits
+                        .concurrent
+                        .map_or("none; its sessions' slots decide".into(), |c| c.to_string()),
+                ),
             ]);
             Ok(())
         }
-        AgentCmd::Apply { dir, pin } => {
-            let (f, _) = load(&dir)?;
+        AgentCmd::Apply { dir, pin, owner } => {
+            let (mut f, _) = load(&dir)?;
+            if owner.is_some() {
+                f.owner = owner;
+            }
             let source = if pin { Some(pin_from_git(&dir)?) } else { None };
-            let (name, put) = f.to_put(source)?;
+            let (name, put) = f.to_put(source, &signed_in(ctx)?)?;
             let a = ctx
                 .client()?
                 .agents()
@@ -90,7 +127,12 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
             if ctx.out.json {
                 ctx.out.doc(&a);
             } else {
-                println!("applied  {}  version {}", a.name, a.version);
+                println!(
+                    "applied  {}  version {}  {}",
+                    a.name,
+                    a.version,
+                    short(&a.digest)
+                );
             }
             Ok(())
         }
@@ -111,7 +153,7 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
                         a.name.to_string(),
                         a.owner.to_string(),
                         if a.online { "online" } else { "offline" }.into(),
-                        format!("{} claimed", a.claimed),
+                        format!("{} of {} slots", a.claimed, a.capacity),
                     ]
                 })
                 .collect();
@@ -126,6 +168,60 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
                 .await
                 .doing("show the agent")?;
             show(ctx, &a);
+            Ok(())
+        }
+        AgentCmd::Versions { name } => {
+            let all = ctx
+                .client()?
+                .agents()
+                .versions(&name)
+                .await
+                .doing("list the agent's versions")?;
+            if ctx.out.json {
+                ctx.out.doc(&all);
+                return Ok(());
+            }
+            let rows: Vec<_> = all
+                .versions
+                .iter()
+                .map(|v| {
+                    vec![
+                        v.version.to_string(),
+                        short(&v.digest),
+                        ago(v.at),
+                        v.by.to_string(),
+                        v.rolled_back_to
+                            .map(|n| format!("rolled back to {n}"))
+                            .unwrap_or_default(),
+                    ]
+                })
+                .collect();
+            print_table(&rows);
+            Ok(())
+        }
+        AgentCmd::Rollback { name, to } => {
+            let client = ctx.client()?;
+            let before = client.agents().get(&name).await.doing("read the agent")?;
+            let a = client
+                .agents()
+                .rollback(&name, to)
+                .await
+                .doing("roll the agent back")?;
+            if ctx.out.json {
+                ctx.out.doc(&a);
+            } else if a.version == before.version {
+                println!(
+                    "unchanged  {}  version {} already is that",
+                    a.name, a.version
+                );
+            } else {
+                println!(
+                    "rolled back  {}  version {}  {}",
+                    a.name,
+                    a.version,
+                    short(&a.digest)
+                );
+            }
             Ok(())
         }
         AgentCmd::Remove { name } => {
@@ -145,12 +241,30 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
     }
 }
 
+/// The account the login is for.
+fn signed_in(ctx: &Ctx) -> Result<Principal> {
+    ctx.profiles()?
+        .load(&ctx.profile)
+        .ok()
+        .flatten()
+        .and_then(|p| p.principal)
+        .ok_or_else(|| {
+            Fail::misuse("whose agent is it? give --owner, or sign in first")
+                .way("stafet agent apply DIR --owner user:you")
+        })
+}
+
 fn load(dir: &Path) -> Result<(AgentFile, Principal)> {
     let f = AgentFile::load(dir).map_err(|e| {
         Fail::misuse(e.to_string()).way(format!("stafet agent init {}", dir.display()))
     })?;
     let name = f.principal()?;
     Ok((f, name))
+}
+
+/// `sha256:` and the first 12 digits: enough to tell versions apart.
+fn short(digest: &str) -> String {
+    digest.chars().take("sha256:".len() + 12).collect()
 }
 
 fn list(v: &[Principal]) -> String {
@@ -177,27 +291,13 @@ fn show(ctx: &Ctx, a: &Agent) {
         return;
     }
     let run = a.run.as_ref();
-    let secrets = run
-        .map(|r| {
-            r.secrets
-                .iter()
-                .map(|s| s.name.clone())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
+    let secrets = run.map(|r| r.secrets.join(", ")).unwrap_or_default();
     pairs(&[
         ("agent", a.name.to_string()),
         ("owner", a.owner.to_string()),
         ("about", a.card.description.clone()),
         ("takes from", list(&a.takes_from)),
         ("runs", run.map(how).unwrap_or_default()),
-        (
-            "pool",
-            run.and_then(|r| r.runs_on.as_ref())
-                .and_then(|o| o.pool.clone())
-                .unwrap_or_default(),
-        ),
         ("secrets", secrets),
         (
             "pinned",
@@ -216,17 +316,22 @@ fn show(ctx: &Ctx, a: &Agent) {
         (
             "state",
             format!(
-                "{}, {} claimed",
+                "{}, {} of {} slots claimed",
                 if a.online { "online" } else { "offline" },
-                a.claimed
+                a.claimed,
+                a.capacity
             ),
         ),
-        ("version", a.version.to_string()),
+        ("version", format!("{}  {}", a.version, a.digest)),
         ("updated", ago(a.updated_at)),
     ]);
 }
 
-fn init(ctx: &Ctx, dir: &Path, name: Option<String>, owner: &Principal) -> Result<()> {
+fn init(ctx: &Ctx, dir: &Path, name: Option<String>, owner: Option<Principal>) -> Result<()> {
+    let owner = match owner {
+        Some(o) => o,
+        None => signed_in(ctx)?,
+    };
     let path = dir.join(AGENT_FILE);
     if path.exists() {
         return Err(Fail::misuse(format!("{} is already there", tilde(&path))));
@@ -239,7 +344,7 @@ fn init(ctx: &Ctx, dir: &Path, name: Option<String>, owner: &Principal) -> Resul
             .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "agent".into()),
     };
-    let body = template(&name, owner);
+    let body = template(&name, &owner);
     // The template must read back as written.
     AgentFile::parse(&body).map_err(|e| Fail::misuse(e.to_string()))?;
     std::fs::create_dir_all(dir)?;
@@ -261,7 +366,7 @@ card:
   description: Say in one sentence what this agent does, for the ranker to route by.
   skills: []
 takes_from: [{owner}]
-limits: {{ concurrent: 1, attempt: 30m }}
+limits: {{ attempt: 30m }}
 run:
   # The thread is on standard input; exit 0 completes with standard output.
   command: [sh, -c, 'cat > /dev/null; echo done']

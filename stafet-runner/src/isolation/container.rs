@@ -8,7 +8,7 @@
 
 use std::process::Command;
 
-use stafet_proto::api::secrets::Isolation as Reported;
+use super::Kind;
 
 use super::{Isolation, Places, real};
 use crate::{error::Result, supervisor::Launch};
@@ -38,8 +38,8 @@ impl Container {
 }
 
 impl Isolation for Container {
-    fn kind(&self) -> Reported {
-        Reported::Container
+    fn kind(&self) -> Kind {
+        Kind::Container
     }
 
     fn needs_relay(&self) -> bool {

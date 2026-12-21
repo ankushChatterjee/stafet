@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use stafet_crypto::webhook::{self, WebhookSecret};
 use stafet_proto::Verb;
 use stafet_testkit::TestCaller;
-use support::TestRunner;
 
 /// Everything every test in this binary logged.
 fn captured() -> &'static Arc<Mutex<Vec<u8>>> {
@@ -62,40 +61,14 @@ async fn no_secret_token_or_key_is_stored_or_logged() {
     srv.grant("user:ada", Verb::Manage, "channel:web").await;
     let ada = srv.caller("user:ada").await;
 
-    // A secret, twice, with idempotency keys.
-    for (i, v) in ["leak-test-value-one-ABCDEFG", "leak-test-value-two-HIJKLMN"]
-        .iter()
-        .enumerate()
-    {
-        needles.push(("a secret value", (*v).to_owned()));
-        let rb = ada
-            .request(Method::PUT, "/secrets/gh")
-            .header("idempotency-key", format!("put-{i}"))
-            .json(&json!({"value": v, "owner": "user:ada"}));
-        assert!(matches!(ada.send(rb).await.status, 200 | 201));
-    }
-    // A release, through a real claim, with an idempotency key it ignores.
-    admin
-        .put(
-            "/agents/fixer",
-            &json!({"owner": "user:ada", "card": {"description": "x"}, "takes_from": ["user:ada"],
-            "run": {"command": ["x"], "secrets": [{"name": "gh"}], "runs_on": {"pool": "gpu"}}}),
-        )
-        .await;
+    // An attempt token, through a real claim.
     ada.put(
-        "/grants",
-        &json!({"principal": "agent:fixer", "verb": "use", "resource": "secret:gh"}),
+        "/agents/fixer",
+        &json!({"owner": "user:ada", "card": {"description": "x"}, "takes_from": ["user:ada"],
+            "run": {"command": ["x"]}}),
     )
     .await;
-    let runner = TestRunner::new("leaky");
-    runner.enrol(&ada, &["gpu"]).await;
-    srv.grant(&runner.principal(), Verb::Host, "pool:gpu").await;
-    let me = runner.sign_in(&srv).await;
-    needles.push(("a runner's token", me.token.clone()));
-    needles.push((
-        "a runner's key",
-        runner.key.to_stored().unwrap().to_string(),
-    ));
+    let session = support::open_session(&ada, &["agent:fixer"]).await;
     let task = s(&ada
         .post(
             "/tasks",
@@ -103,38 +76,21 @@ async fn no_secret_token_or_key_is_stored_or_logged() {
         )
         .await
         .body["id"]);
-    let claimed = me
-        .post("/tasks/claim", &json!({"agents": ["agent:fixer"]}))
+    let claimed = ada
+        .post(
+            "/tasks/claim",
+            &json!({"agents": ["agent:fixer"], "session": session}),
+        )
         .await;
     needles.push(("an attempt token", s(&claimed.body["token"])));
-    let epoch = claimed.body["task"]["epoch"].as_u64().unwrap().to_string();
-    let nonce = runner.nonce(&srv).await;
-    let sig = runner.sign(
-        "stafet-release-v1",
-        &[
-            &srv.url,
-            &runner.principal(),
-            "gh",
-            &task,
-            &epoch,
-            "kept",
-            "container",
-            &nonce,
-        ],
-    );
-    let rb = me
-        .request(Method::POST, "/secrets/gh/release")
-        .header("idempotency-key", "release-1")
-        .json(
-            &json!({"task": task, "agent": "agent:fixer", "mode": "kept", "isolation": "container",
-            "nonce": nonce, "signature": sig}),
-        );
-    let r = me.send(rb).await;
-    assert!(
-        r.status == 200 && r.body["version"] == json!(2),
-        "released: {}",
-        r.status
-    );
+    // A use the runner reports: names and requests, never a value.
+    let rb = ada
+        .request(Method::POST, "/credentials/uses")
+        .header("idempotency-key", "report-1")
+        .json(&json!({"session": session, "uses": [{
+            "credential": "gh", "agent": "agent:fixer", "task": task, "epoch": 1,
+            "host": "api.github.com", "method": "GET", "path": "/user", "allowed": true}]}));
+    assert_eq!(ada.send(rb).await.status, 200);
 
     // A hook of each kind that holds a secret, and deliveries to them.
     for (name, scheme) in [("std", "standard"), ("tok", "token")] {
@@ -231,7 +187,6 @@ async fn no_secret_token_or_key_is_stored_or_logged() {
         "the log was captured: {} bytes",
         log.len()
     );
-    assert!(log.contains("secret released"), "the release was logged");
     for (what, needle) in &needles {
         let lines: Vec<String> = log
             .lines()

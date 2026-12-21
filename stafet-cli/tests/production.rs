@@ -151,9 +151,17 @@ async fn an_install_with_tls_a_master_key_and_two_copies() {
     on_b.run(&["post", "ops", "still here"]).await.ok();
 
     // The wrong master key is found before it matters.
-    on_b.run_in(&["secrets", "set", "gh", "--from", "-"], "canary")
-        .await
-        .ok();
+    on_b.run(&[
+        "hook",
+        "set",
+        "alerts",
+        "--channel",
+        "ops",
+        "--makes",
+        "post",
+    ])
+    .await
+    .ok();
     server.run(&["serve", "--check"]).await.ok();
     server.run(&["keys", "new", &at("other.key")]).await.ok();
     let wrong = server.with("STAFET_MASTER_KEY_FILE", &at("other.key"));

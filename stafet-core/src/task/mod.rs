@@ -29,7 +29,11 @@ pub const DEFAULT_LEASE_SECS: u64 = 300;
 pub struct Actor {
     /// For an attempt token, the agent it acts as.
     pub principal: Principal,
-    pub via: Option<Principal>,
+    /// The account a claim is made for: the agent's owner. Recorded on
+    /// the claim and its event; nothing else reads it.
+    pub account: Option<Principal>,
+    /// The runner session the request comes through.
+    pub via: Option<Id>,
     /// The epoch of the attempt token the request came with, when that
     /// token is for this task. A token for another task acts as its agent
     /// and is `None` here.
@@ -39,10 +43,22 @@ pub struct Actor {
 }
 
 /// The assignee agent's limits and how many claims it holds now.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentCtx {
     pub limits: Limits,
     pub live_claims: u32,
+    /// The slots of the live sessions that run it ([`crate::capacity`]).
+    pub capacity: u32,
+    /// The version of its declaration in force, and its digest, which a
+    /// claim records.
+    pub version: Option<(u64, String)>,
+}
+
+impl AgentCtx {
+    /// Whether it holds as many claims as it may.
+    pub fn is_full(&self) -> bool {
+        crate::capacity::is_busy(self.live_claims, self.capacity, self.limits.concurrent)
+    }
 }
 
 /// What a rule needs besides the task, loaded in the same transaction.
@@ -367,6 +383,7 @@ fn event(t: &Task, kind: EventKind) -> TaskEvent {
             hold: t.hold.clone(),
             ended: None,
             clock: None,
+            account: None,
             ran: None,
             revision: t.revision,
         },

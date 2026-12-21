@@ -154,7 +154,7 @@ pub async fn return_ready(
     t: &stafet_proto::Task,
     reason: String,
 ) -> Result<stafet_proto::Task> {
-    let c = store::rule_ctx(tx, t, None, Settings::default().lease_secs, None).await?;
+    let c = store::rule_ctx(tx, t, None, Settings::default().lease_secs, None, None).await?;
     let tr = stafet_core::apply(
         t,
         stafet_core::Command::Return {

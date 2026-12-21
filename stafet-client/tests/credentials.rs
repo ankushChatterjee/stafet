@@ -86,6 +86,7 @@ fn stored(url: &str, access: Option<(&str, i64)>) -> Profile {
         access_token: access.map(|(t, _)| Redacted::new(t)),
         access_expires_at: access.map(|(_, e)| e),
         refresh_token: Some(Redacted::new("stf_r_0")),
+        key_file: None,
     }
 }
 
@@ -227,7 +228,7 @@ async fn a_key_signs_a_fresh_challenge_for_this_server() {
     let b = FakeBoard::start().await;
     let key = SigningKey::generate().unwrap();
     let public = key.public_key();
-    let runner: Principal = "runner:mbp".parse().unwrap();
+    let runner: Principal = "svc:mbp".parse().unwrap();
     b.on("POST", "/auth/challenge", |_| {
         Reply::ok(&serde_json::json!({"nonce": "stf_n_1", "expires_at": "2026-12-17T08:01:00Z"}))
     });
@@ -248,7 +249,7 @@ async fn a_key_signs_a_fresh_challenge_for_this_server() {
             return Reply::error(ErrorCode::Unauthenticated, "bad signature");
         }
         Reply::ok(&serde_json::json!({
-            "access_token": "stf_a_runner", "expires_in": 300, "principal": "runner:mbp"
+            "access_token": "stf_a_svc", "expires_in": 300, "principal": "svc:mbp"
         }))
     });
     agents_ok(&b);
@@ -266,7 +267,7 @@ async fn a_key_signs_a_fresh_challenge_for_this_server() {
     assert!(
         b.requests_to("GET", "/agents")
             .iter()
-            .all(|r| r.bearer() == Some("stf_a_runner"))
+            .all(|r| r.bearer() == Some("stf_a_svc"))
     );
 }
 

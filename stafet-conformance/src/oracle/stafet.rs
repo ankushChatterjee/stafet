@@ -64,7 +64,7 @@ impl Stafet {
             .await
             .map_err(f)?;
         let limits = Limits {
-            concurrent: 1000,
+            concurrent: Some(1000),
             ..Limits::default()
         };
         let w0 = world

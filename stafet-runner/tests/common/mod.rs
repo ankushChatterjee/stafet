@@ -1,6 +1,6 @@
-//! A scripted board for the runner's tests, on the client's fake: it hands
-//! out queued claims, renews or refuses as told, checks the runner's
-//! signatures, and records how each task was settled.
+//! A scripted board for the runner's tests, on the client's fake: it opens
+//! and ends sessions, hands out queued claims, renews or refuses as told,
+//! and records how each task was settled.
 
 #![allow(dead_code)]
 
@@ -13,25 +13,23 @@ use std::{
     time::Duration,
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use stafet_client::{
-    KeyCredential,
+    Client, StaticToken,
     fake::{FakeBoard, Recorded, Reply},
-    proto::{
-        ErrorCode, Id, IdKind, Principal,
-        api::{identity::TokenRequest, secrets::ReleaseRequest},
-    },
+    proto::{ErrorCode, Id, IdKind, api::identity::OpenSession},
 };
-use stafet_crypto::mldsa::{Payload, PublicKey, SigningKey};
 use stafet_runner::{
     Ended, Parts, Runner, RunnerConfig, isolation::NoIsolation, package::DirSource,
     spend::SpendFile,
 };
 
-pub const RUNNER: &str = "runner:test";
+/// The account the runner runs as.
+pub const ACCOUNT: &str = "user:ada";
 pub const AGENT: &str = "agent:web/fixer";
 const SINCE: &str = "2026-12-17T08:00:00Z";
+/// The session the scripted board opens.
+pub const SESSION: &str = "ses_0193b2c0f0a07000800000000000000a";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Renew {
@@ -47,8 +45,12 @@ struct St {
     /// `(action, task, body)` for each settling call.
     settled: Vec<(String, String, Value)>,
     renewals: Vec<Value>,
-    secrets: HashMap<String, (String, Value)>,
-    uses: Vec<(String, Value)>,
+    /// Each use a runner reported, with the session it named.
+    uses: Vec<Value>,
+    /// What a claim answers as `channel`, when set.
+    channel: Option<Value>,
+    /// What `GET /agents/NAME` answers, when set.
+    declared: Option<Value>,
     tokens: HashMap<String, String>,
     /// Claims asked for.
     claims: usize,
@@ -56,6 +58,13 @@ struct St {
     idle: Option<Duration>,
     /// How long a granted claim's answer takes to arrive.
     late: Duration,
+    /// Each session opened, as asked.
+    opened: Vec<Value>,
+    ended: Vec<String>,
+    /// The `session` of each claim.
+    claim_sessions: Vec<Value>,
+    /// Answer the next claim as the server does for an ended session.
+    end_session: bool,
 }
 
 pub struct Board {
@@ -74,7 +83,7 @@ pub fn task_json(id: &str, lease: u64, check: Option<Vec<&str>>) -> Value {
     json!({
         "id": id, "channel": "web", "title": "t", "state": "claimed", "owner": "user:ada",
         "assignee": AGENT, "assigned_by": "user:ada",
-        "holder": {"agent": AGENT, "via": RUNNER, "epoch": 1, "since": SINCE, "lease_until": until},
+        "holder": {"agent": AGENT, "account": ACCOUNT, "via": SESSION, "epoch": 1, "since": SINCE, "lease_until": until},
         "epoch": 1, "attempts": 1, "max_attempts": 3, "tried": [], "needs": [],
         "deadline": null, "due": null, "check": check.map(|c| json!({"command": c})),
         "budget_usd": null, "spent_usd": 0.0, "hold": null, "outcome": null,
@@ -85,7 +94,7 @@ pub fn task_json(id: &str, lease: u64, check: Option<Vec<&str>>) -> Value {
 /// An agent whose run is `command`, with `secrets` declared.
 pub fn agent_json(command: &[&str], secrets: Value) -> Value {
     json!({
-        "name": AGENT, "owner": "team:web", "card": {"description": "fixes"},
+        "name": AGENT, "owner": "user:admin", "card": {"description": "fixes"},
         "takes_from": [], "limits": {"concurrent": 1},
         "run": {"command": command, "secrets": secrets},
         "source": null, "version": 1, "online": true, "claimed": 1, "updated_at": SINCE
@@ -97,30 +106,45 @@ pub fn new_id() -> String {
 }
 
 impl Board {
-    pub async fn start(key: &SigningKey) -> Self {
+    pub async fn start() -> Self {
         let fake = FakeBoard::start().await;
         let st = Arc::new(Mutex::new(St {
             renew: Some(Renew::Ok),
             ..Default::default()
         }));
-        let public = key.public_key();
-        let url = fake.url();
 
-        fake.on("POST", "/auth/challenge", |_| {
-            Reply::ok(
-                &json!({"nonce": format!("stf_n_{}", fastrand::u64(..)), "expires_at": SINCE}),
+        let s = st.clone();
+        fake.on("POST", "/sessions", move |r| {
+            let req: OpenSession = r.json();
+            let at = SINCE;
+            let mut st = s.lock().unwrap();
+            st.opened.push(serde_json::to_value(&req).unwrap());
+            Reply::json(
+                201,
+                &json!({"id": SESSION, "account": ACCOUNT, "agents": req.agents,
+                    "slots": req.slots, "labels": req.labels, "started_at": at,
+                    "seen_at": at, "ended_at": null, "ended": null, "live": true}),
             )
         });
-        let (pk, u) = (public.clone(), url.clone());
-        fake.on("POST", "/auth/token", move |r| auth(r, &pk, &u));
+        let s = st.clone();
+        fake.on("DELETE", "/sessions/*", move |r| {
+            let id = r.path.trim_start_matches("/sessions/").to_owned();
+            s.lock().unwrap().ended.push(id);
+            Reply::json(204, &json!({}))
+        });
 
         let s = st.clone();
         fake.on("POST", "/tasks/*", move |r| task_action(&s, r));
         // After `/tasks/*`, so it wins for this path.
         let s = st.clone();
-        fake.on("POST", "/tasks/claim", move |_| {
+        fake.on("POST", "/tasks/claim", move |r| {
             let mut st = s.lock().unwrap();
             st.claims += 1;
+            let body: Value = r.json();
+            st.claim_sessions.push(body["session"].clone());
+            if std::mem::take(&mut st.end_session) {
+                return Reply::error(ErrorCode::SessionEnded, "the session has ended");
+            }
             if st.queue.is_empty() {
                 let idle = st.idle.unwrap_or(Duration::from_millis(100));
                 return Reply::ok(&json!({"task": null})).after(idle);
@@ -130,7 +154,8 @@ impl Board {
             let token = format!("stf_t_{}", fastrand::u64(..));
             st.tokens.insert(token.clone(), id.clone());
             st.tasks.insert(id, task.clone());
-            Reply::ok(&json!({"task": task, "token": token, "agent": agent})).after(st.late)
+            Reply::ok(&json!({"task": task, "token": token, "agent": agent, "channel": st.channel}))
+                .after(st.late)
         });
 
         let s = st.clone();
@@ -150,8 +175,24 @@ impl Board {
             }]}))
         });
 
-        let (s, pk, u) = (st.clone(), public, url);
-        fake.on("POST", "/secrets/*", move |r| secret_action(&s, r, &pk, &u));
+        let s = st.clone();
+        fake.on("GET", "/agents/*", move |_| {
+            match &s.lock().unwrap().declared {
+                Some(a) => Reply::ok(a),
+                None => Reply::error(ErrorCode::NotFound, "no such agent"),
+            }
+        });
+        let s = st.clone();
+        fake.on("POST", "/credentials/uses", move |r| {
+            let body: Value = r.json();
+            let mut st = s.lock().unwrap();
+            for u in body["uses"].as_array().cloned().unwrap_or_default() {
+                let mut u = u;
+                u["session"] = body["session"].clone();
+                st.uses.push(u);
+            }
+            Reply::ok(&json!({"recorded": body["uses"].as_array().map_or(0, Vec::len)}))
+        });
         Self { fake, st }
     }
 
@@ -169,6 +210,26 @@ impl Board {
         self.st.lock().unwrap().late = late;
     }
 
+    /// The next claim is refused as made through an ended session.
+    pub fn end_session_on_next_claim(&self) {
+        self.st.lock().unwrap().end_session = true;
+    }
+
+    /// Each session opened, as the runner asked for it.
+    pub fn opened(&self) -> Vec<Value> {
+        self.st.lock().unwrap().opened.clone()
+    }
+
+    /// IDs of the sessions ended.
+    pub fn ended(&self) -> Vec<String> {
+        self.st.lock().unwrap().ended.clone()
+    }
+
+    /// The `session` each claim carried.
+    pub fn claim_sessions(&self) -> Vec<Value> {
+        self.st.lock().unwrap().claim_sessions.clone()
+    }
+
     pub fn claims(&self) -> usize {
         self.st.lock().unwrap().claims
     }
@@ -177,12 +238,14 @@ impl Board {
         self.st.lock().unwrap().renew = Some(r);
     }
 
-    pub fn add_secret(&self, name: &str, value: &str, limits: Value) {
-        self.st
-            .lock()
-            .unwrap()
-            .secrets
-            .insert(name.into(), (value.into(), limits));
+    /// `GET /agents/NAME` answers this: what the runner checks at start.
+    pub fn declare(&self, agent: Value) {
+        self.st.lock().unwrap().declared = Some(agent);
+    }
+
+    /// Every claim answers this as the task's `channel`.
+    pub fn set_channel(&self, channel: Value) {
+        self.st.lock().unwrap().channel = Some(channel);
     }
 
     /// `(action, body)` of each settling call, oldest first.
@@ -198,26 +261,10 @@ impl Board {
         self.st.lock().unwrap().renewals.clone()
     }
 
-    pub fn uses(&self) -> Vec<(String, Value)> {
+    /// Each credential use a runner reported, with its session.
+    pub fn uses(&self) -> Vec<Value> {
         self.st.lock().unwrap().uses.clone()
     }
-}
-
-fn auth(r: &Recorded, public: &PublicKey, url: &str) -> Reply {
-    let TokenRequest::Key {
-        principal,
-        nonce,
-        signature,
-    } = r.json()
-    else {
-        return Reply::error(ErrorCode::Invalid, "key only");
-    };
-    let payload = Payload::of("stafet-auth-v1", &[url, &principal.to_string(), &nonce]).unwrap();
-    let sig = URL_SAFE_NO_PAD.decode(signature).unwrap_or_default();
-    if principal.to_string() != RUNNER || public.verify(&payload, &sig).is_err() {
-        return Reply::error(ErrorCode::Unauthenticated, "bad signature");
-    }
-    Reply::ok(&json!({"access_token": "stf_a_runner", "expires_in": 300, "principal": RUNNER}))
 }
 
 fn task_action(s: &Mutex<St>, r: &Recorded) -> Reply {
@@ -255,41 +302,6 @@ fn task_action(s: &Mutex<St>, r: &Recorded) -> Reply {
     Reply::ok(&t)
 }
 
-fn secret_action(s: &Mutex<St>, r: &Recorded, public: &PublicKey, url: &str) -> Reply {
-    let mut parts = r.path.trim_start_matches("/secrets/").split('/');
-    let (name, action) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let mut st = s.lock().unwrap();
-    if action == "uses" {
-        st.uses.push((name.into(), r.json()));
-        return Reply::ok(&json!({}));
-    }
-    let req: ReleaseRequest = r.json();
-    let wire = |v: Value| v.as_str().unwrap().to_owned();
-    let (mode, iso) = (
-        wire(serde_json::to_value(req.mode).unwrap()),
-        wire(serde_json::to_value(req.isolation).unwrap()),
-    );
-    let fields = [
-        url,
-        RUNNER,
-        name,
-        &req.task.to_string(),
-        "1",
-        &mode,
-        &iso,
-        &req.nonce,
-    ];
-    let payload = Payload::of("stafet-release-v1", &fields).unwrap();
-    let sig = URL_SAFE_NO_PAD.decode(&req.signature).unwrap_or_default();
-    if public.verify(&payload, &sig).is_err() || r.bearer() != Some("stf_a_runner") {
-        return Reply::error(ErrorCode::Forbidden, "bad release signature");
-    }
-    match st.secrets.get(name) {
-        Some((v, limits)) => Reply::ok(&json!({"value": v, "version": 1, "limits": limits})),
-        None => Reply::error(ErrorCode::NotFound, "no secret"),
-    }
-}
-
 /// Folders for one runner, and its config with short intervals.
 pub struct Dirs {
     pub root: tempfile::TempDir,
@@ -314,9 +326,25 @@ impl Dirs {
         self.root.path().join(p)
     }
 
-    pub fn config(&self, url: &str, extra: &str) -> RunnerConfig {
+    /// A `credentials:` entry named `name` whose value is `value`, kept in
+    /// a file here; `extra` is more of its YAML, indented by 4.
+    pub fn credential(&self, name: &str, value: &str, extra: &str) -> String {
+        let file = self.path(&format!("value-{name}"));
+        std::fs::write(&file, value).unwrap();
+        format!(
+            "  {name}:\n    source: {{ file: {} }}\n{extra}",
+            file.display()
+        )
+    }
+
+    pub fn config(&self, extra: &str) -> RunnerConfig {
+        self.config_for(&[AGENT], extra)
+    }
+
+    pub fn config_for(&self, agents: &[&str], extra: &str) -> RunnerConfig {
         let yaml = format!(
-            "name: {RUNNER}\nurl: {url}\nagents: [{AGENT}]\nstate_dir: {}\nwork_dir: {}\n{extra}",
+            "agents: [{}]\nstate_dir: {}\nwork_dir: {}\n{extra}",
+            agents.join(", "),
             self.state().display(),
             self.work().display()
         );
@@ -333,15 +361,19 @@ pub fn parts() -> Parts {
     Parts {
         packages: Box::new(DirSource::default()),
         isolation: Box::new(NoIsolation),
-        local_secrets: Default::default(),
+        sources: Default::default(),
         spend: Box::new(SpendFile),
         upstream: stafet_runner::upstream_client(&[], &[]).unwrap(),
     }
 }
 
-pub fn runner(cfg: RunnerConfig, key: SigningKey, parts: Parts) -> Arc<Runner> {
-    let principal: Principal = RUNNER.parse().unwrap();
-    Runner::new(cfg, KeyCredential::new(principal, key), parts).unwrap()
+/// A runner for `board`, signed in as [`ACCOUNT`].
+pub fn runner(board: &Board, cfg: RunnerConfig, parts: Parts) -> Arc<Runner> {
+    let client = Client::builder(board.fake.url())
+        .credential(StaticToken::new("stf_a_account"))
+        .build()
+        .unwrap();
+    Runner::new(cfg, client, parts).unwrap()
 }
 
 /// Claims once and runs that claim to its end.

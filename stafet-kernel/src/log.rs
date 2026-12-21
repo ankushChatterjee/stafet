@@ -10,11 +10,12 @@ use time::OffsetDateTime;
 
 use crate::{Error, Result};
 
-/// Who did something: the principal, and what it acted through.
+/// Who did something: the principal, and the runner session it acted
+/// through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
     pub principal: Principal,
-    pub via: Option<Principal>,
+    pub via: Option<Id>,
 }
 
 impl Actor {
@@ -47,7 +48,7 @@ pub struct LogEvent {
     pub kind: EventKind,
     pub subject: String,
     pub actor: Principal,
-    pub via: Option<Principal>,
+    pub via: Option<Id>,
     pub at: Timestamp,
     pub data: Value,
 }
@@ -105,7 +106,7 @@ pub(crate) async fn append(conn: &mut PgConnection, e: NewEvent<'_>) -> Result<L
         kind: e.kind,
         subject: e.subject,
         actor: e.actor.principal.clone(),
-        via: e.actor.via.clone(),
+        via: e.actor.via,
         at: Timestamp::new(row.get::<OffsetDateTime, _>("at")),
         data: e.data,
     })
@@ -205,10 +206,8 @@ fn from_row(row: &PgRow) -> Result<LogEvent> {
             .get::<String, _>("actor")
             .parse()
             .map_err(|e| bad("actor", e))?,
-        via: via
-            .map(|v| v.parse())
-            .transpose()
-            .map_err(|e| bad("via", e))?,
+        // Rows from before sessions name a runner: no session.
+        via: via.and_then(|v| Id::parse_as(IdKind::Session, &v).ok()),
         at: Timestamp::new(row.get::<OffsetDateTime, _>("at")),
         data: row.get("data"),
     })

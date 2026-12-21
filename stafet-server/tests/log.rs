@@ -218,8 +218,7 @@ async fn settings_inherit_down_the_tree() {
     assert_eq!(
         r.body,
         json!({"person": "user:ada", "start_deadline": 30, "posters": ["user:ada"],
-               "description": "Reviews.", "join": "closed", "dispatch": "offers",
-               "wave1_max": 5})
+               "description": "Reviews.", "join": "closed", "wave1_max": 5})
     );
     let r = ada.get("/channels/web/settings").await;
     assert_eq!(

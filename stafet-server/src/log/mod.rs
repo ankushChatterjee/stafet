@@ -86,6 +86,12 @@ alter table channel_settings add column dispatch text;
 alter table channel_settings add column wave1_max integer;
 ",
     },
+    Migration {
+        number: 5,
+        name: "the credentials a channel's tasks need",
+        // A list of {name, description}, the channel's own; null: none set.
+        sql: "alter table channel_settings add column needs jsonb;",
+    },
 ];
 
 impl Feature for Log {

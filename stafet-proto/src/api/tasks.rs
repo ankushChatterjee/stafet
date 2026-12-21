@@ -182,6 +182,11 @@ pub struct ClaimRequest {
     /// Who to claim for; the caller when empty.
     #[serde(default)]
     pub agents: Vec<Principal>,
+    /// The runner session claiming. Needed to claim for agents other than
+    /// the caller itself; `agents` then names some of the session's, or
+    /// none for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Id>,
     #[serde(default)]
     pub id: Option<Id>,
     #[serde(default)]
@@ -206,6 +211,19 @@ pub struct ClaimResponse {
     pub token: Option<super::Redacted>,
     #[serde(default)]
     pub agent: Option<Agent>,
+    /// What the task's channel says to whoever works there.
+    #[serde(default)]
+    pub channel: Option<ClaimedChannel>,
+}
+
+/// A claimed task's channel, as its settings apply: what it is for, and
+/// which credentials it needs (the runner holds them, by name).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClaimedChannel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<crate::credentials::Need>,
 }
 
 /// `POST /tasks/{id}/renew`.

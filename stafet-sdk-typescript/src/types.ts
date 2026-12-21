@@ -31,12 +31,18 @@ export interface Ran {
 
 export interface Holder {
   agent: string;
+  /** The account the claim is for: the runner session's, or the agent's owner or the user itself. */
+  account?: string | null;
+  /** The runner session (`ses_…`) that holds the claim, if one does. */
   via: string | null;
   epoch: number;
   since: string;
   lease_until: string | null;
   spent_usd: number;
   ran?: Ran;
+  /** The version of the agent's declaration the claim started with, and its digest. */
+  version?: number;
+  digest?: string;
 }
 
 export interface Outcome {
@@ -80,12 +86,18 @@ export interface Agent {
   owner: string;
   card: { description: string; skills: { id: string; description?: string; tags?: string[]; examples?: string[] }[] };
   takes_from: string[];
-  limits: { concurrent: number; attempt?: number | null; budget_usd?: number | null };
+  /** `concurrent` is an optional cap below the slots of the sessions that run the agent. */
+  limits: { concurrent?: number | null; attempt?: number | null; budget_usd?: number | null };
   run: Record<string, unknown> | null;
   source: Record<string, unknown> | null;
   version: number;
+  /** `sha256:` and 64 hex digits over the canonical declaration. */
+  digest: string;
+  /** A live session runs it, or it holds a live claim. */
   online: boolean;
   claimed: number;
+  /** The slots of the live sessions that run it. */
+  capacity: number;
   updated_at: string;
 }
 
@@ -172,6 +184,7 @@ export interface EventQuery {
 
 export interface WhoAmI {
   principal: string;
+  /** The runner session (`ses_…`) an attempt token came through, if any. */
   via: string | null;
   attempt: { task: string; epoch: number } | null;
   teams: string[];

@@ -5,7 +5,7 @@ mod support;
 use serde_json::json;
 use stafet_proto::Verb;
 use stafet_testkit::TestServer;
-use support::TestRunner;
+use support::TestKey;
 
 /// docs/04 rule 5: `instruct` is checked when the assignee is set, against
 /// whoever sets it. A hook that makes tasks sets one on every delivery.
@@ -87,114 +87,47 @@ async fn a_stranger_cannot_register_the_sender_and_read_signing_keys() {
     );
 }
 
-/// An agent removed and registered again by someone else keeps every grant
-/// made to the name, a secret's `use` among them; the new owner's runner
-/// hosts it and is given the value.
+/// docs/08: an invite registers one key. Two keys redeeming one invite at
+/// once: exactly one wins, and the account signs in with that key only.
 #[tokio::test]
-async fn a_new_owner_of_a_removed_agent_does_not_inherit_its_secrets() {
-    let (s, _k) = support::with_keyring().await;
-    let ada = s.caller("user:ada").await;
-    let r = ada
-        .put(
-            "/secrets/gh",
-            &json!({"value": "ghp_review-value", "owner": "user:ada"}),
-        )
-        .await;
-    assert_eq!(r.status, 201, "{:?}", r.body);
-    let decl = |owner: &str| {
-        json!({"owner": owner, "card": {"description": "fixes"}, "takes_from": [owner],
-               "run": {"command": ["fix"], "secrets": [{"name": "gh", "expose": "env"}]}})
-    };
-    assert_eq!(
-        ada.put("/agents/fixer", &decl("user:ada")).await.status,
-        200
-    );
-    let r = ada
-        .put(
-            "/grants",
-            &json!({"principal": "agent:fixer", "verb": "use", "resource": "secret:gh",
-                    "conditions": {"expose": true}}),
-        )
-        .await;
-    assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(ada.delete("/agents/fixer", &json!({})).await.status, 200);
-
-    s.grant("user:mallory", Verb::Manage, "channel:scratch")
-        .await;
-    let mallory = s.caller("user:mallory").await;
-    let r = mallory.put("/agents/fixer", &decl("user:mallory")).await;
-    assert_eq!(r.status, 200, "{:?}", r.body);
-    let runner = TestRunner::new("mallory-laptop");
-    runner.enrol(&mallory, &[]).await;
-    let me = runner.sign_in(&s).await;
-    let t = mallory
-        .post(
-            "/tasks",
-            &json!({"channel": "scratch", "text": "x", "for": "agent:fixer"}),
-        )
-        .await;
-    assert_eq!(t.status, 201, "{:?}", t.body);
-    let task = t.body["id"].as_str().unwrap().to_owned();
-    let c = me
-        .post("/tasks/claim", &json!({"agents": ["agent:fixer"]}))
-        .await;
-    let epoch = c.body["task"]["epoch"].as_u64().unwrap().to_string();
-    let nonce = runner.nonce(&s).await;
-    let fields = [
-        s.url.as_str(),
-        &runner.principal(),
-        "gh",
-        &task,
-        &epoch,
-        "env",
-        "none",
-        &nonce,
-    ];
-    let sig = runner.sign("stafet-release-v1", &fields);
-    let r = me
-        .post(
-            "/secrets/gh/release",
-            &json!({"task": task, "agent": "agent:fixer", "mode": "env", "isolation": "none",
-                    "nonce": nonce, "signature": sig}),
-        )
-        .await;
-    assert_ne!(
-        r.body["value"].as_str(),
-        Some("ghp_review-value"),
-        "mallory's runner was given ada's secret"
-    );
-}
-
-/// docs/08: a runner belongs to the person who enrolled it. Two people
-/// enrolling one new name at once: the loser's key must not land on the
-/// winner's runner.
-#[tokio::test]
-async fn racing_enrolments_never_put_one_persons_key_on_anothers_runner() {
+async fn racing_redemptions_of_one_invite_register_one_key() {
     let s = TestServer::start().await;
-    let ada = s.caller("user:ada").await;
-    let mallory = s.caller("user:mallory").await;
-    let mut crossed = vec![];
-    for i in 0..40 {
+    let admin = s.admin().await;
+    let mut both = vec![];
+    for i in 0..20 {
         let name = format!("box-{i}");
-        let (a, m) = (TestRunner::new(&name), TestRunner::new(&name));
-        let body = |r: &TestRunner| json!({"name": r.name, "public_key": r.jwk(), "pools": []});
-        let (ba, bm) = (body(&a), body(&m));
-        tokio::join!(ada.post("/runners", &ba), mallory.post("/runners", &bm));
-        let row: (String, String) =
-            sqlx::query_as("select owner, public_key from runners where name = $1")
-                .bind(format!("runner:{name}"))
-                .fetch_one(s.ctx().pool())
-                .await
-                .unwrap();
-        let ada_key = a.key.public_key().to_base64url();
-        let mal_key = m.key.public_key().to_base64url();
-        if (row.0 == "user:ada" && row.1 == mal_key)
-            || (row.0 == "user:mallory" && row.1 == ada_key)
-        {
-            crossed.push(name);
+        let r = admin
+            .put(
+                &format!("/service-accounts/{name}"),
+                &json!({"managers": []}),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{:?}", r.body);
+        let inv = admin
+            .post(
+                "/invites",
+                &json!({"principal": format!("svc:{name}"), "ttl": 600}),
+            )
+            .await;
+        let inv = inv.body["token"].as_str().unwrap().to_owned();
+        let (a, b) = (
+            TestKey::new(&format!("svc:{name}")),
+            TestKey::new(&format!("svc:{name}")),
+        );
+        let go = |k: &TestKey| {
+            let body = json!({"grant": "invite", "invite": inv, "public_key": k.jwk()});
+            let s = &s;
+            async move { support::token(s, &body).await.status }
+        };
+        let (ra, rb) = tokio::join!(go(&a), go(&b));
+        if ra == 200 && rb == 200 {
+            both.push(name);
         }
     }
-    assert!(crossed.is_empty(), "keys crossed owners on {crossed:?}");
+    assert!(
+        both.is_empty(),
+        "one invite registered two keys on {both:?}"
+    );
 }
 
 /// docs/04 rule 5 again: `to: "person"` needs no `instruct` because it is a
@@ -374,17 +307,6 @@ async fn names_in_use_and_the_helpers_need_an_admin() {
         )
         .await;
     assert_eq!(r.status, 201, "{:?}", r.body);
-    // A runner name with a live token through it.
-    let ok = TestRunner::new("free-box");
-    ok.enrol(&mallory, &[]).await;
-    s.grant("runner:taken-box", Verb::Host, "pool:gpu").await;
-    let r = mallory
-        .post(
-            "/runners",
-            &json!({"name": "taken-box", "public_key": TestRunner::new("taken-box").jwk(), "pools": []}),
-        )
-        .await;
-    assert_eq!(r.status, 403, "{:?}", r.body);
 }
 
 /// Removing ends everything given to the name; registered again, it starts

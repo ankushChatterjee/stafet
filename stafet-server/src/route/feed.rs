@@ -9,8 +9,8 @@ use axum::{Json, extract::State};
 use sqlx::{PgConnection, Row};
 use stafet_kernel::{Caller, Ctx, Error, Path, Policy, Query, Result, Tx, Write};
 use stafet_proto::{
-    ChannelPath, HoldKind, Id, IdKind, MAX_WAIT_SECS, Principal, PrincipalKind, Resource, Task,
-    TaskState, Timestamp, Verb,
+    ChannelPath, HoldKind, Id, IdKind, MAX_WAIT_SECS, Principal, Resource, Task, TaskState,
+    Timestamp, Verb,
     api::route::{
         Feed, FeedItem, FeedQuery, ItemKind, ItemState, NewItem, PutItems, Urgency, Why, Written,
     },
@@ -226,14 +226,18 @@ pub(super) async fn put_items(
     Ok(Json(Written { written, dropped }))
 }
 
-/// The agent itself (any token of it), a runner that may serve it, the
+/// The agent itself (any token of it), the account that owns it, the
 /// ranker, or an admin.
 async fn may_see(conn: &mut PgConnection, caller: &Caller, agent: &Principal) -> Result<()> {
     if caller.principal == *agent || caller.is_admin() || caller.principal == super::ranker() {
         return Ok(());
     }
-    if caller.principal.kind() == PrincipalKind::Runner
-        && directory::may_host(conn, caller, agent).await?
+    if caller.principal.is_account()
+        && caller.attempt.is_none()
+        && directory::owners(conn, std::slice::from_ref(agent))
+            .await?
+            .get(agent)
+            .is_some_and(|o| stafet_core::may_claim(&caller.principal, o))
     {
         return Ok(());
     }

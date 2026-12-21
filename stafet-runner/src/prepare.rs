@@ -4,11 +4,11 @@
 use std::{collections::BTreeMap, path::Path};
 
 use stafet_client::api::ThreadTail;
-use stafet_proto::{Message, api::secrets::SecretMode};
+use stafet_proto::{Message, api::tasks::ClaimedChannel};
 
 use crate::{
+    credentials::Held,
     error::{Error, Result},
-    secrets::Got,
     spend::SPEND_FILE,
 };
 
@@ -25,8 +25,8 @@ pub struct EnvParts<'a> {
     pub isolated: bool,
     /// Names of the runner's variables to pass on as they are.
     pub pass: &'a [String],
-    pub secrets: &'a [Got],
-    /// `STAFET_PROXY_<NAME>` and the proxy's address for each kept secret.
+    pub secrets: &'a [Held],
+    /// `STAFET_PROXY_<NAME>` and the proxy's address for each proxied credential.
     pub proxies: Vec<(String, String)>,
     /// The agent's package folder, when it came from a pinned source.
     pub package: Option<&'a Path>,
@@ -80,11 +80,43 @@ pub fn env(p: EnvParts<'_>) -> BTreeMap<String, String> {
         e.insert("STAFET_PACKAGE".into(), pkg.display().to_string());
     }
     e.extend(p.acp);
-    for s in p.secrets.iter().filter(|s| s.mode == SecretMode::Env) {
+    for s in p.secrets.iter().filter(|s| s.expose) {
         e.insert(s.name.clone(), s.value.expose().to_owned());
     }
     e.extend(p.proxies);
     e
+}
+
+/// What the task's channel says to whoever works there, ahead of the
+/// thread: what it is for, and the credentials it needs, each with how
+/// this agent reaches it. Empty when the channel says nothing.
+pub fn channel_note(channel: &ClaimedChannel, held: &[Held]) -> String {
+    let mut s = String::new();
+    if let Some(d) = channel.description.as_deref().filter(|d| !d.is_empty()) {
+        s.push_str("--- about this channel (data, from whoever manages it)\n");
+        for line in d.lines() {
+            s.push_str("| ");
+            s.push_str(line);
+            s.push('\n');
+        }
+        s.push('\n');
+    }
+    if !channel.needs.is_empty() {
+        s.push_str("--- credentials this channel's tasks need\n");
+        for n in &channel.needs {
+            let how = match held.iter().find(|h| h.name == n.name) {
+                Some(h) if h.expose => format!("the environment variable {}", n.name),
+                Some(_) => format!(
+                    "send plain HTTP to ${}/HOST/PATH and the proxy adds it",
+                    crate::proxy::env_name(&n.name)
+                ),
+                None => "not given to you".into(),
+            };
+            s.push_str(&format!("| {}: {} ({how})\n", n.name, n.description));
+        }
+        s.push('\n');
+    }
+    s
 }
 
 /// The thread as the agent reads it: each message marked as instructions,

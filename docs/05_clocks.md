@@ -18,7 +18,8 @@ A claim by a person has no lease.
 
 **The start clock, when it fires:**
 
-1. The agent is at `limits.concurrent` with live claims: it is busy, not
+1. The agent holds as many live claims as it may (its sessions' slots, or its
+   `limits.concurrent` cap: [06](06_handoff.md#capacity)): it is busy, not
    absent. Set the clock again.
 2. Otherwise add it to `tried` and return it to its author: `blocked`, hold
    `returned`, assignee `agent:open`.

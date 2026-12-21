@@ -216,6 +216,7 @@ impl Board {
             harness: self.harness.get().cloned(),
             model: a.model,
             agents: a.agents,
+            session: None,
             id: None,
             under: a.under,
             labels: Labels::new(),

@@ -316,12 +316,14 @@ pub fn new_key(ctx: &Ctx, path: &Path) -> Result<()> {
         ctx.out.doc(&json!({ "path": path }));
     } else {
         println!("made  {}", tilde(path));
-        println!("keep a copy: lose it and the stored secrets are gone");
+        println!(
+            "keep a copy: lose it and what it seals (hook secrets, subscription keys) is gone"
+        );
     }
     Ok(())
 }
 
-/// `secrets rewrap`: seals every stored value under the key file's first key.
+/// `keys rewrap`: seals every stored value under the key file's first key.
 pub async fn rewrap(ctx: &Ctx) -> Result<()> {
     let c = config()?;
     if c.master_key_file.is_none() {

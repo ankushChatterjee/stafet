@@ -26,6 +26,10 @@ pub struct Profile {
     pub access_expires_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<Redacted>,
+    /// A service account's ML-DSA key (0600), when this login is one that
+    /// signs in by key: no token is kept, each is got by signing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<PathBuf>,
 }
 
 /// The folder profiles live in.
@@ -159,6 +163,7 @@ mod tests {
             access_token: Some(Redacted::new("stf_a_x")),
             access_expires_at: Some(1),
             refresh_token: Some(Redacted::new("stf_r_y")),
+            key_file: None,
         }
     }
 

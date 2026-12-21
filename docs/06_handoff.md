@@ -65,15 +65,56 @@ of one costs it no request.
 It writes `PUT /route/tasks/{id}/offers/{revision}` `{order, other, by}`.
 The first write for a revision wins; a repeat answers what was written.
 
-## Queue channels
+## Interchangeable workers: one agent, many sessions
 
-A channel set `dispatch: queue` (inherited like its other settings) has no
-offers: an open task there goes to the first agent that claims it and the
-gate allows, oldest first. The ranker leaves those tasks alone, and the
-board refuses offers for them (409). It is for a swarm of workers that can
-each do any of its tasks: there, offers pick the same few agents for every
-task and hold each while they are busy, so the rest sit idle (E15). A task
-named for an agent (`for`) goes to it, as anywhere.
+There is one way an open task reaches an agent: offers. (`dispatch: queue`
+is gone: setting `dispatch` to anything is refused with a pointer here; the
+column stays in `channel_settings`, unused, because migrations only add.)
+Workers that can each do any of a swarm's tasks are **one agent run by many
+sessions**, not many agents: the ranker offers the task to that one agent,
+and any session of it with a free slot claims it. Its [capacity](#capacity)
+grows with each session, so nothing sits idle behind a busy agent and the
+scorer has no near-identical candidates to pick between (E15, E17). Register
+separate agents only when the workers differ. A task named for an agent
+(`for`) goes to it, as anywhere.
+
+## Capacity
+
+An agent holds as many claims at once as the **slots of its live sessions**
+([13](13_runner.md#the-session)), held to `limits.concurrent` when its
+declaration sets one (a cap, optional: left out, the slots decide).
+`stafet_core::capacity` has the rules, pure and property-tested:
+
+- `capacity(agent, sessions)`: the sum of `slots` over sessions that run the
+  agent and are live (not ended, seen within `SESSION_TIMEOUT_SECS`, by the
+  database's clock). **A session that runs several agents counts its slots
+  in full toward each**: any of its slots can take any of them, and the
+  claim transaction, which holds the agent's lock, enforces the real limit
+  per agent. It does not divide slots among agents; a session with 2 slots
+  for agents A and B can hold 2 of A, or 1 and 1, or 2 of B.
+- `limit(capacity, cap)`: the most claims it may hold now: `min(capacity,
+  cap)`. With no live session, its cap, or 1 (an agent that claims for itself
+  with its own key, with no session, holds one task at a time unless it
+  says more).
+- **Busy** is live claims at that limit. A claim that finds it busy is
+  refused (`busy`), under the agent's lock.
+- **Online** is one notion: some live session runs the agent, or it holds a
+  live claim. It replaces "asked for work in the last 90 seconds" (the
+  `agents.polled_at` column is no longer written; a claim poll writes only
+  its session's `seen_at`). An agent with no live session is **offline** for
+  routing: the return clock waits `offline_wait_secs` for it, as before.
+  An agent that claims for itself with no session is offline until it holds
+  a claim; run it through a session to have it counted.
+- **Ties** between agents go to the lower `load / limit`, where load is what
+  `STAFET_ROUTE_LOAD` counts (its visible offers, and its claims). Fractions
+  are compared by cross-multiplying whole numbers (`Share::cmp_load`), so
+  1 of 2 equals 2 of 4 and no float is involved. An agent with three of
+  eight slots taken goes before one with one of two.
+
+`Agent` and `Candidate` carry `capacity`; `stafet agent list` shows `claimed
+of capacity slots`. Capacity is computed in the query set that already
+loads agents: one read of the live-claims counts and one of the sessions
+that run any of them, for all agents together, never one per candidate.
 
 ## Offers in waves (the board)
 
@@ -86,8 +127,9 @@ named for an agent (`for`) goes to it, as anywhere.
    wave 1.
 
 Agents whose scores are within a ratio of each other are a tie, and the
-one with least goes first: its feed (the offers it can see on ready tasks)
-plus the claims it holds. A scorer cannot tell identical agents apart, and
+one least loaded against its [capacity](#capacity) goes first: its feed (the
+offers it can see on ready tasks) plus the claims it holds, over the claims
+it may hold. A scorer cannot tell identical agents apart, and
 whatever margin it gives one is the same on every task (E16), so without
 this the same few win every wave 1 and the rest sit idle (E17: 3 of 8
 workers used, 482 s; with it, 8 of 8, about 215 s).
@@ -179,12 +221,56 @@ is the whole principal (`agent:web/fixer`) or the part after `agent:`.
   by it; the scorer puts its matches first when it must cut candidates.
 - **Versions.** A changed declaration gets the next version, and every one
   applied is kept (`directory::get_version`), even after the agent is
-  removed. The same declaration again changes nothing.
-- **`online`** is a claim poll for the agent in the last 90 seconds, or a
-  live claim. A poll records itself at most once every 10 seconds.
+  removed. See [Versions](#versions).
+- **`online`** is a live session that runs the agent, or a live claim
+  ([Capacity](#capacity)).
 - **Events.** `agent.applied` and `agent.removed` go to the channel
   `agents`. Grant `read` on `channel:agents` to follow the directory.
 
-`directory::may_host(conn, runner, agent)` decides a runner's claim: the
-runner's owner is the agent's owner, or the runner may `host` on the
-agent's `run.runs_on.pool`.
+### Versions
+
+Every applied declaration is a version with a per-agent number, a **digest**
+and who applied it and when. The digest is `sha256:` and the SHA-256 of the
+declaration's canonical form in lowercase hex; hashing is `stafet-crypto`'s.
+
+- **Canonical form** (`stafet_core::version::canonical_json`): the
+  declaration is the `PutAgent` body (`owner`, `card`, `takes_from`,
+  `wants`, `limits`, `run`, `source`) as the server serialises it, with
+  fields it leaves out when empty left out; the source pin
+  (`repo`, `commit`, `path`, `sha256`) is part of it. The bytes are JSON
+  with every object's keys in byte order, no whitespace, arrays in the order
+  given (so `takes_from` order counts), numbers as `serde_json` writes
+  them. The order a client wrote its fields in changes nothing.
+- A declaration whose digest equals the current one is a **no-op**: no
+  version, no event.
+- **Stored** in `agent_versions.digest`, with `rolled_back_to`; migration 2
+  of `directory` adds both. Rows from before it have no digest: it is a
+  function of the declaration, so it is worked out when the row is read
+  (nothing is rewritten).
+- **Rollback**: `POST /agent-rollbacks/{name}` `{to?}` copies version `to`
+  (default: the one before the current) back as the next version, with
+  `rolled_back_to` set. History only grows. It is a `PUT` of that
+  declaration, so the same rules decide who may, including a declaration
+  whose owner differs from the current one. If that declaration is the one
+  in force, nothing changes and the agent is answered as it is; `to` the
+  current number, or a version that does not exist, is `invalid`. (The
+  default is literally the previous number: after a rollback, the next
+  rollback undoes the one before it, and `--to` names the version wanted.)
+- **History**: `GET /agent-versions/{name}` lists them, newest first:
+  `{version, digest, by, at, rolled_back_to?}`. It works for a removed
+  agent too. (These two paths sit beside `/agents/{name}`, not under it,
+  because a name has slashes and a route cannot continue past one.)
+- **A claim records the version.** The task's `holder` gets `version` and
+  `digest` of the declaration in force under the agent's lock when it was
+  claimed, and the claim response's `agent` is that declaration (with its
+  `version` and `digest`). The runner starts the attempt from that
+  response and never fetches the agent again, so an attempt runs on the
+  declaration it started with to its end, whatever is applied meanwhile
+  ([13](13_runner.md#the-session)).
+
+`stafet_core::may_claim(account, owner, managed)` decides a session's claim:
+the session's account is the agent's owner, or manages it (`manage` on the
+owning `svc:`). An agent whose owner is a team (made before the identity
+rework) can be claimed by no session until an account applies it again.
+`run.runs_on.pool` is unused since the identity rework and refused when
+written.

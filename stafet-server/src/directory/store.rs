@@ -3,11 +3,13 @@
 
 use serde_json::json;
 use sqlx::{PgConnection, Row, postgres::PgRow};
-use stafet_kernel::{Actor, Caller, Error, NewEvent, Result, Tx};
+use stafet_kernel::{Actor, Error, NewEvent, Result, Tx};
 use stafet_proto::{
-    Agent, ChannelPath, EventKind, Limits, Principal, PrincipalKind, Resource, Timestamp, Verb,
-    api::{access::Grant, directory::PutAgent},
-    check_secret_name,
+    Agent, ChannelPath, EventKind, Limits, Principal, Resource, Timestamp, Verb,
+    api::{
+        access::Grant,
+        directory::{AgentVersion, PutAgent},
+    },
 };
 use time::OffsetDateTime;
 
@@ -17,21 +19,24 @@ use crate::access::grants;
 /// principal, so no caller can write a grant that looks like one of these.
 const WRITER: &str = "directory";
 
-/// An agent seen polling for claims this recently is online.
-const ONLINE_SECS: i64 = 90;
-
-/// A claim poll records itself at most this often per agent.
-const TOUCH_SECS: i64 = 10;
-
 macro_rules! select_agents {
     ($rest:literal) => {
         concat!(
-            "select a.name, a.decl, a.version, a.updated_at,
-                coalesce(a.polled_at > now() - make_interval(secs => $1), false) as polled
-             from agents a ",
+            "select a.name, a.decl, a.version, a.updated_at from agents a ",
             $rest
         )
     };
+}
+
+/// The digest of a declaration: SHA-256 over its canonical form
+/// (`stafet_core::version`), as `sha256:` and lowercase hex. The pin is
+/// part of the declaration, so a new commit is a new digest.
+pub fn digest(d: &PutAgent) -> Result<String> {
+    let canonical = stafet_core::version::canonical_json(&serde_json::to_value(d)?);
+    Ok(format!(
+        "sha256:{}",
+        stafet_crypto::hex(&stafet_crypto::sha256(canonical.as_bytes()))
+    ))
 }
 
 pub(super) fn channel() -> ChannelPath {
@@ -40,12 +45,16 @@ pub(super) fn channel() -> ChannelPath {
 
 async fn agents_from(conn: &mut PgConnection, rows: &[PgRow]) -> Result<Vec<Agent>> {
     let names: Vec<String> = rows.iter().map(|r| r.get("name")).collect();
+    // Two set-based reads for every agent listed, not one each.
     let claimed = crate::tasks::live_claims(conn, &names).await?;
+    let capacity = crate::sessions::capacities(conn, &names).await?;
     rows.iter()
         .map(|r| {
             let name: String = r.get("name");
             let d: PutAgent = serde_json::from_value(r.get("decl"))?;
+            let digest = digest(&d)?;
             let claimed = claimed.get(&name).copied().unwrap_or(0);
+            let capacity = capacity.get(&name).copied().unwrap_or(0);
             Ok(Agent {
                 name: name
                     .parse()
@@ -58,8 +67,10 @@ async fn agents_from(conn: &mut PgConnection, rows: &[PgRow]) -> Result<Vec<Agen
                 run: d.run,
                 source: d.source,
                 version: u64::try_from(r.get::<i64, _>("version")).unwrap_or(0),
-                online: r.get::<bool, _>("polled") || claimed > 0,
+                digest,
+                online: stafet_core::capacity::is_online(capacity, claimed),
                 claimed,
+                capacity,
                 updated_at: Timestamp::new(r.get::<OffsetDateTime, _>("updated_at")),
             })
         })
@@ -68,8 +79,7 @@ async fn agents_from(conn: &mut PgConnection, rows: &[PgRow]) -> Result<Vec<Agen
 
 /// An agent as registered now, or `None`.
 pub async fn get(conn: &mut PgConnection, name: &Principal) -> Result<Option<Agent>> {
-    let rows = sqlx::query(select_agents!("where a.name = $2"))
-        .bind(ONLINE_SECS as f64)
+    let rows = sqlx::query(select_agents!("where a.name = $1"))
         .bind(name.to_string())
         .fetch_all(&mut *conn)
         .await?;
@@ -79,7 +89,6 @@ pub async fn get(conn: &mut PgConnection, name: &Principal) -> Result<Option<Age
 /// Every registered agent, by name.
 pub async fn list(conn: &mut PgConnection) -> Result<Vec<Agent>> {
     let rows = sqlx::query(select_agents!("order by a.name"))
-        .bind(ONLINE_SECS as f64)
         .fetch_all(&mut *conn)
         .await?;
     agents_from(conn, &rows).await
@@ -101,6 +110,29 @@ pub async fn get_version(
     Ok(decl.map(serde_json::from_value).transpose()?)
 }
 
+/// The owners of the agents among `names` that exist; one query, for the
+/// claim poll.
+pub async fn owners(
+    conn: &mut PgConnection,
+    names: &[Principal],
+) -> Result<std::collections::HashMap<Principal, Principal>> {
+    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+    let rows = sqlx::query("select name, owner from agents where name = any($1)")
+        .bind(&names)
+        .fetch_all(conn)
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let parse = |c: &str| {
+                r.get::<String, _>(c)
+                    .parse::<Principal>()
+                    .map_err(|e| Error::internal(format!("stored agent: {e}")))
+            };
+            Ok((parse("name")?, parse("owner")?))
+        })
+        .collect()
+}
+
 /// An agent's limits; the defaults for one not registered.
 pub async fn limits(conn: &mut PgConnection, name: &Principal) -> Result<Limits> {
     let decl: Option<serde_json::Value> =
@@ -114,40 +146,48 @@ pub async fn limits(conn: &mut PgConnection, name: &Principal) -> Result<Limits>
         .unwrap_or_default())
 }
 
-/// Records a claim poll for `online`. At most one write per agent every
-/// few seconds, however often it polls.
-pub async fn touch(conn: &mut PgConnection, names: &[Principal]) -> Result<()> {
-    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
-    // Many polls at once for one agent: the first records it, the rest
-    // skip the row it holds rather than wait for it.
-    sqlx::query(
-        "update agents set polled_at = now() where name in (
-             select name from agents where name = any($1)
-               and (polled_at is null or polled_at < now() - make_interval(secs => $2))
-             for update skip locked)",
+/// The `limits.concurrent` cap of each of `names` that is registered
+/// (`None`: it sets none); one query.
+pub async fn caps(
+    conn: &mut PgConnection,
+    names: &[String],
+) -> Result<std::collections::HashMap<String, Option<u32>>> {
+    let rows = sqlx::query(
+        "select name, (decl -> 'limits' ->> 'concurrent')::bigint as cap from agents
+         where name = any($1)",
     )
-    .bind(&names)
-    .bind(TOUCH_SECS as f64)
-    .execute(conn)
+    .bind(names)
+    .fetch_all(conn)
     .await?;
-    Ok(())
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get("name"),
+                r.get::<Option<i64>, _>("cap")
+                    .and_then(|c| u32::try_from(c).ok()),
+            )
+        })
+        .collect())
 }
 
-/// Whether `runner` may claim for `agent`: the runner's owner is the
-/// agent's owner, or the runner may `host` on the agent's pool.
-pub async fn may_host(conn: &mut PgConnection, runner: &Caller, agent: &Principal) -> Result<bool> {
-    let Some(a) = get(conn, agent).await? else {
-        return Ok(false);
-    };
-    if crate::identity::runner_owner(conn, &runner.principal)
-        .await?
-        .as_ref()
-        == Some(&a.owner)
-    {
-        return Ok(true);
+/// What a rule needs about `agent`: its cap, claims, capacity and the
+/// version in force.
+pub fn rule_ctx(a: &Agent) -> stafet_core::AgentCtx {
+    stafet_core::AgentCtx {
+        limits: a.limits.clone(),
+        live_claims: a.claimed,
+        capacity: a.capacity,
+        version: Some((a.version, a.digest.clone())),
     }
-    let pool = a.run.and_then(|r| r.runs_on).and_then(|r| r.pool);
-    Ok(pool.is_some_and(|p| runner.can(Verb::Host, &Resource::Pool(p))))
+}
+
+/// [`rule_ctx`] for the agent registered as `name`; the defaults (no
+/// version) for one that is not.
+pub async fn agent_ctx(conn: &mut PgConnection, name: &Principal) -> Result<stafet_core::AgentCtx> {
+    Ok(get(conn, name)
+        .await?
+        .map_or_else(stafet_core::AgentCtx::default, |a| rule_ctx(&a)))
 }
 
 fn check(name: &Principal, d: &PutAgent) -> Result<()> {
@@ -155,24 +195,20 @@ fn check(name: &Principal, d: &PutAgent) -> Result<()> {
     if !name.is_agent() || *name == Actor::system().principal {
         return bad(format!("{name} cannot be registered as an agent"));
     }
-    if !matches!(d.owner.kind(), PrincipalKind::User | PrincipalKind::Team) {
+    if !d.owner.is_account() {
         return bad(format!(
-            "an agent's owner is a user or a team, not {}",
+            "an agent's owner is a user or a service account, not {}",
             d.owner
         ));
     }
     if d.takes_from.len() > 100 {
         return bad("takes_from has at most 100 entries".into());
     }
-    if d.takes_from
-        .iter()
-        .any(|p| p.kind() == PrincipalKind::Runner)
-    {
-        return bad("a runner does not instruct; name its owner instead".into());
-    }
     let l = &d.limits;
-    if !(1..=1000).contains(&l.concurrent) {
-        return bad("limits.concurrent is 1 to 1000".into());
+    if l.concurrent.is_some_and(|c| !(1..=1000).contains(&c)) {
+        return bad(
+            "limits.concurrent is a cap of 1 to 1000; leave it out for the sessions' slots".into(),
+        );
     }
     if l.attempt == Some(0) {
         return bad("limits.attempt is at least 1 second".into());
@@ -187,7 +223,10 @@ fn check(name: &Principal, d: &PutAgent) -> Result<()> {
             _ => return bad("run takes either a command or a harness".into()),
         }
         for s in &run.secrets {
-            check_secret_name(&s.name)?;
+            stafet_proto::credentials::check_name(s)?;
+        }
+        if run.runs_on.as_ref().is_some_and(|r| r.pool.is_some()) {
+            return bad("runs_on.pool is gone: a runner is a session of the agent's owner".into());
         }
     }
     Ok(())
@@ -195,28 +234,48 @@ fn check(name: &Principal, d: &PutAgent) -> Result<()> {
 
 /// Registers or replaces `name`'s declaration and its `instruct` grants.
 /// `tx` holds the agent's lock and [`super::CHANNEL`]'s. A declaration
-/// equal to the current one changes nothing.
+/// with the digest of the current one changes nothing.
 pub async fn put(tx: &mut Tx, by: &Actor, name: &Principal, d: PutAgent) -> Result<Agent> {
+    apply(tx, by, name, d, None).await
+}
+
+/// [`put`], recording that the declaration is version `rolled_back_to`
+/// copied back.
+pub async fn apply(
+    tx: &mut Tx,
+    by: &Actor,
+    name: &Principal,
+    d: PutAgent,
+    rolled_back_to: Option<u64>,
+) -> Result<Agent> {
     check(name, &d)?;
     let channel = channel();
     if !(tx.holds(&channel) && tx.holds_agent(name)) {
         return Err(Error::internal("directory::put without its locks"));
     }
     let decl = serde_json::to_value(&d)?;
-    let same: Option<bool> = sqlx::query_scalar("select decl = $2 from agents where name = $1")
-        .bind(name.to_string())
-        .bind(&decl)
-        .fetch_optional(&mut **tx)
-        .await?;
-    if same != Some(true) {
+    let new_digest = digest(&d)?;
+    let current: Option<serde_json::Value> =
+        sqlx::query_scalar("select decl from agents where name = $1")
+            .bind(name.to_string())
+            .fetch_optional(&mut **tx)
+            .await?;
+    let same = match current {
+        Some(c) => digest(&serde_json::from_value::<PutAgent>(c)?)? == new_digest,
+        None => false,
+    };
+    if !same {
         let version: i64 = sqlx::query_scalar(
-            "insert into agent_versions (name, version, decl, by)
-             select $1, coalesce(max(version), 0) + 1, $2, $3 from agent_versions where name = $1
+            "insert into agent_versions (name, version, decl, by, digest, rolled_back_to)
+             select $1, coalesce(max(version), 0) + 1, $2, $3, $4, $5
+             from agent_versions where name = $1
              returning version",
         )
         .bind(name.to_string())
         .bind(&decl)
         .bind(by.principal.to_string())
+        .bind(&new_digest)
+        .bind(rolled_back_to.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
         .fetch_one(&mut **tx)
         .await?;
         sqlx::query(
@@ -237,7 +296,6 @@ pub async fn put(tx: &mut Tx, by: &Actor, name: &Principal, d: PutAgent) -> Resu
                 principal: p.clone(),
                 verb: Verb::Instruct,
                 resource: resource.clone(),
-                conditions: None,
             };
             grants::add_kept(tx, &g, WRITER).await?;
         }
@@ -247,13 +305,50 @@ pub async fn put(tx: &mut Tx, by: &Actor, name: &Principal, d: PutAgent) -> Resu
             kind: EventKind::AgentApplied,
             subject: name.to_string(),
             actor: by,
-            data: json!({ "version": version, "owner": d.owner }),
+            data: json!({
+                "version": version, "owner": d.owner, "digest": new_digest,
+                "rolled_back_to": rolled_back_to,
+            }),
         })
         .await?;
     }
     get(tx, name)
         .await?
         .ok_or_else(|| Error::internal("an agent just written is missing"))
+}
+
+/// Every applied version of `name`, newest first, even of one since
+/// removed. A row from before digests were stored gets its digest from
+/// its declaration, which is all a digest is.
+pub async fn versions(conn: &mut PgConnection, name: &Principal) -> Result<Vec<AgentVersion>> {
+    let rows = sqlx::query(
+        "select version, decl, by, at, digest, rolled_back_to from agent_versions
+         where name = $1 order by version desc",
+    )
+    .bind(name.to_string())
+    .fetch_all(conn)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            let stored: Option<String> = r.get("digest");
+            let digest = match stored {
+                Some(d) => d,
+                None => digest(&serde_json::from_value::<PutAgent>(r.get("decl"))?)?,
+            };
+            Ok(AgentVersion {
+                version: u64::try_from(r.get::<i64, _>("version")).unwrap_or(0),
+                digest,
+                by: r
+                    .get::<String, _>("by")
+                    .parse()
+                    .map_err(|e| Error::internal(format!("stored agent version: {e}")))?,
+                at: Timestamp::new(r.get::<OffsetDateTime, _>("at")),
+                rolled_back_to: r
+                    .get::<Option<i64>, _>("rolled_back_to")
+                    .and_then(|n| u64::try_from(n).ok()),
+            })
+        })
+        .collect()
 }
 
 /// Removes `name` and the grants its declaration wrote; its history

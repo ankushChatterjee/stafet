@@ -5,10 +5,17 @@
 //! Candidates are picked without locks. Each
 //! is then tried in a transaction holding the agent's lock and the
 //! channel's, where the rule checks it again and the concurrency limit;
-//! on a loss the next one is tried. With `wait`, the request sleeps on the
+//! on a loss the next one is tried. Through a session, a claim also skips
+//! what the session cannot fill: an agent whose `run.secrets` are not all
+//! among the credential names the session stated for it, and a task whose
+//! channel needs are not (`docs/04_tasks.md`). With `wait`, the request sleeps on the
 //! waker, holding no connection, until a task event could change the answer.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{Extension, Json, extract::State};
 use sqlx::{Postgres, QueryBuilder, Row};
@@ -17,13 +24,14 @@ use stafet_kernel::{Attempt, Caller, Ctx, Error, Result};
 use stafet_proto::{
     Agent, ChannelPath, ErrorCode, EventKind, Id, IdKind, MAX_WAIT_SECS, Principal, PrincipalKind,
     Ran,
-    api::tasks::{ClaimRequest, ClaimResponse},
+    api::tasks::{ClaimRequest, ClaimResponse, ClaimedChannel},
+    credentials::missing,
 };
 
 use super::{Shared, actions::TOKEN_GRACE, store};
 use crate::{
     access::tokens::{self, Mint, TokenKind},
-    directory,
+    directory, sessions,
 };
 
 /// Candidates read per round. More than one, so a loss rarely needs
@@ -45,11 +53,7 @@ pub(super) async fn claim(
     if caller.attempt.is_some() {
         return Err(Error::forbidden("an attempt token cannot claim"));
     }
-    let agents = allowed(&ctx, &caller, &req).await?;
-    {
-        let mut conn = ctx.conn().await?;
-        directory::touch(&mut conn, &agents).await?;
-    }
+    let who = allowed(&ctx, &caller, &req).await?;
     let wait = req.wait.unwrap_or(0);
     if wait > MAX_WAIT_SECS {
         return Err(Error::invalid(format!(
@@ -71,42 +75,112 @@ pub(super) async fn claim(
                         && under.as_ref().is_none_or(|u| u.covers(&t.channel))
                 })
             },
-            || try_claim(&ctx, &shared, &caller, &agents, &req),
+            || try_claim(&ctx, &shared, &caller, &who, &req),
         )
         .await?;
     Ok(Json(found.unwrap_or(ClaimResponse {
         task: None,
         token: None,
         agent: None,
+        channel: None,
     })))
 }
 
-/// Who the claim is for: the caller itself, or agents a runner may host.
-async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Vec<Principal>> {
+/// Who a claim is for, and through what.
+struct Claimer {
+    agents: Vec<Principal>,
+    /// The runner session claiming, which every agent's owner is the
+    /// account of.
+    session: Option<Id>,
+    /// The credential names the session stated, per agent: what it can fill.
+    held: BTreeMap<Principal, BTreeSet<String>>,
+}
+
+/// What one try at a candidate came to.
+enum Outcome {
+    Won(Box<ClaimResponse>),
+    /// No longer ready for this agent.
+    Gone,
+    /// The session cannot fill the agent's declared names (it is dropped
+    /// from this claim), or the task's channel needs (the task is passed
+    /// over, and stays ready for others).
+    Unfilled {
+        agent_wide: bool,
+    },
+}
+
+/// Who the claim is for: the caller itself, or, through a live session of
+/// its account, the agents of the session that the account owns.
+async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claimer> {
     if req.agents.len() > MAX_AGENTS {
         return Err(Error::invalid(format!(
             "a claim names at most {MAX_AGENTS} agents"
         )));
     }
-    if req.agents.is_empty() {
-        return match caller.principal.kind() {
-            PrincipalKind::Agent | PrincipalKind::User => Ok(vec![caller.principal.clone()]),
-            _ => Err(Error::invalid("name the agents to claim for")),
+    let Some(sid) = req.session else {
+        return match &req.agents[..] {
+            [] if matches!(
+                caller.principal.kind(),
+                PrincipalKind::Agent | PrincipalKind::User
+            ) =>
+            {
+                Ok(Claimer {
+                    agents: vec![caller.principal.clone()],
+                    session: None,
+                    held: BTreeMap::new(),
+                })
+            }
+            [] => Err(Error::invalid("name the agents to claim for")),
+            named => match named.iter().find(|a| **a != caller.principal) {
+                None => Ok(Claimer {
+                    agents: named.to_vec(),
+                    session: None,
+                    held: BTreeMap::new(),
+                }),
+                Some(a) => Err(Error::forbidden(format!(
+                    "{} may not claim for {a}",
+                    caller.principal
+                ))
+                .with_hint("claim for other agents through a session of their owner's account")),
+            },
         };
+    };
+    if !caller.principal.is_account() {
+        return Err(Error::forbidden(
+            "only a person or a service account has a session",
+        ));
     }
     let mut conn = ctx.conn().await?;
-    for a in &req.agents {
-        let ok = *a == caller.principal
-            || (caller.principal.kind() == PrincipalKind::Runner
-                && directory::may_host(&mut conn, caller, a).await?);
-        if !ok {
+    let seen = sessions::see(&mut conn, sid, &caller.principal)
+        .await?
+        .ok_or_else(|| sessions::ended(sid))?;
+    let agents = if req.agents.is_empty() {
+        seen.agents.clone()
+    } else {
+        req.agents.clone()
+    };
+    if let Some(a) = agents.iter().find(|a| !seen.agents.contains(a)) {
+        return Err(Error::forbidden(format!(
+            "{a} is not one of the session's agents"
+        )));
+    }
+    let owners = directory::owners(&mut conn, &agents).await?;
+    for a in &agents {
+        if !owners
+            .get(a)
+            .is_some_and(|o| core::may_claim(&seen.account, o))
+        {
             return Err(
-                Error::forbidden(format!("{} may not claim for {a}", caller.principal))
-                    .with_hint("a runner claims for agents of its owner, or of a pool it may host"),
+                Error::forbidden(format!("{} may not claim for {a}", seen.account))
+                    .with_hint("a session claims for agents its account owns"),
             );
         }
     }
-    Ok(req.agents.clone())
+    Ok(Claimer {
+        agents,
+        session: Some(sid),
+        held: seen.credentials,
+    })
 }
 
 struct Candidate {
@@ -116,11 +190,15 @@ struct Candidate {
 }
 
 /// Ready tasks for `agents`, best first, read without locks: those named
-/// for them, open tasks with a visible offer to them, open tasks in a
-/// channel that dispatches as a queue, oldest first, and open tasks the
+/// for them, open tasks with a visible offer to them, and open tasks the
 /// ranker has left without offers too long (any of them may try; the
 /// claim checks the gate).
-async fn candidates(ctx: &Ctx, agents: &[Principal], req: &ClaimRequest) -> Result<Vec<Candidate>> {
+async fn candidates(
+    ctx: &Ctx,
+    agents: &[Principal],
+    req: &ClaimRequest,
+    skip: &[uuid::Uuid],
+) -> Result<Vec<Candidate>> {
     let names: Vec<String> = agents.iter().map(ToString::to_string).collect();
     let degraded = super::super::route::timing().degraded_secs as f64;
     let mut b: QueryBuilder<Postgres> = QueryBuilder::new(
@@ -138,17 +216,6 @@ async fn candidates(ctx: &Ctx, agents: &[Principal], req: &ClaimRequest) -> Resu
     b.push_bind(names.clone()).push(
         ") and o.visible_at <= now() and not (t.body -> 'tried' ? o.agent)
              union all
-             select t.id, a.agent, 1.0 from tasks t cross join unnest(",
-    );
-    b.push_bind(names.clone()).push(
-        "::text[]) a(agent)
-             where t.state = 'ready' and t.assignee = 'agent:open'
-               and not (t.body -> 'tried' ? a.agent)
-               and (select s.dispatch from channel_settings s
-                    where s.dispatch is not null
-                      and (s.channel = t.channel or starts_with(t.channel, s.channel || '/'))
-                    order by length(s.channel) desc limit 1) is not distinct from 'queue'
-             union all
              select t.id, a.agent, 0.0 from tasks t cross join unnest(",
     );
     b.push_bind(names).push(
@@ -162,6 +229,11 @@ async fn candidates(ctx: &Ctx, agents: &[Principal], req: &ClaimRequest) -> Resu
     );
     if let Some(id) = req.id {
         b.push(" and t.id = ").push_bind(id.uuid());
+    }
+    if !skip.is_empty() {
+        b.push(" and t.id <> all(")
+            .push_bind(skip.to_vec())
+            .push(")");
     }
     if let Some(u) = &req.under {
         b.push(" and (t.channel = ")
@@ -205,15 +277,17 @@ async fn try_claim(
     ctx: &Ctx,
     shared: &Shared,
     caller: &Caller,
-    agents: &[Principal],
+    who: &Claimer,
     req: &ClaimRequest,
 ) -> Result<Option<ClaimResponse>> {
-    let mut agents = agents.to_vec();
+    let mut agents = who.agents.clone();
+    // Tasks the session cannot fill, left out of the next reads.
+    let mut skip: Vec<uuid::Uuid> = vec![];
     let said = core::ran(req.harness.clone(), req.model.clone()).map_err(store::refused)?;
     // Each page is either won, lost to claims that others made, or drops
     // an agent at its limit, so this ends.
     loop {
-        let found = candidates(ctx, &agents, req).await?;
+        let found = candidates(ctx, &agents, req, &skip).await?;
         let full = found.len() == CANDIDATES as usize;
         for c in found {
             if !agents.contains(&c.agent) {
@@ -226,9 +300,11 @@ async fn try_claim(
             if !still_ready(ctx, &c).await? {
                 continue;
             }
-            match claim_one(ctx, shared, caller, &c, said.clone()).await {
-                Ok(Some(r)) => return Ok(Some(r)),
-                Ok(None) => {}
+            match claim_one(ctx, shared, caller, who, &c, said.clone()).await {
+                Ok(Outcome::Won(r)) => return Ok(Some(*r)),
+                Ok(Outcome::Gone) => {}
+                Ok(Outcome::Unfilled { agent_wide: true }) => agents.retain(|a| *a != c.agent),
+                Ok(Outcome::Unfilled { agent_wide: false }) => skip.push(c.id.uuid()),
                 Err(e) if e.code() == ErrorCode::Busy => agents.retain(|a| *a != c.agent),
                 Err(e) => return Err(e),
             }
@@ -255,62 +331,86 @@ async fn still_ready(ctx: &Ctx, c: &Candidate) -> Result<bool> {
 
 /// What a runner is about to start: it follows the agent's recipe. Anyone
 /// else runs by its own means, whatever the declaration says.
-fn declared(caller: &Caller, agent: Option<&Agent>) -> Option<Ran> {
+fn declared(session: Option<Id>, agent: Option<&Agent>) -> Option<Ran> {
     let run = agent?.run.as_ref()?;
-    (caller.principal.kind() == PrincipalKind::Runner).then(|| Ran {
+    session.map(|_| Ran {
         harness: Some(run.harness.clone().unwrap_or_else(|| "command".into())),
         model: run.model.clone(),
         reported: false,
     })
 }
 
-/// Claims `c` in its own transaction; `None` if it is no longer ready
+/// Claims `c` in its own transaction; `Gone` if it is no longer ready
 /// for this agent. `busy` when the agent is at its limit.
 async fn claim_one(
     ctx: &Ctx,
     shared: &Shared,
     caller: &Caller,
+    who: &Claimer,
     c: &Candidate,
     said: Option<Ran>,
-) -> Result<Option<ClaimResponse>> {
+) -> Result<Outcome> {
+    let session = who.session;
     let mut tx = ctx.begin_for([&c.agent], [&c.channel]).await?;
     let Some(before) = store::load(&mut tx, c.id).await? else {
-        return Ok(None);
+        return Ok(Outcome::Gone);
     };
-    let via = match caller.principal.kind() {
-        PrincipalKind::Runner => Some(caller.principal.clone()),
-        _ => caller.via.clone(),
+    let via = session.or(caller.via);
+    let agent = directory::get(&mut tx, &c.agent).await?;
+    // The account the claim is for: the session's, else the agent's owner,
+    // else (a person claiming for themself) the person.
+    let account = match (&session, &agent) {
+        (Some(_), _) => Some(caller.principal.clone()),
+        (None, Some(a)) => Some(a.owner.clone()),
+        (None, None) => c.agent.is_user().then(|| c.agent.clone()),
     };
     let by = core::Actor {
         principal: c.agent.clone(),
-        via: via.clone(),
+        account: account.clone(),
+        via,
         attempt: None,
         manages: false,
     };
-    let agent = directory::get(&mut tx, &c.agent).await?;
-    let ran = said.or_else(|| declared(caller, agent.as_ref()));
+    // Through a session, what the claim will run must be fillable by the
+    // credentials the runner stated for this agent: the declared version's
+    // names first, then the channel's.
+    let stated = who.held.get(&c.agent).cloned().unwrap_or_default();
+    if session.is_some()
+        && let Some(a) = &agent
+        && let Some(run) = &a.run
+        && !missing(run.secrets.iter().map(String::as_str), &stated).is_empty()
+    {
+        return Ok(Outcome::Unfilled { agent_wide: true });
+    }
+    let ran = said.or_else(|| declared(session, agent.as_ref()));
     let lease = shared.settings.lease_secs;
-    let mut rc = store::rule_ctx(&mut tx, &before, Some(by), lease, None).await?;
+    // The agent's cap, claims, capacity and version, read once under its
+    // lock: the claim is held to them, and records the version.
+    let known = agent.as_ref().map(directory::rule_ctx).unwrap_or_default();
+    let mut rc = store::rule_ctx(&mut tx, &before, Some(by), lease, None, Some(known)).await?;
     if before.assignee.is_open() {
-        // The claimer's limits, and whether the board lets it take it now.
-        let name = c.agent.to_string();
-        let live = store::live_claims(&mut tx, std::slice::from_ref(&name)).await?;
-        rc.agent = Some(core::AgentCtx {
-            limits: directory::limits(&mut tx, &c.agent).await?,
-            live_claims: live.get(&name).copied().unwrap_or(0),
-        });
+        // Whether the board lets the claimer take it now.
         rc.offered = crate::route::claimable(&mut tx, &before, &c.agent).await?;
+    }
+    if session.is_some()
+        && !missing(rc.channel.needs.iter().map(|n| n.name.as_str()), &stated).is_empty()
+    {
+        return Ok(Outcome::Unfilled { agent_wide: false });
     }
     let tr = match core::apply(&before, Command::Claim { ran }, &rc) {
         Ok(tr) => tr,
         Err(r) if r.code == ErrorCode::Busy => return Err(store::refused(r)),
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(Outcome::Gone),
     };
     let t = tr.task;
+    let channel = ClaimedChannel {
+        description: rc.channel.description.clone(),
+        needs: rc.channel.needs.clone(),
+    };
     store::save(&mut tx, &t).await?;
     let actor = stafet_kernel::Actor {
         principal: c.agent.clone(),
-        via: via.clone(),
+        via,
     };
     store::append(&mut tx, &actor, &t, &tr.events).await?;
     let attempt = Attempt {
@@ -323,14 +423,15 @@ async fn claim_one(
         PERSON_TOKEN_SECS
     };
     let mut mint = Mint::new(TokenKind::Attempt, &c.agent, ttl);
-    mint.via = via.as_ref();
+    mint.via = via;
     mint.attempt = Some(&attempt);
     mint.created_by = Some(&caller.principal);
     let minted = tokens::mint(&mut tx, mint).await?;
     tx.commit().await?;
-    Ok(Some(ClaimResponse {
+    Ok(Outcome::Won(Box::new(ClaimResponse {
         task: Some(t),
         token: Some(minted.token),
         agent,
-    }))
+        channel: Some(channel),
+    })))
 }

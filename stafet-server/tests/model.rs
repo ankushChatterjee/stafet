@@ -35,7 +35,13 @@ fn p(s: &str) -> Principal {
 }
 
 /// The model's context for a change made at the server's `now`.
-fn ctx(now: Timestamp, by: Option<Actor>, t: &Task, model: &BTreeMap<Id, Task>) -> core::Ctx {
+fn ctx(
+    now: Timestamp,
+    by: Option<Actor>,
+    t: &Task,
+    model: &BTreeMap<Id, Task>,
+    digests: &BTreeMap<String, String>,
+) -> core::Ctx {
     let mut c = core::Ctx::new(now, by);
     c.channel = ChannelSettings {
         person: Some(p("user:ada")),
@@ -51,10 +57,12 @@ fn ctx(now: Timestamp, by: Option<Actor>, t: &Task, model: &BTreeMap<Id, Task>) 
             .count();
         c.agent = Some(AgentCtx {
             limits: Limits {
-                concurrent: LIMIT,
+                concurrent: Some(LIMIT),
                 ..Limits::default()
             },
             live_claims: live as u32,
+            version: digests.get(&t.assignee.to_string()).map(|d| (1, d.clone())),
+            ..AgentCtx::default()
         });
     }
     c
@@ -79,8 +87,14 @@ async fn random_operations_agree_with_the_model() {
         ..Default::default()
     });
     let s = server(300).await;
+    let mut digests = BTreeMap::new();
     for a in ["a", "b", "c"] {
-        agent(&s, a, &["user:ada"], LIMIT).await;
+        let r = agent(&s, a, &["user:ada"], LIMIT).await;
+        // A claim records the version it started with: the model is told which.
+        digests.insert(
+            format!("agent:{a}"),
+            r.body["digest"].as_str().unwrap().to_owned(),
+        );
     }
     let ada = poster(&s, "user:ada", "m").await;
     ada.put("/channels/m/settings", &json!({"person": "user:ada"}))
@@ -142,6 +156,8 @@ async fn random_operations_agree_with_the_model() {
                     let a = Actor {
                         principal: who,
                         via: None,
+                        // An agent claiming for itself is for its owner.
+                        account: Some(p("user:admin")),
                         attempt: None,
                         manages: false,
                     };
@@ -166,6 +182,7 @@ async fn random_operations_agree_with_the_model() {
                     let a = Actor {
                         principal: tok.caller.principal.clone(),
                         via: None,
+                        account: None,
                         attempt: Some(tok.epoch),
                         manages: false,
                     };
@@ -215,6 +232,7 @@ async fn random_operations_agree_with_the_model() {
                     let a = Actor {
                         principal: p("user:ada"),
                         via: None,
+                        account: None,
                         attempt: None,
                         manages: true,
                     };
@@ -267,7 +285,11 @@ async fn random_operations_agree_with_the_model() {
         };
         // The model runs at the server's clock: the time of the change.
         let now = got.as_ref().map_or(t.updated_at, |g| g.updated_at);
-        let want = core::apply(&t, cmd, &ctx(now, Some(actor.clone()), &t, &model));
+        let want = core::apply(
+            &t,
+            cmd,
+            &ctx(now, Some(actor.clone()), &t, &model, &digests),
+        );
         match (want, got) {
             (Ok(w), Ok(g)) => {
                 assert_eq!(g, w.task, "step {step}: {path} {body}");

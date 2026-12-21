@@ -8,7 +8,7 @@ use stafet_proto::{
     serde_json::Value,
 };
 
-use super::{Actor, Command, Ctx, Refusal, TaskEvent, clocks, end_claim, event};
+use super::{Actor, AgentCtx, Command, Ctx, Refusal, TaskEvent, clocks, end_claim, event};
 
 pub(super) fn run(
     t: &mut Task,
@@ -265,12 +265,13 @@ fn claim(
         let agent = ctx.agent.as_ref().ok_or_else(|| {
             Refusal::new(ErrorCode::Internal, "the agent's limits were not loaded")
         })?;
-        if agent.live_claims >= agent.limits.concurrent {
+        if agent.is_full() {
             return Err(Refusal::new(
                 ErrorCode::Busy,
                 format!(
                     "{} already holds {} claims, its limit",
-                    by.principal, agent.limits.concurrent
+                    by.principal,
+                    crate::capacity::limit(agent.capacity, agent.limits.concurrent)
                 ),
             ));
         }
@@ -279,17 +280,29 @@ fn claim(
         // A person's claim has no lease: nothing would renew it.
         None
     };
+    // What the agent was declared as when it took the task: the attempt
+    // runs on that, whatever is applied meanwhile.
+    let (version, digest) = match ctx.agent.as_ref().filter(|_| by.principal.is_agent()) {
+        Some(AgentCtx {
+            version: Some((n, d)),
+            ..
+        }) => (Some(*n), Some(d.clone())),
+        _ => (None, None),
+    };
     t.epoch += 1;
     t.attempts += 1;
     t.state = TaskState::Claimed;
     t.holder = Some(Holder {
         agent: by.principal.clone(),
-        via: by.via.clone(),
+        account: by.account.clone(),
+        via: by.via,
         epoch: t.epoch,
         since: ctx.now,
         lease_until,
         spent_usd: 0.0,
         ran,
+        version,
+        digest,
     });
     push(ev, t, EventKind::TaskClaimed, None, None);
     Ok(())
@@ -361,11 +374,8 @@ fn complete(
 ) -> Result<(), Refusal> {
     let by = acting_on_own(t, ctx, "complete")?;
     if t.check.is_some() {
-        let via_runner = t
-            .holder
-            .as_ref()
-            .and_then(|h| h.via.as_ref())
-            .is_some_and(|v| v.kind() == stafet_proto::PrincipalKind::Runner);
+        // A session is a runner: only it runs a check.
+        let via_runner = t.holder.as_ref().is_some_and(|h| h.via.is_some());
         if !via_runner {
             return Err(Refusal::new(
                 ErrorCode::Conflict,
@@ -589,7 +599,7 @@ fn outcome(
         text,
         data,
         by: by.principal.clone(),
-        via: by.via.clone(),
+        via: by.via,
         epoch: t.epoch,
         at: ctx.now,
         ran,
@@ -614,6 +624,9 @@ pub(super) fn push(
     e.data.ended = ended;
     if matches!(kind, EventKind::TaskClaimed | EventKind::TaskRunning) {
         e.data.ran = ran_by(t);
+    }
+    if kind == EventKind::TaskClaimed {
+        e.data.account = t.holder.as_ref().and_then(|h| h.account.clone());
     }
     if kind == EventKind::TaskCompleted || t.state.is_terminal() {
         e.data.outcome = t.outcome.clone();

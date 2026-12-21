@@ -31,13 +31,13 @@ pub async fn server(lease_secs: u64) -> TestServer {
     TestServer::start_custom(features(lease_secs), quick).await
 }
 
-/// Registers `name` with `takes_from`, owned by `team:web`, as an admin.
+/// Registers `name` with `takes_from`, owned by `user:admin`, as an admin.
 pub async fn agent(s: &TestServer, name: &str, takes_from: &[&str], concurrent: u32) -> Resp {
     agent_with(
         s,
         name,
         json!({
-            "owner": "team:web",
+            "owner": "user:admin",
             "card": {"description": format!("{name} fixes things")},
             "takes_from": takes_from,
             "limits": {"concurrent": concurrent},
@@ -46,8 +46,15 @@ pub async fn agent(s: &TestServer, name: &str, takes_from: &[&str], concurrent: 
     .await
 }
 
+/// Applies `decl` as its owner, which must be an account.
 pub async fn agent_with(s: &TestServer, name: &str, decl: Value) -> Resp {
-    let r = s.admin().await.put(&format!("/agents/{name}"), &decl).await;
+    let owner = decl["owner"].as_str().unwrap_or("user:admin").to_owned();
+    let by = if owner == "user:admin" || owner.starts_with("svc:") {
+        s.admin().await
+    } else {
+        s.caller(&owner).await
+    };
+    let r = by.put(&format!("/agents/{name}"), &decl).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     r
 }
@@ -57,6 +64,19 @@ pub async fn poster(s: &TestServer, who: &str, channel: &str) -> TestCaller {
     s.grant(who, Verb::Manage, &format!("channel:{channel}"))
         .await;
     s.caller(who).await
+}
+
+/// Opens a session for `who`, for `agents`, and answers
+/// its id.
+pub async fn open_session(who: &TestCaller, agents: &[&str]) -> String {
+    let r = who
+        .post(
+            "/sessions",
+            &json!({"agents": agents, "slots": 1, "labels": {"host": "test"}}),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    r.body["id"].as_str().unwrap().to_owned()
 }
 
 pub async fn create(c: &TestCaller, channel: &str, assignee: &str) -> String {

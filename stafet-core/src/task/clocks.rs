@@ -83,7 +83,7 @@ pub(super) fn fire_into(
             }
             // Busy is not absent: wait another round.
             if let Some(a) = &ctx.agent
-                && a.live_claims >= a.limits.concurrent
+                && a.is_full()
             {
                 return Ok(());
             }

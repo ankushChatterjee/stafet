@@ -70,12 +70,14 @@ fn ctx(now: Timestamp, by: Option<Actor>, bits: u16) -> Ctx {
         },
         agent: Some(AgentCtx {
             limits: Limits {
-                concurrent: 1 + u32::from(bits >> 1 & 1),
+                concurrent: Some(1 + u32::from(bits >> 1 & 1)),
                 attempt: (bits >> 2 & 1 == 0).then_some(200),
                 budget_usd: None,
             },
             // Busy one time in eight.
             live_claims: if bits >> 3 & 7 == 0 { 2 } else { 0 },
+            capacity: 0,
+            version: None,
         }),
         lease_secs: DEFAULT_LEASE_SECS,
         needs_done: bits >> 5 & 1 == 0,
@@ -91,7 +93,8 @@ fn actor(t: &Task, who: u8, bits: u16, issued: &[u64]) -> Option<Actor> {
         .map_or(t.assignee.clone(), |h| h.agent.clone());
     let a = |principal: Principal, attempt, manages| Actor {
         principal,
-        via: Some(p("runner:mbp")),
+        account: Some(p("user:ada")),
+        via: Some(Id::new(IdKind::Session)),
         attempt,
         manages,
     };

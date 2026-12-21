@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use stafet_proto::api::secrets::Isolation as Reported;
+use super::Kind;
 
 use super::{Isolation, Places, real};
 use crate::{
@@ -118,8 +118,8 @@ fn quote(s: &str) -> String {
 }
 
 impl Isolation for Sandbox {
-    fn kind(&self) -> Reported {
-        Reported::Sandbox
+    fn kind(&self) -> Kind {
+        Kind::Sandbox
     }
 
     fn needs_relay(&self) -> bool {

@@ -69,10 +69,13 @@ start server stafet serve --dev --listen "127.0.0.1:$port"
 run stafet team demo --member "$(stafet whoami | awk '$1 == "principal" {print $2}')"
 run stafet agent apply examples/echo
 run stafet agent apply examples/reviewer
-run stafet runner enroll demo --agent agent:demo/echo --agent agent:demo/reviewer
-run stafet grant runner:demo host pool:demo
+# Interchangeable workers are one agent with many sessions: an agent holds as
+# many tasks at once as the slots of the sessions that run it. Two slots here;
+# start more runners for the same agent to add more.
+run stafet runner init demo --agent agent:demo/echo --agent agent:demo/reviewer --slots 2
 printf '\n$ stafet runner start demo\n'
 start runner stafet runner start demo
+run stafet agent list
 
 # The helper: agent:ranker offers tasks posted with no `for` to the agents
 # whose `wants` match, and puts posts in their feeds, by rules. It signs

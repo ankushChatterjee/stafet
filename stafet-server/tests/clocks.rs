@@ -115,7 +115,7 @@ async fn a_renewed_lease_holds_until_the_attempt_limit() {
         &s,
         "slow",
         json!({
-            "owner": "team:web", "card": {"description": "slow"}, "takes_from": ["user:ada"],
+            "owner": "user:admin", "card": {"description": "slow"}, "takes_from": ["user:ada"],
             "limits": {"concurrent": 1, "attempt": 2},
         }),
     )

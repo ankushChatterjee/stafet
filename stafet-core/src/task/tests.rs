@@ -16,10 +16,11 @@ fn t0() -> Timestamp {
 fn agent_ctx(concurrent: u32, live: u32) -> AgentCtx {
     AgentCtx {
         limits: Limits {
-            concurrent,
+            concurrent: Some(concurrent),
             ..Limits::default()
         },
         live_claims: live,
+        ..AgentCtx::default()
     }
 }
 
@@ -33,7 +34,8 @@ fn ctx(now: Timestamp, by: Option<Actor>) -> Ctx {
 fn actor(who: &str, attempt: Option<u64>, manages: bool) -> Option<Actor> {
     Some(Actor {
         principal: p(who),
-        via: Some(p("runner:mbp")),
+        account: Some(p("user:ada")),
+        via: Some(Id::new(IdKind::Session)),
         attempt,
         manages,
     })
@@ -120,6 +122,51 @@ fn a_busy_agent_cannot_claim() {
             .unwrap_err()
             .code,
         ErrorCode::Busy
+    );
+}
+
+#[test]
+fn a_claim_stops_at_the_slots_of_the_live_sessions_or_the_cap() {
+    let t = new_task("agent:web/fixer");
+    let try_claim = |capacity: u32, cap: Option<u32>, live: u32| {
+        let mut c = ctx(t0(), actor("agent:web/fixer", None, false));
+        c.agent = Some(AgentCtx {
+            limits: Limits {
+                concurrent: cap,
+                ..Limits::default()
+            },
+            live_claims: live,
+            capacity,
+            version: None,
+        });
+        apply(&t, Command::Claim { ran: None }, &c).map(|_| ())
+    };
+    assert!(try_claim(3, None, 2).is_ok());
+    assert_eq!(try_claim(3, None, 3).unwrap_err().code, ErrorCode::Busy);
+    assert_eq!(try_claim(3, Some(1), 1).unwrap_err().code, ErrorCode::Busy);
+    assert!(try_claim(3, Some(9), 2).is_ok());
+    // No live session: its cap, or one claim.
+    assert!(try_claim(0, Some(2), 1).is_ok());
+    assert_eq!(try_claim(0, None, 1).unwrap_err().code, ErrorCode::Busy);
+}
+
+#[test]
+fn a_claim_records_the_version_and_digest_it_started_with() {
+    let t = new_task("agent:web/fixer");
+    let mut c = ctx(t0(), actor("agent:web/fixer", None, false));
+    c.agent = Some(AgentCtx {
+        version: Some((4, "sha256:ab".into())),
+        capacity: 1,
+        ..AgentCtx::default()
+    });
+    let h = apply(&t, Command::Claim { ran: None }, &c)
+        .unwrap()
+        .task
+        .holder
+        .unwrap();
+    assert_eq!(
+        (h.version, h.digest.as_deref()),
+        (Some(4), Some("sha256:ab"))
     );
 }
 

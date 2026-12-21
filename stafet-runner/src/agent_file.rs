@@ -10,8 +10,7 @@ use std::{
 use serde::Deserialize;
 use stafet_proto::{
     AgentCard, AgentRun, AgentSource, Limits, PERMISSION_KINDS, Permission, Principal,
-    PrincipalKind, RunsOn, Want,
-    api::{directory::PutAgent, secrets::SecretDecl},
+    PrincipalKind, RunsOn, Want, api::directory::PutAgent,
 };
 
 use crate::error::{Error, Result};
@@ -24,7 +23,10 @@ pub const FILE_NAME: &str = "agent.yaml";
 pub struct AgentFile {
     /// `web-fixer` or `agent:web/web-fixer`.
     pub name: String,
-    pub owner: Principal,
+    /// The account that owns the agent. Left out, it is the account that
+    /// applies the file.
+    #[serde(default)]
+    pub owner: Option<Principal>,
     pub card: AgentCard,
     #[serde(default)]
     pub takes_from: Vec<Principal>,
@@ -99,8 +101,10 @@ pub struct FileRun {
     pub tools: Option<OneOrMany>,
     #[serde(default)]
     pub workspace: Option<FileWorkspace>,
+    /// Names of the credentials the agent needs. The runner that runs it
+    /// holds the values (`credentials:` in `runner.yaml`).
     #[serde(default)]
-    pub secrets: Vec<SecretDecl>,
+    pub secrets: Vec<String>,
     #[serde(default)]
     pub runs_on: Option<RunsOn>,
     /// With `harness`: `allow`, `deny` or `ask` by ACP tool kind, or `default`.
@@ -141,12 +145,17 @@ impl AgentFile {
     }
 
     /// The agent's principal: a bare name is put under its owner's team,
-    /// so `web-fixer` owned by `team:web` is `agent:web/web-fixer`.
+    /// so `web-fixer` owned by `team:web` is `agent:web/web-fixer`. Any other
+    /// bare name is `agent:NAME`.
     pub fn principal(&self) -> Result<Principal> {
         let name = if self.name.contains(':') {
             self.name.clone()
-        } else if self.owner.kind() == PrincipalKind::Team {
-            format!("agent:{}/{}", self.owner.name(), self.name)
+        } else if let Some(team) = self
+            .owner
+            .as_ref()
+            .filter(|o| o.kind() == PrincipalKind::Team)
+        {
+            format!("agent:{}/{}", team.name(), self.name)
         } else {
             format!("agent:{}", self.name)
         };
@@ -159,17 +168,20 @@ impl AgentFile {
         Ok(p)
     }
 
-    /// The `PUT /agents/{name}` body, pinned to `source` when it has one.
-    pub fn to_put(&self, source: Option<AgentSource>) -> Result<(Principal, PutAgent)> {
+    /// The `PUT /agents/{name}` body, pinned to `source` when it has one;
+    /// `applier` owns the agent when the file names no owner.
+    pub fn to_put(
+        &self,
+        source: Option<AgentSource>,
+        applier: &Principal,
+    ) -> Result<(Principal, PutAgent)> {
         let mut limits = Limits::default();
-        if let Some(c) = self.limits.concurrent {
-            limits.concurrent = c;
-        }
+        limits.concurrent = self.limits.concurrent;
         limits.attempt = self.limits.attempt.map(|d| d.0);
         limits.budget_usd = self.limits.budget_usd;
         let run = self.run.as_ref().map(FileRun::to_run).transpose()?;
         let put = PutAgent {
-            owner: self.owner.clone(),
+            owner: self.owner.clone().unwrap_or_else(|| applier.clone()),
             card: self.card.clone(),
             takes_from: self.takes_from.clone(),
             wants: self.wants.clone(),
@@ -280,7 +292,6 @@ pub fn pin_from_git(dir: &Path) -> Result<AgentSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stafet_proto::api::secrets::SecretMode;
 
     const SAMPLE: &str = r#"
 name: db-expert
@@ -299,18 +310,16 @@ run:
   instructions: AGENT.md
   tools: .mcp.json
   workspace: { repo: acme/warehouse, mode: worktree }
-  secrets:
-    - { name: GITHUB_TOKEN }
-    - { name: WAREHOUSE_URL, expose: env }
+  secrets: [GITHUB_TOKEN, WAREHOUSE_URL]
   runs_on: { pool: data-team }
 "#;
 
     #[test]
     fn the_sample_becomes_a_put_body() {
         let f = AgentFile::parse(SAMPLE).unwrap();
-        let (name, put) = f.to_put(None).unwrap();
+        let (name, put) = f.to_put(None, &"user:ada".parse().unwrap()).unwrap();
         assert_eq!(name.to_string(), "agent:data/db-expert");
-        assert_eq!(put.limits.concurrent, 2);
+        assert_eq!(put.limits.concurrent, Some(2));
         assert_eq!(put.limits.attempt, Some(1800));
         let run = put.run.unwrap();
         assert_eq!(run.harness.as_deref(), Some("claude-code"));
@@ -319,8 +328,17 @@ run:
         let on = run.runs_on.unwrap();
         assert_eq!(on.pool.as_deref(), Some("data-team"));
         assert_eq!(on.repo.as_deref(), Some("acme/warehouse"));
-        assert_eq!(run.secrets[0].expose, SecretMode::Kept);
-        assert_eq!(run.secrets[1].expose, SecretMode::Env);
+        assert_eq!(run.secrets, ["GITHUB_TOKEN", "WAREHOUSE_URL"]);
+    }
+
+    #[test]
+    fn a_secret_is_a_name_not_a_setting() {
+        // Whether the agent holds the value is the runner's to say.
+        let old = SAMPLE.replace(
+            "secrets: [GITHUB_TOKEN, WAREHOUSE_URL]",
+            "secrets: [{ name: GITHUB_TOKEN, expose: env }]",
+        );
+        assert!(AgentFile::parse(&old).is_err());
     }
 
     #[test]
@@ -341,17 +359,32 @@ run:
             )
         };
         let f = AgentFile::parse(&with("{ execute: allow, default: deny }")).unwrap();
-        let run = f.to_put(None).unwrap().1.run.unwrap();
+        let run = f
+            .to_put(None, &"user:ada".parse().unwrap())
+            .unwrap()
+            .1
+            .run
+            .unwrap();
         assert_eq!(run.permissions["execute"], Permission::Allow);
         assert_eq!(run.permissions["default"], Permission::Deny);
         let bad = AgentFile::parse(&with("{ shell: allow }")).unwrap();
-        assert!(bad.to_put(None).is_err());
+        assert!(bad.to_put(None, &"user:ada".parse().unwrap()).is_err());
         assert!(AgentFile::parse(&with("{ execute: sometimes }")).is_err());
         let command =
             with("{ execute: allow }").replace("harness: claude-code", "command: [./run]");
-        assert!(AgentFile::parse(&command).unwrap().to_put(None).is_err());
+        assert!(
+            AgentFile::parse(&command)
+                .unwrap()
+                .to_put(None, &"user:ada".parse().unwrap())
+                .is_err()
+        );
         let plain = command.replace("  permissions: { execute: allow }\n", "");
-        assert!(AgentFile::parse(&plain).unwrap().to_put(None).is_ok());
+        assert!(
+            AgentFile::parse(&plain)
+                .unwrap()
+                .to_put(None, &"user:ada".parse().unwrap())
+                .is_ok()
+        );
     }
 
     #[test]

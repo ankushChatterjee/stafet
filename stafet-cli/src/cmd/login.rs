@@ -82,6 +82,7 @@ pub fn save(ctx: &Ctx, url: &str, got: &TokenResponse) -> Result<()> {
         access_token: Some(got.access_token.clone()),
         access_expires_at: Some(now + got.expires_in as i64),
         refresh_token: got.refresh_token.clone(),
+        key_file: None,
     };
     ctx.profiles()?
         .save(&ctx.profile, &p)
@@ -145,7 +146,7 @@ pub async fn whoami(ctx: &Ctx) -> Result<()> {
         .join(", ");
     pairs(&[
         ("principal", me.principal.to_string()),
-        ("via", me.via.map(|v| v.to_string()).unwrap_or_default()),
+        ("session", me.via.map(|v| v.to_string()).unwrap_or_default()),
         (
             "attempt",
             me.attempt

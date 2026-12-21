@@ -6,7 +6,7 @@
 use sqlx::PgConnection;
 use stafet_crypto::token::Token;
 use stafet_kernel::{Attempt, Error, Result, kind_name};
-use stafet_proto::{Principal, Timestamp, api::Redacted};
+use stafet_proto::{Id, Principal, Timestamp, api::Redacted};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -17,7 +17,7 @@ pub use stafet_crypto::token::TokenKind;
 pub struct Mint<'a> {
     pub kind: TokenKind,
     pub principal: &'a Principal,
-    pub via: Option<&'a Principal>,
+    pub via: Option<Id>,
     pub attempt: Option<&'a Attempt>,
     pub ttl_secs: u64,
     pub name: Option<&'a str>,
@@ -62,7 +62,7 @@ pub async fn mint(conn: &mut PgConnection, m: Mint<'_>) -> Result<Minted> {
     .bind(token.hash().as_bytes().as_slice())
     .bind(kind_name(m.kind))
     .bind(m.principal.to_string())
-    .bind(m.via.map(ToString::to_string))
+    .bind(m.via.map(|v| v.to_string()))
     .bind(m.attempt.map(|a| a.task.uuid()))
     .bind(m.attempt.map(|a| i64::try_from(a.epoch).unwrap_or(i64::MAX)))
     .bind(m.name)
@@ -198,18 +198,29 @@ pub async fn revoke_all(conn: &mut PgConnection, ids: &[Uuid]) -> Result<()> {
     Ok(())
 }
 
-/// Revokes every token of `principal`, and every token that acts through
-/// it (an attempt token via a runner).
+/// Revokes every token of `principal`.
 pub async fn revoke_principal(conn: &mut PgConnection, principal: &Principal) -> Result<u64> {
     let n = sqlx::query(
         "update tokens set revoked_at = now()
-         where (principal = $1 or via = $1) and revoked_at is null and expires_at > now()",
+         where principal = $1 and revoked_at is null and expires_at > now()",
     )
     .bind(principal.to_string())
     .execute(conn)
     .await?
     .rows_affected();
     Ok(n)
+}
+
+/// Revokes every attempt token held through a session.
+pub async fn revoke_session(conn: &mut PgConnection, session: Id) -> Result<u64> {
+    Ok(sqlx::query(
+        "update tokens set revoked_at = now()
+         where via = $1 and revoked_at is null and expires_at > now()",
+    )
+    .bind(session.to_string())
+    .execute(conn)
+    .await?
+    .rows_affected())
 }
 
 /// A named, long-lived token such as an API key, as listed.

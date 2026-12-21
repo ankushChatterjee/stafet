@@ -7,19 +7,19 @@ use std::collections::BTreeSet;
 use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde_json::json;
 use sqlx::{PgConnection, Row};
-use stafet_core::route::{self as rules, OTHER_RETURNS};
+use stafet_core::{
+    capacity::Share,
+    route::{self as rules, OTHER_RETURNS},
+};
 use stafet_kernel::{Actor, Caller, Ctx, Error, NewEvent, Path, Result, Tx, Write};
 use stafet_proto::{
-    ChannelPath, EventKind, Id, IdKind, Principal, Task, TaskState, Timestamp,
-    api::{
-        log::Dispatch,
-        route::{Offer, Offers, PutOffers},
-    },
+    EventKind, Id, IdKind, Principal, Task, TaskState, Timestamp,
+    api::route::{Offer, Offers, PutOffers},
 };
 use time::OffsetDateTime;
 
 use super::{gate, require_ranker, timing};
-use crate::tasks;
+use crate::{directory, tasks};
 
 fn big(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -75,16 +75,13 @@ async fn read(conn: &mut PgConnection, task: Id, revision: u64) -> Result<Option
 }
 
 /// Whether `agent` may claim open task `t` now: the gate allows it, and
-/// its channel dispatches as a queue, or it has an offer for this revision
-/// that is visible, or the task has had no offers for `degraded_secs`
+/// it has an offer for this revision that is visible, or the task has
+/// had no offers for `degraded_secs`
 /// since it last changed (the ranker is behind or down). In the claim's
 /// transaction.
 pub async fn claimable(conn: &mut PgConnection, t: &Task, agent: &Principal) -> Result<bool> {
     if !gate::allows(conn, t, agent).await? {
         return Ok(false);
-    }
-    if queue(conn, &t.channel).await? {
-        return Ok(true);
     }
     let degraded = i64::try_from(timing().degraded_secs).unwrap_or(30);
     let ok: bool = sqlx::query_scalar(
@@ -103,19 +100,22 @@ pub async fn claimable(conn: &mut PgConnection, t: &Task, agent: &Principal) -> 
     Ok(ok)
 }
 
-/// How much each agent in `order` already has, by `kind`: the offers it
-/// can see on ready tasks it has not tried, and, for `All`, the claims it
-/// holds. Counted in the transaction that writes the offers.
+/// How much each agent in `order` already has, by `kind`, against what it
+/// can hold: the offers it can see on ready tasks it has not tried, and,
+/// for `All`, the claims it holds, over its limit
+/// ([`stafet_core::capacity::limit`]). Counted in the transaction that
+/// writes the offers, in a handful of set-based reads however many agents.
 async fn loads(
     conn: &mut PgConnection,
     order: &[(Principal, f64)],
     kind: rules::Load,
-) -> Result<std::collections::HashMap<Principal, u32>> {
+) -> Result<std::collections::HashMap<Principal, Share>> {
     let mut out = std::collections::HashMap::new();
     if kind == rules::Load::None || order.len() < 2 {
         return Ok(out);
     }
     let names: Vec<String> = order.iter().map(|(a, _)| a.to_string()).collect();
+    let mut used: std::collections::HashMap<Principal, u32> = std::collections::HashMap::new();
     let rows = sqlx::query(
         "select o.agent, count(*) as n from route_offers o
              join tasks t on t.id = o.task and t.revision = o.revision
@@ -129,22 +129,30 @@ async fn loads(
     for r in rows {
         let n: i64 = r.get("n");
         if let Ok(a) = r.get::<String, _>("agent").parse::<Principal>() {
-            *out.entry(a).or_insert(0) += u32::try_from(n).unwrap_or(u32::MAX);
+            *used.entry(a).or_insert(0) += u32::try_from(n).unwrap_or(u32::MAX);
         }
     }
     if kind == rules::Load::All {
         for (name, n) in crate::tasks::live_claims(conn, &names).await? {
             if let Ok(a) = name.parse::<Principal>() {
-                *out.entry(a).or_insert(0) += n;
+                *used.entry(a).or_insert(0) += n;
             }
         }
     }
+    let capacity = crate::sessions::capacities(conn, &names).await?;
+    let caps = directory::caps(conn, &names).await?;
+    for (agent, _) in order {
+        let name = agent.to_string();
+        let room = stafet_core::capacity::limit(
+            capacity.get(&name).copied().unwrap_or(0),
+            caps.get(&name).copied().flatten(),
+        );
+        out.insert(
+            agent.clone(),
+            Share::new(used.get(agent).copied().unwrap_or(0), room),
+        );
+    }
     Ok(out)
-}
-
-/// Whether `channel` hands its open tasks out as a queue.
-pub async fn queue(conn: &mut PgConnection, channel: &ChannelPath) -> Result<bool> {
-    Ok(crate::log::store::settings(conn, channel).await?.dispatch == Dispatch::Queue)
 }
 
 async fn now(conn: &mut PgConnection) -> Result<Timestamp> {
@@ -242,15 +250,6 @@ pub(super) async fn put_offers(
         existing.first = false;
         return tx.commit_with(StatusCode::OK, &existing).await;
     }
-    if queue(&mut tx, &t.channel).await? {
-        return Err(Error::conflict(
-            stafet_proto::ErrorCode::WrongState,
-            format!(
-                "{} hands its open tasks out as a queue: no offers",
-                t.channel
-            ),
-        ));
-    }
     if t.revision != revision || t.state != TaskState::Ready || !t.assignee.is_open() {
         return Err(Error::conflict(
             stafet_proto::ErrorCode::WrongState,
@@ -288,7 +287,7 @@ pub(super) async fn put_offers(
     let loads = loads(&mut tx, &order, tuning.load).await?;
     let ordered: Vec<_> = order
         .iter()
-        .map(|(a, s)| (a.clone(), *s, loads.get(a).copied().unwrap_or(0)))
+        .map(|(a, s)| (a.clone(), *s, loads.get(a).copied().unwrap_or_default()))
         .collect();
     let placed = rules::waves_tuned(
         &ordered,

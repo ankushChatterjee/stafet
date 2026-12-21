@@ -1,7 +1,7 @@
 use stafet_proto::{
     Agent, Principal,
     api::{
-        directory::{Agents as AgentList, PutAgent},
+        directory::{AgentVersions, Agents as AgentList, PutAgent, RollbackAgent},
         routes,
     },
 };
@@ -30,6 +30,25 @@ impl Agents<'_> {
     pub async fn get(&self, name: &Principal) -> Result<Agent> {
         self.0
             .json(Call::get(route(routes::AGENT, &[&name.to_string()])))
+            .await
+    }
+
+    /// Every version applied, newest first.
+    pub async fn versions(&self, name: &Principal) -> Result<AgentVersions> {
+        self.0
+            .json(Call::get(route(
+                routes::AGENT_VERSIONS,
+                &[&name.to_string()],
+            )))
+            .await
+    }
+
+    /// Applies version `to` again as a new version; without `to`, the one
+    /// before the current. The agent unchanged if that is what it is.
+    pub async fn rollback(&self, name: &Principal, to: Option<u64>) -> Result<Agent> {
+        let path = route(routes::AGENT_ROLLBACK, &[&name.to_string()]);
+        self.0
+            .json(Call::post(path).json(&RollbackAgent { to })?)
             .await
     }
 

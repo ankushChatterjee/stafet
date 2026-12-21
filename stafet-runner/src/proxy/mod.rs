@@ -1,8 +1,10 @@
-//! The secret proxy: one per attempt, on loopback. The agent sends plain
-//! HTTP to `http://127.0.0.1:<port>/<password>/<host>/<path>`; the proxy
-//! checks it against the grant, adds the credential, sends it over HTTPS,
-//! and scrubs the value from what comes back. The agent never holds the
-//! value. See `docs/07_secrets.md` and `docs/13_runner.md`.
+//! The credential proxy: one per attempt, on loopback. The agent sends
+//! plain HTTP to `http://127.0.0.1:<port>/<password>/<host>/<path>`; the
+//! proxy checks it against the credential's limits, adds the credential,
+//! sends it over HTTPS, and scrubs the value from what comes back. The
+//! agent never holds the value. It serves only while the claim it was
+//! started for is live ([`Gate`]), and reports each request, allowed or
+//! refused, to a [`Sink`]. See `docs/07_secrets.md` and `docs/13_runner.md`.
 
 mod check;
 mod scrub;
@@ -12,6 +14,7 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use bytes::Bytes;
@@ -25,19 +28,22 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use stafet_proto::{
-    Timestamp,
-    api::{Redacted, access::Conditions, secrets::SecretUse},
+    Id, Principal,
+    api::{Redacted, credentials::ReportedUse},
+    credentials::Limits,
 };
 use tokio::net::TcpListener;
 
-pub use check::{Route, Target, check};
+pub use check::{Route, Target, attribute, check};
 pub use scrub::{MASK, Scrubber, forms, replace};
 
-/// A kept secret the proxy adds to requests.
+/// A credential the proxy adds to requests.
 pub struct Kept {
     pub name: String,
     pub value: Redacted,
-    pub limits: Conditions,
+    pub limits: Limits,
+    /// The agents it serves; `None`: every agent of the runner.
+    pub agents: Option<Vec<Principal>>,
     /// The header the value goes in, and what comes before it there.
     pub header: HeaderName,
     pub prefix: String,
@@ -45,95 +51,105 @@ pub struct Kept {
 
 impl Kept {
     /// `Authorization: Bearer <value>`.
-    pub fn bearer(name: &str, value: Redacted, limits: Conditions) -> Self {
+    pub fn bearer(name: &str, value: Redacted, limits: Limits) -> Self {
         Self {
             name: name.into(),
             value,
             limits,
+            agents: None,
             header: header::AUTHORIZATION,
             prefix: "Bearer ".into(),
         }
     }
 }
 
+/// Whether the claim the proxy was started for is live, by the runner's
+/// reading: open until a time (a lease after the last answered renewal),
+/// and shut for good when the claim ends or is lost.
+#[derive(Clone)]
+pub struct Gate(Arc<Mutex<Option<Instant>>>);
+
+impl Gate {
+    pub fn open_until(until: Instant) -> Self {
+        Self(Arc::new(Mutex::new(Some(until))))
+    }
+
+    /// Moves the end of the lease; a shut gate stays shut.
+    pub fn extend(&self, until: Instant) {
+        if let Some(u) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            *u = until;
+        }
+    }
+
+    pub fn shut(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn is_open(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|u| Instant::now() < u)
+    }
+}
+
+/// Where the proxy reports each request. It must not wait on the board:
+/// the runner's audit queues the report and sends it in a batch.
+pub type Sink = Arc<dyn Fn(ReportedUse) + Send + Sync>;
+
+/// Whom a proxy runs for.
+pub struct Serves {
+    pub agent: Principal,
+    pub task: Id,
+    pub epoch: u64,
+    pub gate: Gate,
+    pub sink: Sink,
+}
+
 struct Secret {
     kept: Kept,
     password: String,
-    uses: Mutex<Taken>,
 }
 
-/// Uses kept between two reports, per secret. Beyond this many they are
-/// only counted, so an agent cannot grow the runner's memory without end.
-pub const KEEP_USES: usize = 1000;
-
-/// The requests made with one secret since the last report.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Taken {
-    pub uses: Vec<SecretUse>,
-    /// Requests made past [`KEEP_USES`]: counted, not listed.
-    pub skipped: u64,
+struct Shared {
+    secrets: Vec<Secret>,
+    serves: Serves,
 }
 
-impl Taken {
-    fn add(&mut self, u: SecretUse) {
-        if self.uses.len() < KEEP_USES {
-            self.uses.push(u);
-        } else {
-            self.skipped += 1;
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.uses.is_empty() && self.skipped == 0
-    }
-}
-
-/// The proxy's record of uses, shared with whoever reports them while the
-/// attempt runs.
-#[derive(Clone)]
-pub struct UseLog(Arc<Vec<Secret>>);
-
-impl UseLog {
-    /// The requests made with each secret since the last take, by name.
-    pub fn take(&self) -> Vec<(String, Taken)> {
-        self.0
-            .iter()
-            .map(|s| {
-                let t = std::mem::take(&mut *s.uses.lock().unwrap_or_else(|e| e.into_inner()));
-                (s.kept.name.clone(), t)
-            })
-            .collect()
-    }
-
-    /// Puts back uses that could not be reported, ahead of newer ones,
-    /// within the same bound.
-    pub fn put_back(&self, name: &str, t: Taken) {
-        let Some(s) = self.0.iter().find(|s| s.kept.name == name) else {
-            return;
-        };
-        let mut cur = s.uses.lock().unwrap_or_else(|e| e.into_inner());
-        let newer = std::mem::replace(&mut *cur, t);
-        let skipped = newer.skipped;
-        for u in newer.uses {
-            cur.add(u);
-        }
-        cur.skipped += skipped;
+impl Shared {
+    fn report(&self, s: &Secret, method: &str, host: String, path: String, why: Option<&str>) {
+        (self.serves.sink)(ReportedUse {
+            credential: s.kept.name.clone(),
+            agent: self.serves.agent.clone(),
+            task: self.serves.task,
+            epoch: self.serves.epoch,
+            host,
+            method: method.to_owned(),
+            path,
+            allowed: why.is_none(),
+            reason: why.map(str::to_owned),
+        });
     }
 }
 
 /// A running proxy. Dropping it stops it.
 pub struct Proxy {
     pub addr: SocketAddr,
-    secrets: Arc<Vec<Secret>>,
+    shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl fmt::Debug for Proxy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<_> = self.secrets.iter().map(|s| s.kept.name.as_str()).collect();
+        let names: Vec<_> = self
+            .shared
+            .secrets
+            .iter()
+            .map(|s| s.kept.name.as_str())
+            .collect();
         f.debug_struct("Proxy")
             .field("addr", &self.addr)
-            .field("secrets", &names)
+            .field("credentials", &names)
             .finish()
     }
 }
@@ -162,20 +178,25 @@ const DROPPED: [&str; 11] = [
 impl Proxy {
     /// Listens on a free loopback port. `upstream` sends the requests; it
     /// must not follow redirects.
-    pub async fn start(kept: Vec<Kept>, upstream: reqwest::Client) -> std::io::Result<Self> {
+    pub async fn start(
+        kept: Vec<Kept>,
+        upstream: reqwest::Client,
+        serves: Serves,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let secrets = Arc::new(
-            kept.into_iter()
+        let shared = Arc::new(Shared {
+            secrets: kept
+                .into_iter()
                 .map(|kept| Secret {
                     kept,
                     password: password(),
-                    uses: Mutex::default(),
                 })
-                .collect::<Vec<_>>(),
-        );
+                .collect(),
+            serves,
+        });
         let own = vec![addr.to_string()];
-        let s = secrets.clone();
+        let s = shared.clone();
         let task = tokio::spawn(async move {
             loop {
                 let Ok((sock, _)) = listener.accept().await else {
@@ -194,16 +215,13 @@ impl Proxy {
                 });
             }
         });
-        Ok(Self {
-            addr,
-            secrets,
-            task,
-        })
+        Ok(Self { addr, shared, task })
     }
 
     /// `STAFET_PROXY_<NAME>` and its address, for each secret.
     pub fn env(&self) -> Vec<(String, String)> {
-        self.secrets
+        self.shared
+            .secrets
             .iter()
             .map(|s| {
                 (
@@ -212,15 +230,6 @@ impl Proxy {
                 )
             })
             .collect()
-    }
-
-    /// The requests made with each secret so far, by name, and forgets them.
-    pub fn take_uses(&self) -> Vec<(String, Taken)> {
-        self.use_log().take()
-    }
-
-    pub fn use_log(&self) -> UseLog {
-        UseLog(self.secrets.clone())
     }
 }
 
@@ -256,62 +265,63 @@ fn refuse(status: StatusCode, why: &str) -> Response<Body> {
 }
 
 async fn handle(
-    secrets: Arc<Vec<Secret>>,
+    shared: Arc<Shared>,
     own: Vec<String>,
     upstream: reqwest::Client,
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    let routes: Vec<_> = secrets
+    let routes: Vec<_> = shared
+        .secrets
         .iter()
         .map(|s| Route {
             password: &s.password,
             limits: &s.kept.limits,
+            agents: s.kept.agents.as_deref(),
         })
         .collect();
-    let target = match check(req.method(), req.uri(), req.headers(), &own, &routes) {
+    let method = req.method().to_string();
+    let checked = if shared.serves.gate.is_open() {
+        check(
+            req.method(),
+            req.uri(),
+            req.headers(),
+            &own,
+            &shared.serves.agent,
+            &routes,
+        )
+    } else {
+        Err(CLAIM_ENDED)
+    };
+    let target = match checked {
         Ok(t) => t,
         Err(why) => {
             tracing::info!(method = %req.method(), why, "proxy refused a request");
-            let status = if why == "no such proxy" {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::FORBIDDEN
+            // A request that names a credential is that credential's use,
+            // refused; one that names none is nobody's.
+            let status = match attribute(req.uri(), &routes) {
+                Some((i, host, path)) => {
+                    shared.report(&shared.secrets[i], &method, host, path, Some(why));
+                    StatusCode::FORBIDDEN
+                }
+                None => StatusCode::NOT_FOUND,
             };
             return Ok(refuse(status, why));
         }
     };
-    let secret = &secrets[target.secret];
-    let resp = forward(secret, &target, upstream, req).await;
-    let status = resp.status().as_u16();
-    secret
-        .uses
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .add(SecretUse {
-            method: resp_method(&resp),
-            host: target.host.clone(),
-            path: target.path.clone(),
-            status,
-            at: Timestamp::new(time::OffsetDateTime::now_utc()),
-        });
-    Ok(strip_method(resp))
+    let secret = &shared.secrets[target.secret];
+    // Before the request goes out, so one that never answers is still told.
+    shared.report(
+        secret,
+        &method,
+        target.host.clone(),
+        target.path.clone(),
+        None,
+    );
+    Ok(forward(secret, &target, upstream, req).await)
 }
 
-/// The method rides along on the response until the use is recorded.
-#[derive(Clone)]
-struct MethodNote(String);
-
-fn resp_method(r: &Response<Body>) -> String {
-    r.extensions()
-        .get::<MethodNote>()
-        .map(|m| m.0.clone())
-        .unwrap_or_default()
-}
-
-fn strip_method(mut r: Response<Body>) -> Response<Body> {
-    r.extensions_mut().remove::<MethodNote>();
-    r
-}
+/// Why a request is refused once its claim is over.
+const CLAIM_ENDED: &str = "the claim has ended";
 
 async fn forward(
     secret: &Secret,
@@ -357,7 +367,7 @@ async fn forward(
         .body(body)
         .send()
         .await;
-    let mut r = match sent {
+    match sent {
         // Compressed, the value would pass the scrubber in a form it
         // cannot see; it was asked for `identity`.
         Ok(up) if compressed(up.headers()) => {
@@ -369,9 +379,7 @@ async fn forward(
             tracing::info!(host = %t.host, error = %e.without_url(), "proxy upstream failed");
             refuse(StatusCode::BAD_GATEWAY, "the upstream request failed")
         }
-    };
-    r.extensions_mut().insert(MethodNote(method.to_string()));
-    r
+    }
 }
 
 fn compressed(h: &hyper::HeaderMap) -> bool {
@@ -424,48 +432,4 @@ fn scrubbed(up: reqwest::Response, value: &[u8]) -> Response<Body> {
     *r.status_mut() = status;
     *r.headers_mut() = headers;
     r
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn a_use(path: &str) -> SecretUse {
-        SecretUse {
-            method: "GET".into(),
-            host: "api.example.com".into(),
-            path: path.into(),
-            status: 200,
-            at: Timestamp::new(time::OffsetDateTime::UNIX_EPOCH),
-        }
-    }
-
-    /// An agent cannot grow the runner's memory by making requests: past
-    /// the limit they are counted, and a report put back keeps its place.
-    #[test]
-    fn uses_past_the_limit_are_counted_not_kept() {
-        let mut t = Taken::default();
-        for i in 0..KEEP_USES + 5 {
-            t.add(a_use(&format!("/{i}")));
-        }
-        assert_eq!((t.uses.len(), t.skipped), (KEEP_USES, 5));
-
-        let s = Secret {
-            kept: Kept::bearer("GH", Redacted::new("v"), Conditions::default()),
-            password: "p".into(),
-            uses: Mutex::default(),
-        };
-        let log = UseLog(Arc::new(vec![s]));
-        log.0[0].uses.lock().unwrap().add(a_use("/newer"));
-        let old = Taken {
-            uses: vec![a_use("/older")],
-            skipped: 2,
-        };
-        log.put_back("GH", old);
-        let (name, t) = log.take().remove(0);
-        assert_eq!(name, "GH");
-        let paths: Vec<_> = t.uses.iter().map(|u| u.path.as_str()).collect();
-        assert_eq!((paths, t.skipped), (vec!["/older", "/newer"], 2));
-        assert!(log.take()[0].1.is_empty(), "taken once");
-    }
 }

@@ -3,22 +3,26 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
-use stafet_client::{Client, KeyCredential, Retry};
-use stafet_proto::api::{
-    Reason,
-    tasks::{ClaimRequest, ClaimResponse},
+use stafet_client::{Client, Retry};
+use stafet_proto::{
+    ErrorCode, Id,
+    api::{
+        Reason,
+        identity::OpenSession,
+        tasks::{ClaimRequest, ClaimResponse},
+    },
 };
 use tokio::sync::watch;
 
 use crate::{
     attempt::{self, Ended},
+    audit::Audit,
     config::RunnerConfig,
+    credentials::{self, ValueSource},
     error::{Error, Result},
-    identity,
     isolation::{self, Isolation},
     orphans::Records,
     package::{self, PackageSource},
-    secrets::{self, SecretSource},
     spend::{Spend, SpendFile},
 };
 
@@ -30,9 +34,8 @@ const LATE_CLAIM: Duration = Duration::from_millis(300);
 pub struct Parts {
     pub packages: Box<dyn PackageSource>,
     pub isolation: Box<dyn Isolation>,
-    /// Runner-local sources, by secret name. Any other secret's value is
-    /// the board's.
-    pub local_secrets: BTreeMap<String, Box<dyn SecretSource>>,
+    /// Where each credential's value comes from, by name.
+    pub sources: BTreeMap<String, Box<dyn ValueSource>>,
     pub spend: Box<dyn Spend>,
     /// Sends the secret proxy's requests. Must not follow redirects.
     pub upstream: reqwest::Client,
@@ -43,11 +46,7 @@ impl Parts {
         Ok(Self {
             packages: package::from_config(&c.packages),
             isolation: isolation::from_config(&c.isolation)?,
-            local_secrets: c
-                .secrets
-                .iter()
-                .map(|(k, v)| (k.clone(), secrets::from_config(v)))
-                .collect(),
+            sources: credentials::sources(&c.credentials),
             spend: Box::new(SpendFile),
             upstream: upstream_client(&ca_files(&c.proxy.ca_files)?, &resolve(c))?,
         })
@@ -110,80 +109,153 @@ pub fn upstream_client(
 
 pub struct Runner {
     pub(crate) cfg: RunnerConfig,
-    /// Signed in as the runner.
+    /// Signed in as the account the runner runs as: a person, or a
+    /// service account.
     pub(crate) board: Client,
-    pub(crate) key: KeyCredential,
     pub(crate) parts: Parts,
     pub(crate) records: Records,
+    /// Reports of credential use, queued for the board.
+    pub(crate) audit: Arc<Audit>,
     pub(crate) stafet_bin: PathBuf,
+    /// The open session. Replaced if the board ends it while the runner
+    /// still runs (see [`Runner::reopen`]).
+    session: tokio::sync::Mutex<Option<Id>>,
 }
 
 impl Runner {
-    pub fn new(cfg: RunnerConfig, key: KeyCredential, parts: Parts) -> Result<Arc<Self>> {
-        let board = Client::builder(&cfg.url)
-            .credential(key.clone())
-            .insecure_http(cfg.insecure_http)
-            .build()?;
-        Self::with_client(cfg, board, key, parts)
-    }
-
-    /// With a client made elsewhere, such as one that trusts a test CA.
-    pub fn with_client(
-        cfg: RunnerConfig,
-        board: Client,
-        key: KeyCredential,
-        parts: Parts,
-    ) -> Result<Arc<Self>> {
+    /// A runner for the account `board` is signed in as.
+    pub fn new(cfg: RunnerConfig, board: Client, parts: Parts) -> Result<Arc<Self>> {
         let stafet_bin = match &cfg.stafet_bin {
             Some(p) => p.clone(),
             None => std::env::current_exe()?,
         };
         std::fs::create_dir_all(&cfg.work_dir)?;
+        std::fs::create_dir_all(&cfg.state_dir)?;
         Ok(Arc::new(Self {
             records: Records::new(&cfg.state_dir),
+            audit: Audit::new(board.clone()),
             cfg,
             board,
-            key,
             parts,
             stafet_bin,
+            session: tokio::sync::Mutex::new(None),
         }))
     }
 
-    /// From `runner.yaml`: the key in the state folder, the parts it names.
-    pub fn from_config(cfg: RunnerConfig) -> Result<Arc<Self>> {
-        let key = identity::load_or_create_key(&cfg.state_dir)?;
-        let key = KeyCredential::new(cfg.name.clone(), key);
+    /// From `runner.yaml`: the parts it names, on the account's client.
+    pub fn from_config(cfg: RunnerConfig, board: Client) -> Result<Arc<Self>> {
         let parts = Parts::from_config(&cfg)?;
-        Self::new(cfg, key, parts)
+        Self::new(cfg, board, parts)
     }
 
     pub fn client(&self) -> &Client {
         &self.board
     }
 
-    /// Stops what an earlier run left behind, then runs every slot until
-    /// `stop` turns true and the running attempts have drained.
+    /// The open session's ID, once the runner has started.
+    pub async fn session(&self) -> Option<Id> {
+        *self.session.lock().await
+    }
+
+    /// Refuses to start for an agent whose declared credentials this config
+    /// does not hold for it: the board would never give the session a task
+    /// of that agent, and saying so now beats an idle runner. An agent not
+    /// applied yet is passed; the board checks again at every claim.
+    async fn check_agents(&self) -> Result<()> {
+        for agent in &self.cfg.agents {
+            let decl = match self.board.agents().get(agent).await {
+                Ok(a) => a,
+                Err(e) if e.code() == Some(ErrorCode::NotFound) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let wanted = decl.run.map(|r| r.secrets).unwrap_or_default();
+            let missing = credentials::unfilled(&self.cfg.credentials, agent, &wanted);
+            if !missing.is_empty() {
+                return Err(Error::config(format!(
+                    "{agent} needs the credentials {}, which runner.yaml does not hold for it; \
+                     add them under `credentials:` (with `agents:` naming it, if listed), or \
+                     take it out of `agents:`",
+                    missing.join(", ")
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens a session: the agents, slots and labels it runs with. This
+    /// machine's name is the `host` label unless the config sets one.
+    async fn open_session(&self) -> Result<Id> {
+        let mut labels = self.cfg.labels.clone();
+        labels
+            .entry("host".into())
+            .or_insert_with(|| hostname().unwrap_or_else(|| "unknown".into()));
+        let req = OpenSession {
+            agents: self.cfg.agents.clone(),
+            slots: self.cfg.slots,
+            labels,
+            credentials: credentials::stated(&self.cfg),
+        };
+        let s = self.board.sessions().open(&req).await?;
+        Ok(s.id)
+    }
+
+    /// Opens a new session if the one the board ended is still the
+    /// current one; another slot may have done it already. Answers the
+    /// session to use.
+    async fn reopen(&self, ended: Id) -> Result<Id> {
+        let mut cur = self.session.lock().await;
+        if *cur == Some(ended) || cur.is_none() {
+            let id = self.open_session().await?;
+            tracing::warn!(%id, "the board ended the session; opened another");
+            *cur = Some(id);
+        }
+        cur.ok_or_else(|| Error::Start("no session".into()))
+    }
+
+    /// Stops what an earlier run left behind, opens the session, and runs
+    /// every slot until `stop` turns true and the running attempts have
+    /// drained. Then ends the session.
     pub async fn run(self: Arc<Self>, stop: watch::Receiver<bool>) -> Result<()> {
         self.records.clean_up(self.cfg.timing.kill_grace()).await;
+        self.check_agents().await?;
+        let id = self.open_session().await?;
+        *self.session.lock().await = Some(id);
+        let (done, audit_stop) = watch::channel(false);
+        let audit = tokio::spawn(self.audit.clone().run(audit_stop));
         let slots: Vec<_> = (0..self.cfg.slots)
             .map(|_| tokio::spawn(self.clone().slot(stop.clone())))
             .collect();
+        let mut failed = None;
         for s in slots {
-            s.await
-                .map_err(|e| Error::Start(format!("a slot failed: {e}")))?;
+            if let Err(e) = s.await {
+                failed = Some(Error::Start(format!("a slot failed: {e}")));
+            }
         }
-        Ok(())
+        // What the attempts reported goes before the session ends.
+        let _ = done.send(true);
+        let _ = audit.await;
+        // Last, so what ran was held through a live session to its end.
+        if let Some(id) = self.session().await
+            && let Err(e) = self.board.sessions().end(&id).await
+        {
+            tracing::warn!(error = %e, "could not end the session; the board will in time");
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     async fn slot(self: Arc<Self>, stop: watch::Receiver<bool>) {
         let backoff = Retry::default();
         let mut failures = 0;
-        let req = ClaimRequest {
-            agents: self.cfg.agents.clone(),
-            wait: Some(self.cfg.timing.claim_wait),
-            ..Default::default()
-        };
         while !*stop.borrow() {
+            let Some(session) = self.session().await else {
+                break;
+            };
+            let req = ClaimRequest {
+                agents: self.cfg.agents.clone(),
+                session: Some(session),
+                wait: Some(self.cfg.timing.claim_wait),
+                ..Default::default()
+            };
             let tasks = self.board.tasks();
             let claim = tasks.claim(&req);
             tokio::pin!(claim);
@@ -208,16 +280,26 @@ impl Runner {
                     task: Some(task),
                     token: Some(token),
                     agent: Some(agent),
+                    channel,
                 }) => {
                     failures = 0;
                     if *stop.borrow() {
                         self.give_back(&task.id, token).await;
                         break;
                     }
-                    attempt::run(self.clone(), task, token, agent, stop.clone()).await;
+                    attempt::run(self.clone(), task, token, agent, channel, stop.clone()).await;
                 }
                 Ok(_) => failures = 0,
                 Err(_) if *stop.borrow() => break,
+                Err(e) if e.code() == Some(ErrorCode::SessionEnded) => {
+                    // Ended by someone, or not seen for a while and then
+                    // ended on purpose: a new one carries on.
+                    if let Err(e) = self.reopen(session).await {
+                        failures += 1;
+                        tracing::warn!(error = %e, "could not open a new session");
+                        tokio::time::sleep(backoff.delay(failures)).await;
+                    }
+                }
                 Err(e) => {
                     failures += 1;
                     tracing::warn!(error = %e, "claim failed");
@@ -252,7 +334,18 @@ pub async fn run_claim(rt: Arc<Runner>, claim: ClaimResponse) -> Option<Ended> {
             task: Some(t),
             token: Some(k),
             agent: Some(a),
-        } => Some(attempt::run(rt, t, k, a, rx).await),
+            channel,
+        } => Some(attempt::run(rt, t, k, a, channel, rx).await),
         _ => None,
     }
+}
+
+/// This machine's name, if it says.
+fn hostname() -> Option<String> {
+    let name = nix::unistd::gethostname()
+        .ok()?
+        .to_string_lossy()
+        .trim()
+        .to_owned();
+    (!name.is_empty()).then_some(name)
 }

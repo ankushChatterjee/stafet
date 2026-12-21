@@ -58,7 +58,8 @@ impl Sweep for Due {
                 };
                 let Some(due) = before.due else { continue };
                 let lease = self.0.settings.lease_secs;
-                let c = store::rule_ctx(&mut tx, &before, None, lease, None).await?;
+                let agent = store::agent_for_start(&mut tx, &before, due.kind).await?;
+                let c = store::rule_ctx(&mut tx, &before, None, lease, None, agent).await?;
                 // Refused when the row moved on since it was read.
                 let Ok(tr) = core::fire(&before, due.kind, &c) else {
                     continue;
@@ -106,7 +107,7 @@ impl Sweep for NeedsDone {
                 };
                 if taken == 1 && before.state == TaskState::Waiting {
                     let lease = self.0.settings.lease_secs;
-                    let c = store::rule_ctx(&mut tx, &before, None, lease, None).await?;
+                    let c = store::rule_ctx(&mut tx, &before, None, lease, None, None).await?;
                     // The needs clock is due now; fire it in the same write.
                     let marked =
                         core::apply(&before, Command::NeedDone, &c).map_err(store::refused)?;

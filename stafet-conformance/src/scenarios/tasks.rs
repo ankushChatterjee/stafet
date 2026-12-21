@@ -426,7 +426,7 @@ async fn claim_refusals(w: World) -> Check {
 
 async fn claim_race(w: World) -> Check {
     let limits = Limits {
-        concurrent: 50,
+        concurrent: Some(50),
         ..Limits::default()
     };
     let (boss, agent) = boss_and_agent(&w, limits).await?;
@@ -458,7 +458,7 @@ async fn claim_race(w: World) -> Check {
 
 async fn concurrency_limit(w: World) -> Check {
     let limits = Limits {
-        concurrent: 2,
+        concurrent: Some(2),
         ..Limits::default()
     };
     let (boss, agent) = boss_and_agent(&w, limits).await?;

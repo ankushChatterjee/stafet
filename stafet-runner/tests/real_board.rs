@@ -16,7 +16,7 @@ async fn a_dropped_claim_wait_claims_nothing() {
     let r = admin
         .put(
             "/agents/fixer",
-            &json!({"owner": "team:web", "card": {"description": "fixes"},
+            &json!({"owner": "user:admin", "card": {"description": "fixes"},
                 "takes_from": ["user:ada"], "limits": {"concurrent": 1}}),
         )
         .await;

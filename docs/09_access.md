@@ -7,11 +7,11 @@ so it cannot learn that the thing exists.
 ## What it does
 
 - **A token becomes a caller**: `Caller { principal, via, attempt }`. `via`
-  is what the principal acts through, such as a runner. `attempt` is set for
+  is the runner session (`ses_…`) an attempt token came through. `attempt` is set for
   an attempt token, which covers one claim.
 - **A grant** says a principal may do a verb to a resource:
   `read`, `post`, `label` or `manage` on a channel or `channel:*`;
-  `instruct` on an agent; `use` on a secret; `host` on a pool. A grant to a
+  `instruct` on an agent; `manage` on a service account (`svc:NAME`). A grant to a
   team covers its members, and one to `everyone` covers anyone signed in.
 - **`manage` on a channel** includes `read`, `post` and `label` there and
   below, and lets the caller change grants and settings there.
@@ -19,13 +19,17 @@ so it cannot learn that the thing exists.
   except `instruct`: whose words steer an agent is the agent's `takes_from`
   alone.
 - **`POST /can`** answers whether the caller may do something, and the
-  conditions of each grant that allows it. With `principal`, it answers whether
+  nothing else: grants carry no conditions. With `principal`, it answers whether
   that principal may `read` something instead: only `agent:ranker` and
   admins may ask.
 - **`/auth/whoami`** says who the token is; **`/auth/revoke`** ends it, and
   with it every token of the same login.
-- **Conditions** are checked when a grant is written. Only `use` on a
-  secret takes them; see [07_secrets.md](07_secrets.md).
+- **No `use` verb, no conditions.** The server holds no secret value, so
+  there is nothing to grant use of: `PUT /grants` refuses the verb `use`, a
+  `secret:` resource and a `conditions` field. Rows written before are left in
+  the table (and `grants.conditions` stays) and are never loaded. What an
+  agent may use of a credential is the runner's config
+  ([07_secrets.md](07_secrets.md)).
 
 ## Why
 
@@ -55,12 +59,12 @@ Other features use these functions, each inside their own transaction:
 | --- | --- |
 | `access::tokens::mint(&mut tx, Mint { kind, principal, via, attempt, ttl_secs, .. })` | attempt tokens on a claim, access tokens on sign-in, invites, API keys |
 | `access::tokens::revoke(&mut tx, id)`, `revoke_all(&mut tx, &ids)` | sign-out, a reused refresh token |
-| `access::tokens::revoke_principal(&mut tx, &p)` | a runner removed or given a new key: its tokens, and those it acts through |
+| `access::tokens::revoke_principal(&mut tx, &p)` | a principal removed or given a new key: its tokens |
 | `access::tokens::redeem(&mut tx, &token)` | `/auth/token` with `grant: invite`; single use; says who made it |
 | `access::tokens::use_refresh(&mut tx, &token)` | marks a refresh token used, and says if it already was |
 | `access::tokens::list_named`, `find_named` | API keys, listed without their text |
 | `access::grants::sync_idp_groups(&mut tx, &member, &groups)` | a login's `groups` set its teams |
-| `identity::runner_owner(&mut conn, &runner)` | who enrolled a runner |
+| `access::tokens::revoke_session(&mut tx, session)` | a session ended on purpose: the attempt tokens that came through it |
 | `identity::use_challenge(&mut conn, principal, nonce)` | a nonce from `/auth/challenge`, used once |
 | `access::grants::put`, `delete`, `list` | the directory writes `instruct` grants from `takes_from` |
 | `access::grants::put_team`, `team`, `teams` | identity maps an IdP group to a team |
@@ -77,13 +81,13 @@ thread, whatever the agent's grants ([04](04_tasks.md#the-attempt-token)).
 
 ### Names
 
-An agent, a runner and a hook name themselves, and a grant, a key or a team
+An agent, a service account and a hook name themselves, and a grant, a key or a team
 can name them before they exist. So **a name is a claim**:
 `access::names::unclaimed` is true only if nothing refers to the name: no
-grant to it or on it, no live token of it or through it (API keys and
+grant to it or on it, no live token of it (API keys and
 invites included), no key, no trust rule, no team membership.
 
-- Making an agent, runner or hook under a name that is not free needs an
+- Making an agent, service account or hook under a name that is not free needs an
   admin (or, for an agent, `manage` on `agent:NAME`). The refusal is 403
   and says the name is in use, not what uses it.
 - `agent:open` (an open task's assignee), `agent:ranker` and `agent:sender`
@@ -94,10 +98,10 @@ invites included), no key, no trust rule, no team membership.
   any other. It gets nothing else this way; an attempt token never acts
   as it.
 - **Removing one ends everything given to it**, in the same transaction:
-  its tokens and those acting through it, its key, API keys and invites,
+  its tokens, its sessions, its key, API keys and invites,
   trust rules that map to it, team memberships, and every grant to it or
   on it, hand-written ones included. Audits and history stay. Registered
-  again, by anyone, it starts clean. `stafet agent|runner|hook remove`
+  again, by anyone, it starts clean. `stafet agent|service-account|hook remove`
   says so.
 - The check and every write that claims a name hold the name's lock
   (`ctx.begin_for([name], ..)`), so a grant, key or registration cannot

@@ -8,21 +8,19 @@ use std::{
 };
 
 use serde::Deserialize;
-use stafet_proto::{Labels, Principal};
+use stafet_proto::{
+    Labels, Principal,
+    credentials::{Limits, check_limits, check_name},
+};
 
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
-    /// `runner:<name>`, as enrolled.
-    pub name: Principal,
-    /// The board's URL.
-    pub url: String,
-    /// The agents this runner claims for.
+    /// The agents this runner claims for: its account's own.
     pub agents: Vec<Principal>,
-    /// The runner's key, and records of what it started. Never visible to
-    /// an isolated agent.
+    /// Records of what it started. Never visible to an isolated agent.
     pub state_dir: PathBuf,
     /// Workspaces, temporary homes and fetched packages.
     pub work_dir: PathBuf,
@@ -36,11 +34,13 @@ pub struct RunnerConfig {
     pub packages: PackagesConfig,
     #[serde(default)]
     pub workspaces: WorkspacesConfig,
-    /// Where values come from when they are not the board's: by secret name.
+    /// The credentials this runner holds, by name. The board stores no value
+    /// and releases none: the values come from here, and only to an attempt
+    /// of an agent that names the credential and that the entry serves.
     #[serde(default)]
-    pub secrets: BTreeMap<String, SecretConfig>,
-    /// Where the secret proxy may send, beyond what DNS and the system's
-    /// CAs say.
+    pub credentials: BTreeMap<String, CredentialConfig>,
+    /// Where the credential proxy may send, beyond what DNS and the
+    /// system's CAs say.
     #[serde(default)]
     pub proxy: ProxyConfig,
     /// Names of the runner's own variables an agent gets as well.
@@ -55,8 +55,6 @@ pub struct RunnerConfig {
     pub harnesses: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub timing: Timing,
-    #[serde(default)]
-    pub insecure_http: bool,
 }
 
 /// Every interval the runner keeps, in seconds. Tests make them short.
@@ -212,23 +210,78 @@ pub struct WorkspacesConfig {
     pub dir: Option<PathBuf>,
 }
 
-/// A value the runner gets itself. The board still checks and records the
-/// release; this replaces only where the value comes from.
-/// Written `{ env: NAME }`, `{ file: PATH }` or `{ command: [...] }`.
+/// One credential the runner holds: where its value comes from, which
+/// agents may use it, and what the proxy lets a request do with it.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub enum SecretConfig {
+#[serde(deny_unknown_fields)]
+pub struct CredentialConfig {
+    pub source: CredentialSource,
+    /// The agents that may use it; left out, every agent of `agents`.
+    #[serde(default)]
+    pub agents: Option<Vec<Principal>>,
+    /// Whether the agent's process gets the value itself, as an environment
+    /// variable of the credential's name. Default no: the agent gets only
+    /// a proxy that adds the value to requests it allows.
+    #[serde(default)]
+    pub expose: bool,
+    /// What the proxy sends the value to. A proxied credential needs
+    /// `hosts`; the rest are limits within them (see `docs/07_secrets.md`).
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// Path prefixes, matched on whole segments: `/v1/foo` covers
+    /// `/v1/foo/bar` and not `/v1/foobar`.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Lets a proxied credential go to an agent that is not isolated (the
+    /// isolation is `none`): any process of the same user can then reach
+    /// what the runner holds.
+    #[serde(default)]
+    pub allow_unisolated: bool,
+}
+
+impl CredentialConfig {
+    pub fn limits(&self) -> Limits {
+        Limits {
+            hosts: self.hosts.clone(),
+            methods: self.methods.clone(),
+            paths: self.paths.clone(),
+        }
+    }
+}
+
+/// Where a value comes from. Written `{ env: NAME }`, `{ file: PATH }` or
+/// `{ command: [...] }`: exactly one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawSource")]
+pub enum CredentialSource {
     /// One of the runner's environment variables.
-    Env {
-        env: String,
-    },
-    File {
-        file: PathBuf,
-    },
+    Env(String),
+    File(PathBuf),
     /// A command whose standard output is the value: `[vault, kv, get, …]`.
-    Command {
-        command: Vec<String>,
-    },
+    Command(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSource {
+    env: Option<String>,
+    file: Option<PathBuf>,
+    command: Option<Vec<String>>,
+}
+
+impl TryFrom<RawSource> for CredentialSource {
+    type Error = String;
+
+    fn try_from(r: RawSource) -> std::result::Result<Self, String> {
+        match (r.env, r.file, r.command) {
+            (Some(e), None, None) => Ok(Self::Env(e)),
+            (None, Some(f), None) => Ok(Self::File(f)),
+            (None, None, Some(c)) if !c.is_empty() => Ok(Self::Command(c)),
+            _ => Err("a source is exactly one of env, file or command".into()),
+        }
+    }
 }
 
 impl RunnerConfig {
@@ -246,9 +299,6 @@ impl RunnerConfig {
     }
 
     fn check(&self) -> Result<()> {
-        if self.name.kind() != stafet_proto::PrincipalKind::Runner {
-            return Err(Error::config(format!("name {} is not a runner", self.name)));
-        }
         if self.agents.is_empty() || self.agents.iter().any(|a| !a.is_agent()) {
             return Err(Error::config("agents lists the agents to claim for"));
         }
@@ -262,6 +312,32 @@ impl RunnerConfig {
                 "state_dir and work_dir must not contain each other",
             ));
         }
+        for (name, c) in &self.credentials {
+            let bad = |m: &str| Error::config(format!("credential {name}: {m}"));
+            check_name(name).map_err(|e| bad(&e.0))?;
+            check_limits(&c.limits()).map_err(|e| bad(&e.0))?;
+            if let Some(a) = c
+                .agents
+                .as_ref()
+                .and_then(|l| l.iter().find(|a| !self.agents.contains(a)))
+            {
+                return Err(bad(&format!("{a} is not one of the runner's agents")));
+            }
+            if c.expose {
+                continue;
+            }
+            if c.hosts.is_empty() {
+                return Err(bad(
+                    "name the hosts its proxy may send it to, or set expose: true",
+                ));
+            }
+            if matches!(self.isolation, IsolationConfig::None) && !c.allow_unisolated {
+                return Err(bad(
+                    "its proxy holds it beside an agent that is not isolated; set isolation \
+                     to sandbox or container, or allow_unisolated: true",
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -271,15 +347,16 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"
-name: runner:ada-mbp
-url: https://board.example.com
 agents: [agent:web/fixer]
 state_dir: /var/lib/stafet/runner
 work_dir: /var/tmp/stafet-work
 slots: 2
 isolation: { kind: sandbox, network: board }
-secrets:
-  GITHUB_TOKEN: { command: [vault, kv, get, -field=token, secret/gh] }
+credentials:
+  GITHUB_TOKEN:
+    source: { command: [vault, kv, get, -field=token, secret/gh] }
+    hosts: [api.github.com]
+    paths: [/repos]
 timing: { stall: 600 }
 proxy: { resolve: { api.internal: "10.0.0.5:8443" } }
 "#;
@@ -298,9 +375,10 @@ proxy: { resolve: { api.internal: "10.0.0.5:8443" } }
             }
         ));
         assert!(matches!(
-            c.secrets["GITHUB_TOKEN"],
-            SecretConfig::Command { .. }
+            c.credentials["GITHUB_TOKEN"].source,
+            CredentialSource::Command(_)
         ));
+        assert!(!c.credentials["GITHUB_TOKEN"].expose);
         assert_eq!(c.proxy.resolve["api.internal"].port(), 8443);
     }
 
@@ -310,6 +388,28 @@ proxy: { resolve: { api.internal: "10.0.0.5:8443" } }
         assert!(RunnerConfig::parse(&SAMPLE.replace("network: board", "netwrok: board")).is_err());
         let nested = SAMPLE.replace("/var/tmp/stafet-work", "/var/lib/stafet/runner/work");
         assert!(RunnerConfig::parse(&nested).is_err());
-        assert!(RunnerConfig::parse(&SAMPLE.replace("runner:ada-mbp", "user:ada")).is_err());
+        let yaml = |extra: &str| {
+            SAMPLE.replace(
+                "    paths: [/repos]",
+                &format!("    paths: [/repos]\n{extra}"),
+            )
+        };
+        assert!(RunnerConfig::parse(&yaml("    hostz: [x.com]")).is_err());
+        // A proxied credential names its hosts, and is not left beside an
+        // agent that is not isolated unless the entry says so.
+        assert!(RunnerConfig::parse(&SAMPLE.replace("hosts: [api.github.com]", "")).is_err());
+        let open = SAMPLE.replace("isolation: { kind: sandbox, network: board }", "");
+        assert!(RunnerConfig::parse(&open).is_err());
+        assert!(
+            RunnerConfig::parse(&open.replace(
+                "    paths: [/repos]",
+                "    paths: [/repos]\n    allow_unisolated: true"
+            ))
+            .is_ok()
+        );
+        assert!(RunnerConfig::parse(&yaml("    agents: [agent:other/x]")).is_err());
+        // A runner is no principal: the old `name` and `url` are refused.
+        assert!(RunnerConfig::parse(&format!("name: runner:ada-mbp\n{SAMPLE}")).is_err());
+        assert!(RunnerConfig::parse(&format!("url: https://x.example\n{SAMPLE}")).is_err());
     }
 }

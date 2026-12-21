@@ -1,6 +1,5 @@
 //! What the identity, secrets and hooks tests share: a CA and a TLS server
-//! on loopback, a fake identity provider whose keys rotate, and a runner
-//! that signs in and signs releases with a real ML-DSA key.
+//! on loopback, a fake identity provider whose keys rotate, and a key that signs in with a real ML-DSA key.
 #![allow(dead_code)]
 
 use std::{
@@ -266,36 +265,55 @@ pub fn anon(s: &TestServer) -> TestCaller {
     s.caller_with_token("user:nobody".parse().unwrap(), String::new())
 }
 
-/// A machine's key, enrolled as a runner by `owner`.
-pub struct TestRunner {
-    pub name: String,
+/// A key for an account that signs in by key: a service account's, or an
+/// agent's.
+pub struct TestKey {
+    pub principal: String,
     pub key: SigningKey,
 }
 
-impl TestRunner {
-    pub fn new(name: &str) -> Self {
+impl TestKey {
+    pub fn new(principal: &str) -> Self {
         Self {
-            name: name.into(),
+            principal: principal.into(),
             key: SigningKey::generate().unwrap(),
         }
     }
 
     pub fn principal(&self) -> String {
-        format!("runner:{}", self.name)
+        self.principal.clone()
     }
 
     pub fn jwk(&self) -> Value {
         json!({"kty": "AKP", "alg": "ML-DSA-65", "pub": self.key.public_key().to_base64url()})
     }
 
-    pub async fn enrol(&self, owner: &TestCaller, pools: &[&str]) {
-        let r = owner
+    /// Makes the service account (when `self` is one) with `managers`, then
+    /// registers this key for it through an invite.
+    pub async fn register(&self, s: &TestServer, managers: &[&str]) {
+        let admin = s.admin().await;
+        if let Some(name) = self.principal.strip_prefix("svc:") {
+            let r = admin
+                .put(
+                    &format!("/service-accounts/{name}"),
+                    &json!({"managers": managers}),
+                )
+                .await;
+            assert_eq!(r.status, 201, "{:?}", r.body);
+        }
+        let r = admin
             .post(
-                "/runners",
-                &json!({"name": self.name, "public_key": self.jwk(), "pools": pools}),
+                "/invites",
+                &json!({"principal": self.principal, "ttl": 600}),
             )
             .await;
         assert_eq!(r.status, 201, "{:?}", r.body);
+        let r = token(
+            s,
+            &json!({"grant": "invite", "invite": r.body["token"], "public_key": self.jwk()}),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
     }
 
     pub fn sign(&self, domain: &str, fields: &[&str]) -> String {
@@ -313,7 +331,7 @@ impl TestRunner {
         r.body["nonce"].as_str().unwrap().to_owned()
     }
 
-    /// Signs in with the key and answers a caller with the runner's token.
+    /// Signs in with the key and answers a caller with its token.
     pub async fn sign_in(&self, s: &TestServer) -> TestCaller {
         let nonce = self.nonce(s).await;
         let sig = self.sign("stafet-auth-v1", &[&s.url, &self.principal(), &nonce]);
@@ -328,6 +346,18 @@ impl TestRunner {
             r.body["access_token"].as_str().unwrap().to_owned(),
         )
     }
+}
+
+/// Opens a session for `who`, for `agents`, and answers its id.
+pub async fn open_session(who: &TestCaller, agents: &[&str]) -> String {
+    let r = who
+        .post(
+            "/sessions",
+            &json!({"agents": agents, "slots": 1, "labels": {"host": "test"}}),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    r.body["id"].as_str().unwrap().to_owned()
 }
 
 /// A fresh master key file, readable only by its owner.

@@ -1,72 +1,136 @@
-# 07 Secrets
+# 07 Secrets and credentials
 
-Stafet never writes a secret to the log, a task or a prompt. The server gives
-one only to the runner of a live claim, and records every time it does.
+Stafet never writes a secret to the log, a task or a prompt, and since the
+identity rework **the board does not hold secret values at all**. A
+credential lives in the config of the runner that uses it. The board knows
+its *name*, which agents declare, which channels need, which sessions hold,
+and what the runner reports of its use.
 
-## Who holds the value
+## Credentials in the runner's config
 
-| | Kept by the runner (default) | `expose: env` |
+```yaml
+credentials:
+  GITHUB_TOKEN:
+    source: { command: [vault, kv, get, -field=token, kv/github] }  # env | file | command
+    agents: [agent:web/fixer]       # omitted: every agent of this runner
+    hosts: [api.github.com]
+    methods: [GET, POST]            # omitted: any
+    paths: [/repos/acme]            # whole-segment prefixes; omitted: any
+    expose: false                   # true: the agent gets the value itself
+    allow_unisolated: false         # a proxied credential under `isolation: none`
+```
+
+| | Proxied (default) | `expose: true` |
 | --- | --- | --- |
-| The agent gets | a proxy's address, in `STAFET_PROXY_<NAME>` | the value |
+| The agent gets | a proxy's address, in `STAFET_PROXY_<NAME>` | the value, in `<NAME>` |
 | Can the agent leak it | no, if it is isolated from the runner | yes |
-| The audit shows | the release, and each request the proxy made | the release |
+| Limits (`hosts`, …) | enforced by the proxy | not applicable |
 
-## A release
+A credential is one or the other, never both. A name is `[A-Za-z0-9_.-]`,
+1 to 64 characters. The runner refuses to start on a config where a proxied
+credential has no `hosts`, where `agents` names an agent the runner does not
+run, or where a proxied credential would run with `isolation: none` and
+`allow_unisolated` is not set (checked again when an attempt starts). The
+limits are the runner owner's, never `agent.yaml`'s: whoever edits that file
+could otherwise send the value to a host of their own.
 
-`POST /secrets/{name}/release`, by a runner signed in as itself (not an
-attempt token), in one transaction:
+### The matching rule
 
-1. The task's claim is live, held for this agent through this runner.
-2. `signature` is the runner's ML-DSA-65 key over
-   `stafet-release-v1`, audience, runner, secret, task, epoch, mode, isolation
-   and nonce, newline-separated. The nonce is from `/auth/challenge` and is
-   used up. A stolen runner token is therefore not enough.
-3. The agent's current declaration names the secret, with this mode.
-4. The owner's `use` grant covers the agent, the mode, and the runner's pool
-   if it lists pools.
-5. For a kept secret, `isolation` is `container` or `sandbox`, or the grant
-   says `allow_unisolated`. `user` is not enough: another OS user on the
-   same machine can often still reach the runner.
-6. The audit row is written. Then the value is returned, with the grant's
-   limits for the proxy, and `Cache-Control: no-store`.
+`stafet_proto::credentials::may_use(agents, limits, agent, request)` is a
+pure function: the agent is served by the entry, the host equals one of
+`hosts` (case-insensitively, or matches `*.name`), the method is listed (or
+none is), and the path is under one of `paths` **by whole segments** —
+`/repos/acme` covers `/repos/acme` and `/repos/acme/x`, never `/repos/acmevil`.
+It answers `Ok` or the first `Refusal` (`agent`, `host`, `method`, `path`).
+It is in `stafet-proto`, not `stafet-core`, because the runner (a client crate)
+may not depend on core; it is property-tested there.
 
-A refusal writes its audit row too, in a transaction of its own, with the
-check that failed. It answers 403 with that reason, or 409 `stale_claim`
-when the claim is not live. The epoch is never sent; the server signs over
-the live claim's, so a signature for an earlier claim fails check 2.
+### The proxy
 
-The answer is never stored for a replay: a release cannot be repeated, since
-its nonce is used up. The value is not logged, and is not in any error.
+One per attempt that has proxied credentials, on `127.0.0.1` and a random
+port; each credential has its own random password and the agent gets
+`STAFET_PROXY_<NAME>=http://127.0.0.1:<port>/<password>`, sending
+`<that>/<host>/<path>`. The request checks, the redirect and echo handling
+are in [13_runner.md](13_runner.md#the-credential-proxy).
 
-The runner reports what its proxy did with `POST /secrets/{name}/uses`, with
-each renewal and when the attempt ends; the uses are added to the audit row
-of its release for that task. Uses past a limit, the runner's 1,000 per
-report or the row's 100,000, are counted in `uses_skipped` rather than
-listed. Whoever
-manages the secret reads `GET /secrets/{name}/audit`, newest first.
+**It serves only while the claim is live.** A gate, opened for a lease from
+the attempt's start and extended by each renewal the board accepts, is shut
+when a renewal is refused or the attempt ends. A shut or lapsed gate answers
+403 "the claim has ended" and the refusal is audited. The gate measures
+elapsed time on the runner (like the lease deadline it already keeps); the
+database clock still decides whether the claim is live, and the gate only
+stops *sooner* than the board would.
 
-## The grant
+## Which sessions claim for which agents
 
-`use` on `secret:NAME`, with conditions `hosts`, `methods`, `paths` (prefixes),
-`pools`, `expose`, `allow_unisolated`. The limits are the owner's, never
-`agent.yaml`'s: whoever edits that file could otherwise send the secret to a
-host of their own.
+- The agent's declaration lists names in `run.secrets` (names only: an old
+  `{name, expose}` entry is read as its name; `agent.yaml` refuses it).
+- At session open the runner states, per agent, the names it holds for that
+  agent (`credentials` in `POST /sessions`). Names only, never values.
+- The runner **refuses to start** when the current declaration of an agent it
+  runs names a credential it cannot fill, and says which.
+- The server enforces the same at claim: a claim through a session skips an
+  agent whose claimed version declares a name the session did not state. A
+  claim made by an agent or person for itself (no session) is not checked: no
+  runner is there to state anything.
 
-Making a secret gives its owner, a user or a team the maker is in, `manage`
-on it, so the owner writes `use` grants with `PUT /grants`. Conditions are
-checked when the grant is written: hosts are lowercase names or `*.name`,
-methods are upper case, paths start with `/`, pools are pool names. Only
-`use` on a secret takes conditions. An admin's rights do not reach a
-release: only a `use` grant does. A runner is in a pool when it may `host`
-on it. Deleting a secret deletes its grants; its audit stays.
+## Channel needs
+
+A channel setting `needs`: a list of `{name, description}` (description one
+line, 1 to 200 characters, at most 50 needs per channel). Inherited like the
+other settings: a child **adds** to its ancestors' needs, and a name restated
+lower down **replaces the description** (keeping its place). `PUT
+/channels/…/settings` with `needs` omitted keeps them; `[]` clears the
+channel's own.
+
+A claim through a session **skips tasks whose channel needs a name the
+session did not state**; the task stays ready for others (it is added to the
+claim's skip list, so a pile of such tasks does not hide the ones the session
+can take). The response's `channel` shows the channel's description and its
+needs; the runner puts them in what the agent is shown, and loads the union
+of the agent's `run.secrets` and the channel's need names.
+
+The route's candidates (`GET /route/tasks/{id}`) set `online: false` for an
+agent none of whose live sessions can fill the channel's needs: one settings
+load and one query over the sessions, so it is cheap.
+
+## The audit of use
+
+The runner reports each use of a credential: its name (never the value), the
+agent, task, epoch, host, method, path, and whether it was allowed or refused
+and why. The board adds the account, the session and the time **on receipt,
+by the database's clock**.
+
+- `POST /credentials/uses` `{session, uses: [...]}` — the account's own
+  session only, up to 500 per report.
+- `GET /credentials/uses?account=&credential=&agent=&task=&limit=` — newest
+  first; the account itself, whoever manages a `svc:` account
+  (`manage` on it), and admins. Others get 403 for another's account.
+- `stafet credentials uses` reads it.
+
+The runner queues reports off the proxy path: a batch every 2 seconds or at
+500 entries, one report per session, and a flush (up to 5 seconds) when an
+attempt ends. A failure is retried with the entries kept, in order. **What is
+lost:** entries not yet sent when the runner process dies, or when the board
+is unreachable until it dies; entries past a queue of 10,000 (the newest are
+dropped, and counted in the runner's log). Times are those of receipt, so a
+use reported late carries a late time.
+
+## What is left unused
+
+The `secrets`, `secret_versions` and `secret_audit` tables, `secret_audit.runner`
+and `grants.conditions` stay in the database and are ignored: migrations only
+add. `PUT /grants` refuses the verb `use` and a `secret:` resource; rows
+already there are not loaded into anyone's rights. The envelope encryption
+stays in `stafet-crypto` because hook and subscription signing secrets use it.
 
 ## At rest
 
-Each version has its own AES-256-GCM key, wrapped by the master key, which is
-read from `STAFET_MASTER_KEY_FILE` at start and is never in the database. The
-additional data binds name and version, so rows cannot be swapped.
-`stafet secrets rewrap` changes the master key without touching the values.
-**Lose the master key and the values are gone.**
+Hook and subscription signing secrets are sealed with a per-value AES-256-GCM
+key wrapped by the master key (`STAFET_MASTER_KEY_FILE`), as in
+[10_cryptography.md](10_cryptography.md). `stafet keys rewrap` changes the
+master key without touching the values. **Lose the master key and those are
+gone.**
 
 ## Limits
 
@@ -76,7 +140,7 @@ additional data binds name and version, so rows cannot be swapped.
   percent-encoded, and refuses a compressed answer. Any other transform gets
   through: a host that echoes the value reversed, split with other text,
   encrypted, or compressed without saying so hands it to the agent
-  (docs/16, "Secret theft"). Allow only hosts and paths that do not echo
-  credentials.
+  ([16_testing.md](16_testing.md), "Secret theft"). Allow only hosts and paths
+  that do not echo credentials.
 - A compromised runner holds what it was given, and can misreport its uses.
-- A compromised server can read every stored secret while it runs.
+- An `expose: true` credential is in the agent's environment for the attempt.

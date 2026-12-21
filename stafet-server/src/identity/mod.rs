@@ -2,11 +2,11 @@
 //! ID token, a workload token, a key's signature, an invite) and answers
 //! with its own short-lived random token. See `docs/08_identity.md`.
 
+mod accounts;
 mod keys;
 pub(crate) mod limit;
 mod logins;
 pub(crate) mod oidc;
-mod runners;
 mod signin;
 mod trust;
 
@@ -21,25 +21,25 @@ use stafet_crypto::token::{Token, TokenKind};
 use stafet_kernel::{BoxFuture, Config, Ctx, Error, Feature, Migration, Result, Sweep};
 use stafet_proto::{Principal, api::meta::LoginMethod};
 
+pub use accounts::exists as service_account_exists;
 pub use logins::end_login;
-pub use runners::{runner, runner_owner};
-pub(crate) use signin::{decode_signature, public_key};
 
 pub struct Identity;
 
 /// A person's or a lone agent's access token.
 const ACCESS_TTL: u64 = 15 * 60;
-/// A runner's: short, since a release also needs its key's signature.
-const RUNNER_TTL: u64 = 5 * 60;
 /// How long a person stays signed in without the provider.
 const LOGIN_TTL: u64 = 30 * 24 * 3600;
 /// Failed sign-ins per client address per minute.
 const MAX_FAILURES: u32 = 20;
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "runners, keys, provider identities, logins, challenges, trust rules",
-    sql: "
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "runners, keys, provider identities, logins, challenges, trust rules",
+        sql: "
+-- Unused since the identity rework: a runner is a session of an account
+-- (see `sessions`). Kept, as migrations only add.
 create table runners (
     name       text primary key,
     owner      text not null,
@@ -104,7 +104,19 @@ create table trust_rules (
 );
 create index trust_rules_by_issuer on trust_rules (issuer);
 ",
-}];
+    },
+    Migration {
+        number: 2,
+        name: "service accounts",
+        sql: "
+create table service_accounts (
+    name       text primary key,
+    created_by text not null,
+    created_at timestamptz not null default now()
+);
+",
+    },
+];
 
 impl Feature for Identity {
     fn name(&self) -> &'static str {
@@ -123,8 +135,13 @@ impl Feature for Identity {
             .route("/invites", post(keys::invite))
             .route("/api-keys", post(keys::create).get(keys::list))
             .route("/api-keys/{id}", delete(keys::remove))
-            .route("/runners", post(runners::enrol).get(runners::list))
-            .route("/runners/{name}", delete(runners::remove))
+            .route("/service-accounts", get(accounts::list))
+            .route(
+                "/service-accounts/{name}",
+                get(accounts::get)
+                    .put(accounts::put)
+                    .delete(accounts::delete),
+            )
             .route("/trust-rules", get(trust::list))
             .route(
                 "/trust-rules/{name}",
@@ -253,11 +270,13 @@ impl Sweep for Forget {
     }
 }
 
-/// Whether a key or a trust rule names `p`: for `access::names`.
+/// Whether a key, a trust rule or a service account names `p`: for
+/// `access::names`.
 pub(crate) async fn names(conn: &mut PgConnection, p: &Principal) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "select exists (select 1 from principal_keys where principal = $1)
-             or exists (select 1 from trust_rules where principal = $1)",
+             or exists (select 1 from trust_rules where principal = $1)
+             or exists (select 1 from service_accounts where name = $1)",
     )
     .bind(p.to_string())
     .fetch_one(conn)

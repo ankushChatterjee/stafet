@@ -136,7 +136,7 @@ async fn an_attempt_token_manages_nothing_and_claims_nothing() {
     assert_eq!(fixer.put("/grants", &grant).await.status, 200);
     assert_eq!(holder.put("/grants", &grant).await.status, 403);
     assert_eq!(holder.post("/tasks/claim", &json!({})).await.status, 403);
-    let decl = json!({"owner": "team:web", "card": {"description": "x"}});
+    let decl = json!({"owner": "user:admin", "card": {"description": "x"}});
     assert_eq!(holder.put("/agents/fixer", &decl).await.status, 403);
     let r = act(&holder, &id, "cancel", json!({})).await;
     assert_eq!(r.status, 403, "its agent's manage does not carry over");
@@ -369,14 +369,14 @@ async fn going_over_budget_on_renewal_is_a_refused_renewal() {
 }
 
 #[tokio::test]
-async fn a_check_needs_a_runner_that_may_host_the_agent() {
+async fn a_check_needs_a_session_of_the_agents_owner() {
     let s = server(300).await;
     agent_with(
         &s,
         "builder",
         json!({
-            "owner": "team:web", "card": {"description": "builds"}, "takes_from": ["user:ada"],
-            "run": {"command": ["make"], "runs_on": {"pool": "linux"}},
+            "owner": "user:admin", "card": {"description": "builds"}, "takes_from": ["user:ada"],
+            "run": {"command": ["make"]},
         }),
     )
     .await;
@@ -385,11 +385,15 @@ async fn a_check_needs_a_runner_that_may_host_the_agent() {
         .post("/tasks", &json!({"channel": "web", "text": "x", "for": "agent:builder", "check": {"command": ["make", "test"]}}))
         .await;
     let id = r.body["id"].as_str().unwrap().to_owned();
-    let runner = s.caller("runner:mbp").await;
-    let r = runner
-        .post("/tasks/claim", &json!({"agents": ["agent:builder"]}))
+    let other = s.caller("user:bob").await;
+    let theirs = open_session(&other, &["agent:builder"]).await;
+    let r = other
+        .post(
+            "/tasks/claim",
+            &json!({"agents": ["agent:builder"], "session": theirs}),
+        )
         .await;
-    assert_eq!(r.status, 403, "no host on pool:linux yet");
+    assert_eq!(r.status, 403, "not the owner's session: {:?}", r.body);
     // The agent itself may claim, but cannot run the check.
     let builder = s.caller("agent:builder").await;
     let (_, h) = claim(&s, &builder, json!({})).await.unwrap();
@@ -403,11 +407,17 @@ async fn a_check_needs_a_runner_that_may_host_the_agent() {
     assert_eq!(r.code(), "conflict", "{:?}", r.body);
     act(&h, &id, "release", json!({})).await;
 
-    s.grant("runner:mbp", Verb::Host, "pool:linux").await;
-    let (t, h) = claim(&s, &runner, json!({"agents": ["agent:builder"]}))
-        .await
-        .unwrap();
-    assert_eq!(t["holder"]["via"], "runner:mbp");
+    let owner = s.admin().await;
+    let session = open_session(&owner, &["agent:builder"]).await;
+    let (t, h) = claim(
+        &s,
+        &owner,
+        json!({"agents": ["agent:builder"], "session": session}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(t["holder"]["via"], json!(session));
+    assert_eq!(t["holder"]["account"], "user:admin");
     let r = act(
         &h,
         &id,
@@ -426,10 +436,10 @@ async fn a_check_needs_a_runner_that_may_host_the_agent() {
     assert_eq!(r.body["state"], "completed", "{:?}", r.body);
 }
 
-/// A runner starts what the agent declares; an agent that claims for itself
+/// A session starts what the agent declares; an agent that claims for itself
 /// runs by its own means, whatever its declaration says.
 #[tokio::test]
-async fn only_a_runners_claim_starts_from_the_declared_harness_and_model() {
+async fn only_a_sessions_claim_starts_from_the_declared_harness_and_model() {
     let s = server(300).await;
     for (name, run) in [
         (
@@ -438,19 +448,17 @@ async fn only_a_runners_claim_starts_from_the_declared_harness_and_model() {
         ),
         ("maker", json!({"command": ["make"]})),
     ] {
-        let mut run = run;
-        run["runs_on"] = json!({"pool": "linux"});
         agent_with(
             &s,
             name,
-            json!({"owner": "team:web", "card": {"description": "x"},
+            json!({"owner": "user:admin", "card": {"description": "x"},
                    "takes_from": ["user:ada"], "run": run}),
         )
         .await;
     }
-    s.grant("runner:mbp", Verb::Host, "pool:linux").await;
     let ada = poster(&s, "user:ada", "web").await;
-    let runner = s.caller("runner:mbp").await;
+    let runner = s.admin().await;
+    let session = open_session(&runner, &["agent:coder", "agent:maker"]).await;
     for (name, harness, model) in [
         ("coder", "claude-code", json!("sonnet")),
         ("maker", "command", json!(null)),
@@ -463,7 +471,9 @@ async fn only_a_runners_claim_starts_from_the_declared_harness_and_model() {
             )
             .await;
         let id = r.body["id"].as_str().unwrap().to_owned();
-        let (t, h) = claim(&s, &runner, json!({"agents": [who]})).await.unwrap();
+        let (t, h) = claim(&s, &runner, json!({"agents": [who], "session": session}))
+            .await
+            .unwrap();
         assert_eq!(
             t["holder"]["ran"],
             json!({"harness": harness, "model": model, "reported": false})

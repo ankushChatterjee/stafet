@@ -1,6 +1,7 @@
-//! The secret proxy against a real TLS upstream on loopback: it adds the
-//! credential, refuses what the grant does not allow, returns redirects
-//! unfollowed, and scrubs the value from what comes back.
+//! The credential proxy against a real TLS upstream on loopback: it adds
+//! the credential, refuses what its limits do not allow, returns redirects
+//! unfollowed, scrubs the value from what comes back, serves only while its
+//! claim is live, and reports every request it saw.
 
 mod common;
 
@@ -8,35 +9,65 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::upstream::{SECRET, Seen, upstream};
-use stafet_client::proto::api::{Redacted, access::Conditions};
-use stafet_runner::proxy::{Kept, MASK, Proxy};
+use stafet_client::proto::{
+    Id, IdKind, Principal,
+    api::{Redacted, credentials::ReportedUse},
+    credentials::Limits,
+};
+use stafet_runner::proxy::{Gate, Kept, MASK, Proxy, Serves};
 
-fn limits() -> Conditions {
-    Conditions {
+type Reported = Arc<Mutex<Vec<ReportedUse>>>;
+
+fn limits() -> Limits {
+    Limits {
         hosts: vec!["api.example.com".into()],
         methods: vec!["GET".into()],
         paths: vec!["/repos/acme".into()],
-        ..Default::default()
     }
 }
 
-async fn proxy() -> (Proxy, String, Seen) {
+fn fixer() -> Principal {
+    "agent:web/fixer".parse().unwrap()
+}
+
+/// What a proxy for `fixer` on claim `task` at epoch 3 needs, and what it
+/// reported, as the runner's audit would be handed it.
+fn serves(gate: Gate, task: Id) -> (Serves, Reported) {
+    let reported = Reported::default();
+    let sink = reported.clone();
+    let s = Serves {
+        agent: fixer(),
+        task,
+        epoch: 3,
+        gate,
+        sink: Arc::new(move |u| sink.lock().unwrap().push(u)),
+    };
+    (s, reported)
+}
+
+fn open_gate() -> Gate {
+    Gate::open_until(Instant::now() + Duration::from_secs(300))
+}
+
+async fn proxy_with(kept: Kept, gate: Gate) -> (Proxy, String, Seen, Reported) {
     log();
     let (addr, cert, seen) = upstream();
     let up = stafet_runner::upstream_client(&[cert], &[("api.example.com".into(), addr)]).unwrap();
-    let p = Proxy::start(
-        vec![Kept::bearer("GH", Redacted::new(SECRET), limits())],
-        up,
-    )
-    .await
-    .unwrap();
+    let (serves, reported) = serves(gate, Id::new(IdKind::Message));
+    let p = Proxy::start(vec![kept], up, serves).await.unwrap();
     let env = p.env();
     assert_eq!(env[0].0, "STAFET_PROXY_GH");
     let base = env[0].1.clone();
+    (p, base, seen, reported)
+}
+
+async fn proxy() -> (Proxy, String, Seen) {
+    let kept = Kept::bearer("GH", Redacted::new(SECRET), limits());
+    let (p, base, seen, _) = proxy_with(kept, open_gate()).await;
     (p, base, seen)
 }
 
@@ -58,7 +89,8 @@ fn agent_http() -> reqwest::Client {
 
 #[tokio::test]
 async fn adds_the_credential_and_scrubs_it_from_the_answer() {
-    let (p, base, seen) = proxy().await;
+    let kept = Kept::bearer("GH", Redacted::new(SECRET), limits());
+    let (_p, base, seen, reported) = proxy_with(kept, open_gate()).await;
     let r = agent_http()
         .get(format!("{base}/api.example.com/repos/acme/echo?x=1"))
         .header("authorization", "Bearer the-agents-own")
@@ -85,17 +117,128 @@ async fn adds_the_credential_and_scrubs_it_from_the_answer() {
     assert!(!h.contains("the-agents-own"));
     assert!(h.contains("accept-encoding: identity"));
 
-    let uses = p.take_uses();
-    assert_eq!(uses[0].0, "GH");
-    let u = &uses[0].1.uses[0];
+    let uses = reported.lock().unwrap().clone();
+    assert_eq!(uses.len(), 1);
+    let u = &uses[0];
     assert_eq!(
         (
+            u.credential.as_str(),
             u.method.as_str(),
             u.host.as_str(),
             u.path.as_str(),
-            u.status
+            u.allowed,
+            u.epoch
         ),
-        ("GET", "api.example.com", "/repos/acme/echo", 200)
+        ("GH", "GET", "api.example.com", "/repos/acme/echo", true, 3)
+    );
+    assert_eq!(u.agent, fixer());
+    // The value is nowhere in what is reported.
+    assert!(!format!("{u:?}").contains(SECRET));
+}
+
+/// A request that names the credential but is not allowed is reported too,
+/// as refused and why; it never reaches the upstream.
+#[tokio::test]
+async fn a_refused_request_is_reported_as_refused() {
+    let kept = Kept::bearer("GH", Redacted::new(SECRET), limits());
+    let (_p, base, seen, reported) = proxy_with(kept, open_gate()).await;
+    for path in [
+        "/evil.example.com/repos/acme/x",
+        "/api.example.com/repos/acmevil/x",
+    ] {
+        let r = agent_http()
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403);
+    }
+    let r = agent_http()
+        .post(format!("{base}/api.example.com/repos/acme/x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(seen.lock().unwrap().is_empty());
+    let uses = reported.lock().unwrap().clone();
+    let got: Vec<_> = uses
+        .iter()
+        .map(|u| (u.allowed, u.reason.clone().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (false, "host not allowed".to_owned()),
+            (false, "path not allowed".to_owned()),
+            (false, "method not allowed".to_owned()),
+        ]
+    );
+    // One that names no credential is nobody's use.
+    let r = agent_http()
+        .get(format!(
+            "{}/nope/api.example.com/repos/acme/x",
+            base.rsplit_once('/').unwrap().0
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert_eq!(reported.lock().unwrap().len(), 3);
+}
+
+/// The proxy serves while its claim is live and not a request after: shut
+/// when the claim ends or is lost, and lapsed a lease after the last
+/// renewal the runner saw answered.
+#[tokio::test]
+async fn it_serves_only_while_the_claim_is_live() {
+    let gate = open_gate();
+    let kept = Kept::bearer("GH", Redacted::new(SECRET), limits());
+    let (_p, base, seen, reported) = proxy_with(kept, gate.clone()).await;
+    let url = format!("{base}/api.example.com/repos/acme/echo");
+    assert_eq!(agent_http().get(&url).send().await.unwrap().status(), 200);
+
+    gate.shut();
+    let r = agent_http().get(&url).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.text().await.unwrap().contains("claim has ended"));
+    // A renewal that arrives late does not reopen it.
+    gate.extend(Instant::now() + Duration::from_secs(300));
+    assert_eq!(agent_http().get(&url).send().await.unwrap().status(), 403);
+    assert_eq!(seen.lock().unwrap().len(), 1, "only the first reached out");
+    let got: Vec<_> = reported.lock().unwrap().iter().map(|u| u.allowed).collect();
+    assert_eq!(got, [true, false, false]);
+
+    // Left without a renewal, it lapses by itself.
+    let gate = open_gate();
+    let kept = Kept::bearer("GH", Redacted::new(SECRET), limits());
+    let (_p, base, _seen, _) = proxy_with(kept, gate.clone()).await;
+    let url = format!("{base}/api.example.com/repos/acme/echo");
+    gate.extend(Instant::now() + Duration::from_secs(2));
+    assert_eq!(agent_http().get(&url).send().await.unwrap().status(), 200);
+    gate.extend(Instant::now() + Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(agent_http().get(&url).send().await.unwrap().status(), 403);
+    gate.extend(Instant::now() + Duration::from_secs(60));
+    assert_eq!(agent_http().get(&url).send().await.unwrap().status(), 200);
+}
+
+/// A credential entry names the agents it serves; one it does not serve
+/// gets nothing, though the proxy runs for it.
+#[tokio::test]
+async fn a_credential_is_served_only_to_the_agents_it_names() {
+    let mut kept = Kept::bearer("GH", Redacted::new(SECRET), limits());
+    kept.agents = Some(vec!["agent:web/other".parse().unwrap()]);
+    let (_p, base, seen, reported) = proxy_with(kept, open_gate()).await;
+    let r = agent_http()
+        .get(format!("{base}/api.example.com/repos/acme/echo"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(
+        reported.lock().unwrap()[0].reason.as_deref(),
+        Some("agent not allowed")
     );
 }
 
@@ -201,11 +344,13 @@ async fn the_value_is_never_in_debug_or_the_log() {
             .await;
     }
     assert!(!format!("{p:?}").contains(SECRET));
-    let got = stafet_runner::secrets::Got {
+    let got = stafet_runner::credentials::Held {
         name: "GH".into(),
-        mode: Default::default(),
         value: Redacted::new(SECRET),
+        expose: false,
         limits: limits(),
+        agents: None,
+        allow_unisolated: false,
     };
     assert!(!format!("{got:?}").contains(SECRET));
     let text = String::from_utf8_lossy(&log.lock().unwrap()).into_owned();
@@ -269,13 +414,15 @@ async fn a_compressed_answer_is_refused() {
 async fn a_length_beside_chunked_smuggles_nothing() {
     let (addr, cert, seen) = upstream();
     let up = stafet_runner::upstream_client(&[cert], &[("api.example.com".into(), addr)]).unwrap();
-    let any_method = Conditions {
+    let any_method = Limits {
         methods: vec![],
         ..limits()
     };
+    let (serves, _) = serves(open_gate(), Id::new(IdKind::Message));
     let p = Proxy::start(
         vec![Kept::bearer("GH", Redacted::new(SECRET), any_method)],
         up,
+        serves,
     )
     .await
     .unwrap();

@@ -7,7 +7,7 @@ mod support;
 use serde_json::{Value, json};
 use stafet_proto::Verb;
 use stafet_testkit::TestServer;
-use support::{FakeIssuer, Signer, TestRunner, anon, jwt, now, token};
+use support::{FakeIssuer, Signer, TestKey, anon, jwt, now, open_session, token};
 
 const CLIENT: &str = "stafet-cli";
 
@@ -314,12 +314,11 @@ async fn signing_out_ends_the_refresh_token_too() {
 #[tokio::test]
 async fn a_key_signs_in_once_per_nonce() {
     let s = TestServer::start().await;
-    let ada = s.caller("user:ada").await;
-    let runner = TestRunner::new("ada-mbp");
-    runner.enrol(&ada, &[]).await;
+    let runner = TestKey::new("svc:ci");
+    runner.register(&s, &["user:ada"]).await;
     let me = runner.sign_in(&s).await;
     let who = me.get("/auth/whoami").await;
-    assert_eq!(who.body["principal"], json!("runner:ada-mbp"));
+    assert_eq!(who.body["principal"], json!("svc:ci"));
 
     let p = runner.principal();
     let key = |nonce: &str, sig: String| json!({"grant": "key", "principal": p, "nonce": nonce, "signature": sig});
@@ -339,7 +338,7 @@ async fn a_key_signs_in_once_per_nonce() {
         401,
         "audience"
     );
-    let impostor = TestRunner::new("ada-mbp");
+    let impostor = TestKey::new("svc:ci");
     let forged = impostor.sign("stafet-auth-v1", &[&s.url, &p, &nonce]);
     assert_eq!(
         token(&s, &key(&nonce, forged)).await.status,
@@ -347,7 +346,7 @@ async fn a_key_signs_in_once_per_nonce() {
         "another key"
     );
     let for_other: String = anon(&s)
-        .post("/auth/challenge", &json!({"principal": "runner:other"}))
+        .post("/auth/challenge", &json!({"principal": "svc:other"}))
         .await
         .body["nonce"]
         .as_str()
@@ -368,41 +367,102 @@ async fn a_key_signs_in_once_per_nonce() {
 }
 
 #[tokio::test]
-async fn removing_a_runner_revokes_its_tokens() {
+async fn a_manager_runs_a_service_account_and_removing_it_ends_its_tokens() {
     let s = TestServer::start().await;
+    let admin = s.admin().await;
     let ada = s.caller("user:ada").await;
     let bob = s.caller("user:bob").await;
-    let runner = TestRunner::new("ada-mbp");
-    runner.enrol(&ada, &["gpu"]).await;
-    let list = ada.get("/runners").await;
-    assert_eq!(list.body["runners"][0]["pools"], json!(["gpu"]));
-    assert_eq!(bob.get("/runners").await.body["runners"], json!([]));
+    let key = TestKey::new("svc:ci");
+    // Only an admin makes one.
+    let r = ada
+        .put("/service-accounts/ci", &json!({"managers": ["user:ada"]}))
+        .await;
+    assert_eq!(r.status, 403, "{:?}", r.body);
+    key.register(&s, &["user:ada"]).await;
+    let list = ada.get("/service-accounts").await;
+    assert_eq!(list.body["accounts"][0]["name"], json!("svc:ci"));
+    assert_eq!(list.body["accounts"][0]["managers"], json!(["user:ada"]));
+    assert_eq!(list.body["accounts"][0]["has_key"], json!(true));
+    assert_eq!(
+        bob.get("/service-accounts").await.body["accounts"],
+        json!([])
+    );
+    assert_eq!(bob.get("/service-accounts/ci").await.status, 404);
+    // A manager makes its keys and invites; a stranger does not.
     let r = bob
+        .post("/invites", &json!({"principal": "svc:ci", "ttl": 60}))
+        .await;
+    assert_eq!(r.status, 403, "{:?}", r.body);
+    let r = ada
         .post(
-            "/runners",
-            &json!({"name": "ada-mbp", "public_key": TestRunner::new("x").jwk()}),
+            "/api-keys",
+            &json!({"principal": "svc:ci", "ttl": 3600, "name": "pipeline"}),
         )
         .await;
-    assert_eq!(r.status, 409, "another's runner name");
-    let me = runner.sign_in(&s).await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let api = s.caller_with_token(
+        "svc:ci".parse().unwrap(),
+        r.body["token"].as_str().unwrap().into(),
+    );
+    assert_eq!(
+        api.get("/auth/whoami").await.body["principal"],
+        json!("svc:ci")
+    );
+    // Managers change with a second put; it stays one account.
+    let r = admin
+        .put("/service-accounts/ci", &json!({"managers": ["user:bob"]}))
+        .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    assert_eq!(
+        ada.post("/invites", &json!({"principal": "svc:ci", "ttl": 60}))
+            .await
+            .status,
+        403,
+        "ada no longer manages it"
+    );
+    let me = key.sign_in(&s).await;
     assert_eq!(me.get("/auth/whoami").await.status, 200);
-    assert_eq!(bob.delete("/runners/ada-mbp", &json!({})).await.status, 404);
-    assert_eq!(ada.delete("/runners/ada-mbp", &json!({})).await.status, 204);
+    assert_eq!(
+        bob.delete("/service-accounts/ci", &json!({})).await.status,
+        403
+    );
+    assert_eq!(
+        admin
+            .delete("/service-accounts/ci", &json!({}))
+            .await
+            .status,
+        204
+    );
     assert_eq!(me.get("/auth/whoami").await.status, 401);
-    let agent = s.caller("agent:bot").await;
-    let r = agent
-        .post(
-            "/runners",
-            &json!({"name": "bot-box", "public_key": runner.jwk()}),
-        )
+    assert_eq!(api.get("/auth/whoami").await.status, 401);
+    assert_eq!(admin.get("/service-accounts/ci").await.status, 404);
+}
+
+#[tokio::test]
+async fn a_trust_rule_maps_a_workload_token_to_a_service_account_only() {
+    let s = TestServer::start().await;
+    let admin = s.admin().await;
+    let rule = |p: &str| {
+        json!({"issuer": "https://issuer.example", "audience": "stafet",
+               "subject": "repo:acme/web:*", "claims": {}, "principal": p})
+    };
+    // An agent is not an account: the rule is refused.
+    let r = admin.put("/trust-rules/ci", &rule("agent:web/ci")).await;
+    assert_eq!(r.status, 400, "{:?}", r.body);
+    // Nor is a service account that does not exist.
+    let r = admin.put("/trust-rules/ci", &rule("svc:ci")).await;
+    assert_eq!(r.status, 404, "{:?}", r.body);
+    admin
+        .put("/service-accounts/ci", &json!({"managers": []}))
         .await;
-    assert_eq!(r.status, 403, "only a person enrols");
+    let r = admin.put("/trust-rules/ci", &rule("svc:ci")).await;
+    assert!(r.status == 200 || r.status == 201, "{:?}", r.body);
 }
 
 #[tokio::test]
 async fn invites_register_an_agents_key_once() {
     let s = TestServer::start().await;
-    let bot = TestRunner::new("unused");
+    let bot = TestKey::new("agent:bot");
     let inv = invite(&s, "agent:bot").await;
     let r = token(&s, &json!({"grant": "invite", "invite": inv})).await;
     assert_eq!(r.status, 400, "an agent's invite needs a key");
@@ -448,8 +508,12 @@ async fn trust_rules_map_workload_tokens_and_refuse_tricks() {
     let admin = s.admin().await;
     let rule = |subject: &str| {
         json!({"issuer": iss.url, "audience": "stafet", "subject": subject,
-               "claims": {"repository_owner": "acme", "run_attempt": 1}, "principal": "agent:ci"})
+               "claims": {"repository_owner": "acme", "run_attempt": 1}, "principal": "svc:ci"})
     };
+    let r = admin
+        .put("/service-accounts/ci", &json!({"managers": []}))
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
     for bad in ["*", "repo:acme/web*", "", "repo:*:x"] {
         let r = admin.put("/trust-rules/ci", &rule(bad)).await;
         assert_eq!(r.status, 400, "subject {bad:?}");
@@ -479,7 +543,7 @@ async fn trust_rules_map_workload_tokens_and_refuse_tricks() {
     };
     let r = workload(good()).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(r.body["principal"], json!("agent:ci"));
+    assert_eq!(r.body["principal"], json!("svc:ci"));
     assert!(r.body["refresh_token"].is_null());
 
     type Trick = Box<dyn Fn(&mut Value)>;
@@ -583,40 +647,42 @@ async fn api_keys_are_shown_once_listed_and_revoked() {
 }
 
 #[tokio::test]
-async fn a_runner_claims_for_its_owners_agents_and_its_pools() {
+async fn a_session_claims_only_for_agents_its_account_owns() {
     let s = TestServer::start().await;
-    let admin = s.admin().await;
     s.grant("user:ada", Verb::Manage, "channel:web").await;
     let ada = s.caller("user:ada").await;
     for (agent, owner) in [("ada-bot", "user:ada"), ("bob-bot", "user:bob")] {
         let d = json!({"owner": owner, "card": {"description": "x"}, "takes_from": ["user:ada"],
-            "run": {"command": ["x"], "runs_on": {"pool": "gpu"}}});
-        assert_eq!(admin.put(&format!("/agents/{agent}"), &d).await.status, 200);
+            "run": {"command": ["x"]}});
+        let by = s.caller(owner).await;
+        assert_eq!(by.put(&format!("/agents/{agent}"), &d).await.status, 200);
         let t = json!({"channel": "web", "text": "x", "for": format!("agent:{agent}")});
         assert_eq!(ada.post("/tasks", &t).await.status, 201);
     }
-    let runner = TestRunner::new("ada-box");
-    runner.enrol(&ada, &[]).await;
-    let me = runner.sign_in(&s).await;
-    let claim = async |agent: &str| me.post("/tasks/claim", &json!({"agents": [agent]})).await;
+    let session = open_session(&ada, &["agent:ada-bot", "agent:bob-bot"]).await;
+    let claim = async |agent: &str| {
+        ada.post(
+            "/tasks/claim",
+            &json!({"agents": [agent], "session": session}),
+        )
+        .await
+    };
     let r = claim("agent:ada-bot").await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(
         r.body["task"]["holder"]["via"],
-        json!("runner:ada-box"),
-        "its owner's agent"
+        json!(session),
+        "its account's agent"
     );
+    assert_eq!(r.body["task"]["holder"]["account"], json!("user:ada"));
     assert_eq!(
         claim("agent:bob-bot").await.status,
         403,
         "someone else's agent"
     );
-    s.grant("runner:ada-box", Verb::Host, "pool:gpu").await;
-    let r = claim("agent:bob-bot").await;
-    assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(
-        r.body["task"]["holder"]["agent"],
-        json!("agent:bob-bot"),
-        "through the pool"
-    );
+    // Without a session a person claims only for themselves.
+    let r = ada
+        .post("/tasks/claim", &json!({"agents": ["agent:ada-bot"]}))
+        .await;
+    assert_eq!(r.status, 403, "{:?}", r.body);
 }

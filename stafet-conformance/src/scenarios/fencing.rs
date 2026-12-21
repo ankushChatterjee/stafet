@@ -88,7 +88,7 @@ fn same(a: &Task, b: &Task) -> bool {
 /// ended by `end` and the task claimed again.
 async fn stale_after(w: &World, end: &str) -> Check {
     let limits = Limits {
-        concurrent: 10,
+        concurrent: Some(10),
         ..Limits::default()
     };
     let (boss, agent) = boss_and_agent(w, limits).await?;
@@ -181,7 +181,7 @@ async fn agent_token_is_not_the_holder(w: World) -> Check {
 /// the task shows only the winner's change.
 async fn complete_races_preempt(w: World) -> Check {
     let limits = Limits {
-        concurrent: 10,
+        concurrent: Some(10),
         ..Limits::default()
     };
     let (boss, agent) = boss_and_agent(&w, limits).await?;

@@ -15,6 +15,8 @@ pub enum ErrorCode {
     Conflict,
     /// The attempt token's claim has ended, or its epoch is old.
     StaleClaim,
+    /// The runner session was ended; open a new one.
+    SessionEnded,
     /// The task is not in a state this change applies to.
     WrongState,
     AlreadyClaimed,
@@ -41,6 +43,7 @@ impl ErrorCode {
             Self::NotFound => 404,
             Self::Conflict
             | Self::StaleClaim
+            | Self::SessionEnded
             | Self::WrongState
             | Self::AlreadyClaimed
             | Self::IdempotencyMismatch => 409,
@@ -59,6 +62,7 @@ impl ErrorCode {
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
             Self::StaleClaim => "stale_claim",
+            Self::SessionEnded => "session_ended",
             Self::WrongState => "wrong_state",
             Self::AlreadyClaimed => "already_claimed",
             Self::IdempotencyMismatch => "idempotency_mismatch",

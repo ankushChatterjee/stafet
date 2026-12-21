@@ -30,7 +30,7 @@ A framework owns the hard part once. A feature is small because of it.
 | Framework | Owns | You add | To add a thing, you |
 | --- | --- | --- | --- |
 | **Kernel** | transactions, ordering, auth, idempotency, waking, clocks, errors | a `Feature` | write one module and list it in `features()` |
-| **Runner** | claiming, renewing, supervising, stopping | a `Workspace`, an `Isolation`, a `SecretSource` | implement one trait and register its name |
+| **Runner** | claiming, renewing, supervising, stopping | a `Workspace`, an `Isolation`, a `ValueSource` | implement one trait and register its name |
 | **Helper** | following the log from a saved cursor, retries, running two copies | a `Follower` | implement one trait |
 | **Ranker** | scoring open tasks with a model, checking its answer, retrying, the scorer budget | a `Scorer` | implement one trait |
 | **Conformance** | running scenarios against any server | a scenario, or an `Adapter` | write one function |

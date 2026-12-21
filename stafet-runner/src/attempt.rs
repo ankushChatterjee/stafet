@@ -14,8 +14,7 @@ use stafet_proto::{
     Agent, ErrorCode, Task, TaskState,
     api::{
         Reason, Redacted,
-        secrets::SecretMode,
-        tasks::{CheckResult, CompleteRequest, FailKind, FailRequest},
+        tasks::{CheckResult, ClaimedChannel, CompleteRequest, FailKind, FailRequest},
     },
 };
 use tokio::sync::{mpsc, watch};
@@ -23,13 +22,13 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     Runner,
     command::agent_command,
+    credentials,
     error::{Error, Result},
     isolation::Places,
-    prepare::{EnvParts, brief, env},
-    proxy::{Kept, Proxy},
+    prepare::{EnvParts, brief, channel_note, env},
+    proxy::{Gate, Kept, Proxy, Serves},
     relay::Relay,
-    renew::{Renewal, renew_loop, report_uses},
-    secrets::{self, Ask},
+    renew::{Renewal, renew_loop},
     supervisor::{Exit, Launch, Process},
 };
 
@@ -65,6 +64,7 @@ pub async fn run(
     task: Task,
     token: Redacted,
     agent: Agent,
+    channel: Option<ClaimedChannel>,
     stop: watch::Receiver<bool>,
 ) -> Ended {
     let client = rt
@@ -82,10 +82,12 @@ pub async fn run(
         task,
         token,
         agent,
+        channel,
         epoch,
         dir,
         workspace: None,
         proxy: None,
+        gate: None,
         relay: None,
         places: None,
         vars: Default::default(),
@@ -112,10 +114,13 @@ struct Attempt {
     task: Task,
     token: Redacted,
     agent: Agent,
+    channel: Option<ClaimedChannel>,
     epoch: u64,
     dir: PathBuf,
     workspace: Option<(Box<dyn crate::workspace::Workspace>, PathBuf)>,
     proxy: Option<Proxy>,
+    /// Shut when the claim ends or is lost, so the proxy serves no more.
+    gate: Option<Gate>,
     relay: Option<Relay>,
     places: Option<Places>,
     /// The agent's environment before isolation wrapped it; a check gets it too.
@@ -149,31 +154,63 @@ impl Attempt {
         self.workspace = Some((ws, path.clone()));
 
         let iso = rt.parts.isolation.as_ref();
-        let decls = self
+        // What the agent declares, and what its channel needs: the runner
+        // holds each name for this agent, or the claim would not have come.
+        let mut wanted = self
             .agent
             .run
             .as_ref()
             .map(|r| r.secrets.clone())
             .unwrap_or_default();
-        let ask = Ask {
-            runner: &rt.board,
-            key: &rt.key,
-            task: &self.task.id,
-            epoch: self.epoch,
-            agent: &self.agent.name,
-            isolation: iso.kind(),
-        };
-        let got = secrets::release_all(&ask, &decls, &rt.parts.local_secrets).await?;
+        for n in self.channel.iter().flat_map(|c| &c.needs) {
+            if !wanted.contains(&n.name) {
+                wanted.push(n.name.clone());
+            }
+        }
+        let got = credentials::load(
+            &rt.cfg.credentials,
+            &rt.parts.sources,
+            &self.agent.name,
+            &wanted,
+        )
+        .await?;
+        if let Some(g) = got
+            .iter()
+            .find(|g| !g.expose && !g.allow_unisolated && !iso.kind().is_isolated())
+        {
+            return Err(Error::credential(
+                &g.name,
+                "its proxy would sit beside an agent that is not isolated",
+            ));
+        }
         let kept: Vec<_> = got
             .iter()
-            .filter(|g| g.mode == SecretMode::Kept)
-            .map(|g| Kept::bearer(&g.name, g.value.clone(), g.limits.clone()))
+            .filter(|g| !g.expose)
+            .map(|g| {
+                let mut k = Kept::bearer(&g.name, g.value.clone(), g.limits.clone());
+                k.agents.clone_from(&g.agents);
+                k
+            })
             .collect();
         let mut ports = vec![];
         if !kept.is_empty() {
-            let p = Proxy::start(kept, rt.parts.upstream.clone()).await?;
+            let gate = Gate::open_until(Instant::now() + lease_length(&self.task));
+            let session = self.task.holder.as_ref().and_then(|h| h.via);
+            let audit = rt.audit.clone();
+            let serves = Serves {
+                agent: self.agent.name.clone(),
+                task: self.task.id,
+                epoch: self.epoch,
+                gate: gate.clone(),
+                sink: Arc::new(move |u| match session {
+                    Some(s) => audit.record(s, u),
+                    None => tracing::warn!("a credential use has no session to be reported to"),
+                }),
+            };
+            let p = Proxy::start(kept, rt.parts.upstream.clone(), serves).await?;
             ports.push(p.addr.port());
             self.proxy = Some(p);
+            self.gate = Some(gate);
         }
         let board_url = if iso.needs_relay() {
             let r = Relay::start(rt.board.anonymous()).await?;
@@ -190,7 +227,14 @@ impl Attempt {
             .log()
             .thread_tail(&self.task.id, BRIEF_BYTES)
             .await?;
-        let text = brief(&tail);
+        let text = format!(
+            "{}{}",
+            self.channel
+                .as_ref()
+                .map(|c| channel_note(c, &got))
+                .unwrap_or_default(),
+            brief(&tail)
+        );
         let brief_file = home.join("brief.md");
         std::fs::write(&brief_file, &text)?;
 
@@ -253,7 +297,7 @@ impl Attempt {
             lease,
             self.rt.clone(),
             home,
-            self.proxy.as_ref().map(Proxy::use_log),
+            self.gate.clone(),
             tx,
         ));
         // The runner never assumes a renewal it did not get: by its own
@@ -301,6 +345,10 @@ impl Attempt {
             }
         };
         renewer.abort();
+        // Whatever ended the attempt, its proxy serves nothing from here.
+        if let Some(g) = &self.gate {
+            g.shut();
+        }
         let exit = proc.stop(t.kill_grace()).await;
         if let Some(p) = &self.places {
             self.rt.parts.isolation.cleanup(p);
@@ -433,10 +481,13 @@ impl Attempt {
         }
     }
 
-    /// Reports the proxy's requests, then removes what the attempt made.
+    /// Reports what the proxy was asked, then removes what the attempt made.
     async fn close(&mut self) {
-        if let Some(p) = self.proxy.take() {
-            report_uses(&self.rt.board, self.task.id, &p.use_log()).await;
+        if let Some(g) = &self.gate {
+            g.shut();
+        }
+        if self.proxy.take().is_some() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.rt.audit.flush()).await;
         }
         self.relay = None;
         if let Some((ws, path)) = self.workspace.take() {

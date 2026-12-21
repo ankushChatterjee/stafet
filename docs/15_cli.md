@@ -3,19 +3,20 @@
 `stafet` is the one program. It runs the server and the runner, and every
 other command is a client of the protocol through `stafet-client`. The few
 exceptions need the database or a key file, and say so: `serve`, `keys new`
-and `secrets rewrap`. The code is `stafet-cli`.
+and `keys rewrap`. The code is `stafet-cli`.
 
 ## The commands
 
 | Group | Commands | Needs |
 | --- | --- | --- |
-| The server | `serve`, `serve --dev`, `serve --check`, `keys new`, `secrets rewrap` | the database, a key file |
+| The server | `serve`, `serve --dev`, `serve --check`, `keys new`, `keys rewrap` | the database, a key file |
 | Signing in | `login`, `logout`, `whoami` | a server |
 | Channels | `post`, `reply`, `read`, `tail`, `channels`, `channel show\|set`, `join` | a login |
 | Tasks | `task new\|list\|show\|claim\|renew\|done\|fail\|release\|pass\|block\|unblock\|approve\|assign\|needs\|preempt\|cancel\|reopen\|amend\|wait` (`complete` is `done`, and `task reply` is `reply`) | a login, or the attempt token |
-| Agents | `agent init\|check\|apply\|list\|show\|remove` | a folder with `agent.yaml`; a login to apply |
-| Runners | `runner enroll\|start\|list\|remove` | a login, or a runner invite |
-| Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `secrets` | a login |
+| Agents | `agent init\|check\|apply\|list\|show\|versions\|rollback\|remove` | a folder with `agent.yaml`; a login to apply |
+| Runners | `runner init\|start` (as the account signed in); `session list\|end` | a login |
+| Service accounts | `service-account create\|list\|show\|remove\|login` | an admin to make one; `login` takes an invite a manager made with `invite svc:NAME` |
+| Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `credentials uses` | a login |
 | Edges | `hook`, `subscription` | a login |
 | Bridges | `helper start`, `mcp`, `acp <harness>` | `helper.yaml`; a login or the run contract |
 | Other | `conformance`, `completions` | an admin login for `conformance` |
@@ -60,7 +61,17 @@ For a person at a terminal first. `--json` is for programs.
   text cannot pass itself off as a header. Both use `stafet_bridge::marking`.
 - **Long reads stop.** `read <message>` prints a thread up to 4 MB of text
   and then `more  stafet read <id> --after <seq>`.
-- **Removing says what ended.** `agent remove`, `runner remove` and
+- **Agents show their room.** `agent list` says `online` or `offline` and
+  `N of M slots` (claims held, slots of the live sessions that run it);
+  `agent show` adds the version and its digest. `agent versions NAME`
+  prints one row per version, newest first: number, the first 12 digits of
+  its digest (`--json` has all 64), when, who, and `rolled back to N` where
+  it was a rollback. `agent rollback NAME [--to N]` applies an earlier
+  declaration again as a new version (the previous one by default) and
+  prints `rolled back  NAME  version M  digest`, or `unchanged` when that
+  declaration is the one in force. `channel set` has no `--dispatch`: it is
+  refused with a pointer to sessions.
+- **Removing says what ended.** `agent remove`, `service-account remove` and
   `hook remove` print `removed  NAME`, then `ended    every grant, key,
   token and team place it had`: registered again, the name starts clean.
 
@@ -96,9 +107,9 @@ Ctrl-C stops a runner at once.
 
 ## Tokens and secrets
 
-- **Never an argument.** A secret's value comes from `--from FILE`,
-  `--from -` (standard input) or a prompt that does not echo. An invite
-  comes from `--invite FILE` or `-`. A stray word on the command line is
+- **Never an argument.** The CLI handles no credential value (those are in
+  the runner's config). An invite comes from `--invite FILE` or `-`; a hook's
+  or subscription's secret is shown once. A stray word on the command line is
   refused without being echoed, in case it is a secret.
 - **Never printed**, except by the commands whose purpose is to show a new
   one once: `invite`, `api-key new`, `hook set` and `subscription set`.
@@ -131,8 +142,13 @@ Ctrl-C stops a runner at once.
   `task` command end by printing, on stderr, any unread post about the
   held task, whole, and mark it read: an agent hears of a change at its
   next command, not only when it completes.
+- `channel set CHANNEL --need NAME=DESCRIPTION` (repeatable) sets the
+  channel's own needs, `--no-needs` clears them; `channel show` lists the
+  effective ones. `task claim` prints the channel's description and needs.
+- `credentials uses [--account A] [--credential N] [--agent P] [--task ID]
+  [--limit N]` prints the audit of use, newest first.
 - `serve --check` reads the settings, reaches the database, and counts the
-  stored secrets the master key here cannot open. It starts nothing.
+  stored sealed secrets (hooks, subscriptions) the master key here cannot open. It starts nothing.
 
 A server whose certificate a private authority signed needs
 `SSL_CERT_FILE=ca.pem`; the error says so ([19](19_operations.md)).
@@ -175,11 +191,12 @@ Every folder in it is 0700 and every file with a token or key 0600.
 
 | Path | What |
 | --- | --- |
+| `keys/<profile>.key` | a service account's key on this machine (0600), made by `service-account login`; the profile names it (`key_file`) and signs in with it, keeping no token |
 | `profiles/<name>.json` | a login: URL, access token, refresh token. `--profile` or `STAFET_PROFILE` picks one; `default` otherwise |
 | `profiles/.<name>.lock` | held while a refresh rotates the token, so two processes never use one refresh token twice |
 | `claims/<task>.json` | the attempt token of a claim made here |
 | `dev/` | `serve --dev`'s master key, bootstrap invite and files |
-| `runners/<name>/` | a runner's `runner.yaml`, its key in `state/`, its attempts in `work/` |
+| `runners/<name>/` | a runner's `runner.yaml`, its records in `state/`, its attempts in `work/` |
 
 `STAFET_URL` and `STAFET_TOKEN` together replace a login, as in an agent's
 run or CI. `--url` names a server before there is a login.

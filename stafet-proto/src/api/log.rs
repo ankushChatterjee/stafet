@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::{
     ChannelPath, Cursor, Event, EventKind, Id, Invalid, Labels, Message, Principal, Timestamp,
+    credentials::Need,
 };
 
 /// `POST /channels/{path}/messages`. With `thread`, a reply.
@@ -101,12 +102,14 @@ pub struct ChannelSettings {
     /// Who may join an agent to the channel ([`JoinPolicy`]).
     #[serde(default)]
     pub join: JoinPolicy,
-    /// How its open tasks reach agents ([`Dispatch`]).
-    #[serde(default)]
-    pub dispatch: Dispatch,
     /// The most agents the ranker offers a task to at first (wave 1).
     #[serde(default = "default_wave1_max")]
     pub wave1_max: u32,
+    /// The credentials the channel's tasks need the runner to hold: each
+    /// ancestor's list, then this channel's own, a name listed again
+    /// replacing its description ([`crate::credentials::merge_needs`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<Need>,
 }
 
 /// What a channel offers a task to at first when none sets it.
@@ -118,28 +121,6 @@ fn default_wave1_max() -> u32 {
     DEFAULT_WAVE1_MAX
 }
 
-/// How a channel's open tasks (those with no `for`) reach agents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Dispatch {
-    /// The ranker offers each to the agents that fit it best, in waves.
-    #[default]
-    Offers,
-    /// Any agent the gate allows claims the oldest ready one, as soon as
-    /// it asks: for a swarm of agents that can each do any of its tasks.
-    /// The ranker leaves them alone.
-    Queue,
-}
-
-impl Dispatch {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Offers => "offers",
-            Self::Queue => "queue",
-        }
-    }
-}
-
 /// Who may join an agent to a channel with `POST /channels/{path}/join`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -147,7 +128,7 @@ pub enum JoinPolicy {
     /// Only whoever manages the channel.
     #[default]
     Closed,
-    /// Also an agent's owner, or a runner that may host it.
+    /// Also an agent's owner.
     Open,
 }
 
@@ -175,8 +156,8 @@ impl Default for ChannelSettings {
             posters: vec![],
             description: None,
             join: JoinPolicy::Closed,
-            dispatch: Dispatch::Offers,
             wave1_max: DEFAULT_WAVE1_MAX,
+            needs: vec![],
         }
     }
 }
@@ -198,11 +179,18 @@ pub struct PutChannelSettings {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<JoinPolicy>,
+    /// Gone: every channel hands its open tasks out as offers. Any value
+    /// is refused, with a pointer to sessions; the field is read only so
+    /// the refusal can say so, rather than "unknown field".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch: Option<Dispatch>,
+    pub dispatch: Option<String>,
     /// 1 to [`MAX_WAVE1_MAX`]; left out keeps the channel's own value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wave1_max: Option<u32>,
+    /// The channel's own needs; left out keeps them, `[]` clears them, to
+    /// inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Vec<Need>>,
 }
 
 /// `POST /channels/{path}/join`: the agent reads the channel and takes

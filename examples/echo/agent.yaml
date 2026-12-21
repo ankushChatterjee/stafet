@@ -1,13 +1,15 @@
 # A scripted agent, no model: it answers with the first line of the task.
 # The runner gives it the task's thread on standard input; exit 0 completes
 # the task with what it printed.
-name: echo
-owner: team:demo
+# Owned by whoever applies it (`owner: user:NAME` or `owner: svc:NAME` says
+# otherwise); the runner of that account runs it.
+name: agent:demo/echo
 card:
   description: Repeats the task's text back. For trying Stafet without a model.
   skills: []
 takes_from: [team:demo]
-limits: { concurrent: 2, attempt: 5m }
+# How many tasks it holds at once is the slots of the sessions that run
+# it; `concurrent: N` here would cap that.
+limits: { attempt: 5m }
 run:
   command: [sh, -c, 'sed -n "2s/^| //p" | sed "s/^/echo: /"']
-  runs_on: { pool: demo }

@@ -1,9 +1,6 @@
 //! Access: one function, [`decide`], over the grants table.
 
-use stafet_proto::{
-    Id, Principal, PrincipalKind, Resource, Verb,
-    api::access::{Conditions, Grant},
-};
+use stafet_proto::{Id, Principal, PrincipalKind, Resource, Verb, api::access::Grant};
 
 /// A verified caller. An attempt token's caller is the agent it acts as,
 /// with that agent's own grants: `via` and `attempt` say how it came, and
@@ -11,7 +8,7 @@ use stafet_proto::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub principal: Principal,
-    pub via: Option<Principal>,
+    pub via: Option<Id>,
     pub attempt: Option<(Id, u64)>,
 }
 
@@ -32,13 +29,10 @@ pub struct Membership {
     pub member: Principal,
 }
 
-/// Whether it is allowed, and the conditions of each grant that allows it.
+/// Whether it is allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Decision {
     pub allowed: bool,
-    /// One entry per allowing grant; a grant without conditions gives the
-    /// default, which limits nothing.
-    pub conditions: Vec<Conditions>,
 }
 
 /// May `caller` do `verb` to `resource`?
@@ -64,10 +58,7 @@ pub fn decide(
         && caller.attempt.is_none()
         && *me == ranker()
     {
-        return Decision {
-            allowed: true,
-            conditions: vec![Conditions::default()],
-        };
+        return Decision { allowed: true };
     }
     let is_me = |p: &Principal| {
         p == me
@@ -81,14 +72,10 @@ pub fn decide(
                 && matches!(verb, Verb::Read | Verb::Post | Verb::Label)
                 && matches!(g.resource, Resource::Channel(_) | Resource::AllChannels))
     };
-    let conditions: Vec<Conditions> = grants
-        .iter()
-        .filter(|g| is_me(&g.principal) && verb_ok(g) && g.resource.covers(resource))
-        .map(|g| g.conditions.clone().unwrap_or_default())
-        .collect();
     Decision {
-        allowed: !conditions.is_empty(),
-        conditions,
+        allowed: grants
+            .iter()
+            .any(|g| is_me(&g.principal) && verb_ok(g) && g.resource.covers(resource)),
     }
 }
 
@@ -106,7 +93,6 @@ mod tests {
             principal: p.parse().unwrap(),
             verb: v,
             resource: r.parse().unwrap(),
-            conditions: None,
         }
     }
 
@@ -181,31 +167,13 @@ mod tests {
         let gs = [g("agent:web/fixer", Verb::Post, "channel:web")];
         let c = Caller {
             principal: "agent:web/fixer".parse().unwrap(),
-            via: Some("runner:mbp".parse().unwrap()),
+            via: Some(Id::new(stafet_proto::IdKind::Session)),
             attempt: Some((Id::new(stafet_proto::IdKind::Message), 3)),
         };
         let r = "channel:web".parse().unwrap();
         assert!(decide(&gs, &[], &c, Verb::Post, &r).allowed);
-        // The runner's own grants are not the attempt's.
-        let gs = [g("runner:mbp", Verb::Post, "channel:web")];
+        // The account's own grants are not the attempt's.
+        let gs = [g("user:ada", Verb::Post, "channel:web")];
         assert!(!decide(&gs, &[], &c, Verb::Post, &r).allowed);
-    }
-
-    #[test]
-    fn conditions_come_from_each_allowing_grant() {
-        let mut use_ = g("agent:db", Verb::Use, "secret:GITHUB_TOKEN");
-        use_.conditions = Some(Conditions {
-            hosts: vec!["api.github.com".into()],
-            ..Conditions::default()
-        });
-        let d = decide(
-            &[use_],
-            &[],
-            &Caller::new("agent:db".parse().unwrap()),
-            Verb::Use,
-            &"secret:GITHUB_TOKEN".parse().unwrap(),
-        );
-        assert!(d.allowed);
-        assert_eq!(d.conditions[0].hosts, ["api.github.com"]);
     }
 }

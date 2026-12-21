@@ -5,6 +5,8 @@
 
 use stafet_proto::{Principal, Timestamp};
 
+use crate::capacity::Share;
+
 /// Tunables. Every copy of one install uses the same.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Timing {
@@ -94,22 +96,26 @@ pub struct Placed {
 /// 2. Each later wave: the next agent scoring at least [`MIN_SCORE`].
 /// 3. The last wave: everyone left.
 pub fn waves(order: &[(Principal, f64)]) -> Vec<Placed> {
-    let o: Vec<_> = order.iter().map(|(a, s)| (a.clone(), *s, 0)).collect();
+    let o: Vec<_> = order
+        .iter()
+        .map(|(a, s)| (a.clone(), *s, Share::default()))
+        .collect();
     waves_tuned(&o, WAVE1_MAX, 1.0)
 }
 
-/// [`waves`] with each agent's `load` (a count) and the tunables: scores
-/// within `tie_ratio` of the top of their class are equal, and among
-/// equals the least loaded goes first (then the order given). A scorer
+/// [`waves`] with each agent's `load` (what it has, against what it can
+/// hold: [`Share`]) and the tunables: scores within `tie_ratio` of the
+/// top of their class are equal, and among equals the least loaded goes
+/// first (then the order given). A scorer
 /// cannot tell identical agents apart: whatever small margin it gives one
 /// is a bias that holds for every task, so it must not decide who is
 /// offered first. `wave1_max` is the most agents in wave 1.
 pub fn waves_tuned(
-    order: &[(Principal, f64, u32)],
+    order: &[(Principal, f64, Share)],
     wave1_max: usize,
     tie_ratio: f64,
 ) -> Vec<Placed> {
-    let mut sorted: Vec<(Principal, f64, u32)> = order
+    let mut sorted: Vec<(Principal, f64, Share)> = order
         .iter()
         .map(|(a, s, l)| {
             (
@@ -136,7 +142,7 @@ pub fn waves_tuned(
         while j < sorted.len() && sorted[j].1 >= top * ratio {
             j += 1;
         }
-        sorted[i..j].sort_by_key(|x| x.2);
+        sorted[i..j].sort_by(|x, y| x.2.cmp_load(&y.2));
         i = j;
     }
     let sorted: Vec<(Principal, f64)> = sorted.into_iter().map(|(a, s, _)| (a, s)).collect();
@@ -304,7 +310,7 @@ mod tests {
         // Even scores: the mass takes four of four, the cap stops sooner.
         let even: Vec<_> = ["a", "b", "c", "d", "e", "f", "g", "h"]
             .iter()
-            .map(|n| (a(n), 0.125, 0))
+            .map(|n| (a(n), 0.125, Share::default()))
             .collect();
         for cap in [3, 5, 8] {
             let n = waves_tuned(&even, cap, 1.0)
@@ -333,8 +339,16 @@ mod tests {
         );
     }
 
-    fn placed_tuned(order: &[(&str, f64, u32)], cap: usize, ratio: f64) -> Vec<(String, u32)> {
-        let o: Vec<_> = order.iter().map(|(n, s, l)| (a(n), *s, *l)).collect();
+    /// Each load is `(used, of)`.
+    fn placed_tuned(
+        order: &[(&str, f64, (u32, u32))],
+        cap: usize,
+        ratio: f64,
+    ) -> Vec<(String, u32)> {
+        let o: Vec<_> = order
+            .iter()
+            .map(|(n, s, (u, c))| (a(n), *s, Share::new(*u, *c)))
+            .collect();
         waves_tuned(&o, cap, ratio)
             .into_iter()
             .map(|p| (p.agent.name().to_owned(), p.wave))
@@ -344,15 +358,15 @@ mod tests {
     #[test]
     fn near_equal_scores_are_a_tie_the_least_loaded_goes_first() {
         // Eight identical workers: the scorer's label bias, w1 on top.
-        let order: Vec<(&str, f64, u32)> = vec![
-            ("w1", 0.158, 3),
-            ("w2", 0.132, 3),
-            ("w3", 0.117, 0),
-            ("w4", 0.124, 2),
-            ("w5", 0.119, 0),
-            ("w6", 0.116, 1),
-            ("w7", 0.116, 0),
-            ("w8", 0.105, 1),
+        let order: Vec<(&str, f64, (u32, u32))> = vec![
+            ("w1", 0.158, (3, 1)),
+            ("w2", 0.132, (3, 1)),
+            ("w3", 0.117, (0, 1)),
+            ("w4", 0.124, (2, 1)),
+            ("w5", 0.119, (0, 1)),
+            ("w6", 0.116, (1, 1)),
+            ("w7", 0.116, (0, 1)),
+            ("w8", 0.105, (1, 1)),
         ];
         // Today's rule: the bias decides, whatever each has.
         let w = placed_tuned(&order, 3, 1.0);
@@ -374,10 +388,34 @@ mod tests {
     }
 
     #[test]
+    fn a_tie_goes_to_the_lower_load_against_capacity() {
+        // Equal scores. big holds 3 of 8 (0.375), small 1 of 2 (0.5), idle 0 of 1.
+        let w = placed_tuned(
+            &[
+                ("small", 0.3, (1, 2)),
+                ("big", 0.3, (3, 8)),
+                ("idle", 0.3, (0, 1)),
+            ],
+            1,
+            1.0,
+        );
+        assert_eq!(w[0], ("idle".into(), 1));
+        let w = placed_tuned(&[("small", 0.3, (1, 2)), ("big", 0.3, (3, 8))], 1, 1.0);
+        assert_eq!(w[0], ("big".into(), 1), "more claims, but more room");
+        // 2 of 4 and 1 of 2 are the same load: the order given stays.
+        let w = placed_tuned(&[("a", 0.3, (2, 4)), ("b", 0.3, (1, 2))], 1, 1.0);
+        assert_eq!(w[0], ("a".into(), 1));
+    }
+
+    #[test]
     fn a_clear_difference_is_never_a_tie() {
         // 0.7 against 0.1: load does not move the clear winner.
         let w = placed_tuned(
-            &[("fixer", 0.7, 9), ("tester", 0.1, 0), ("docs", 0.1, 0)],
+            &[
+                ("fixer", 0.7, (9, 1)),
+                ("tester", 0.1, (0, 1)),
+                ("docs", 0.1, (0, 1)),
+            ],
             3,
             0.5,
         );

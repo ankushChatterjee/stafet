@@ -5,6 +5,7 @@
 //! server can add one without breaking an older client.
 
 mod channel;
+pub mod credentials;
 mod cursor;
 mod error;
 mod event;
@@ -30,7 +31,7 @@ pub use objects::{
     HoldKind, Holder, Labels, Limits, Message, Outcome, PERMISSION_KINDS, Permission, Ran, RunsOn,
     Skill, Task, TaskState, Want,
 };
-pub use principal::{Principal, PrincipalKind, Resource, Verb, check_secret_name};
+pub use principal::{Principal, PrincipalKind, Resource, Verb};
 pub use timestamp::Timestamp;
 
 /// The protocol version this crate describes, as served at `/.well-known/stafet`.

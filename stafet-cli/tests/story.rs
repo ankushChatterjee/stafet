@@ -143,7 +143,7 @@ async fn access_commands_grant_and_answer() {
     assert_eq!(agent.run(&["can", "post", "channel:ops"]).await.code, 1);
     let shown = p.run(&["agent", "show", "agent:demo/echo"]).await.ok();
     assert!(
-        shown.stdout.contains("owner       team:demo"),
+        shown.stdout.contains("owner       user:admin"),
         "{}",
         shown.stdout
     );

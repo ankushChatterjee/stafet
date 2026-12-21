@@ -37,7 +37,6 @@ mod tests {
             principal: p("team:web"),
             verb: Verb::Instruct,
             resource: "agent:web/fixer".parse().unwrap(),
-            conditions: None,
         }];
         let m = [Membership {
             team: p("team:web"),

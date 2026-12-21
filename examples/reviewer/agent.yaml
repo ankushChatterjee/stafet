@@ -1,15 +1,16 @@
 # A scripted agent that works in the thread: it replies with the
 # `stafet` command, as its attempt (STAFET_TOKEN), then completes. A task
 # whose text has "unclear" in it is blocked with a question instead.
-name: reviewer
-owner: team:demo
+# Owned by whoever applies it (`owner: user:NAME` or `owner: svc:NAME` says
+# otherwise); the runner of that account runs it.
+name: agent:demo/reviewer
 card:
   description: Reviews a change and says what it found. Scripted.
   skills: []
 takes_from: [team:demo]
 # Open tasks and posts labeled kind=review are offered to it first.
 wants: [{ labels: { kind: review } }]
-limits: { concurrent: 1, attempt: 5m }
+limits: { attempt: 5m }
 run:
   command:
     - sh
@@ -23,4 +24,3 @@ run:
       esac
       stafet reply "$STAFET_TASK" "looked at it: $(printf '%s\n' "$brief" | sed -n 's/^| //p' | head -n 1)" >/dev/null
       echo "reviewed, nothing blocking"
-  runs_on: { pool: demo }

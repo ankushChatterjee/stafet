@@ -82,7 +82,6 @@ fn require_manage(caller: &Caller, resource: &Resource) -> Result<()> {
 async fn put_grant(State(ctx): State<Ctx>, caller: Caller, w: Write<PutGrant>) -> Result<Response> {
     let g = Grant::from(w.body);
     require_manage(&caller, &g.resource)?;
-    crate::secrets::check_conditions(&g.resource, g.verb, g.conditions.as_ref())?;
     // A grant claims the names it mentions (`names`): locked as they are.
     let mut named = vec![g.principal.clone()];
     if let Resource::Agent(a) = &g.resource {
@@ -105,7 +104,6 @@ async fn delete_grant(
         principal: w.body.principal,
         verb: w.body.verb,
         resource: w.body.resource,
-        conditions: None,
     };
     require_manage(&caller, &g.resource)?;
     let mut tx = ctx.begin_unlocked().await?;
@@ -159,10 +157,7 @@ async fn can(
             policy.can(q.verb, &q.resource)
         }
     };
-    Ok(Json(CanResponse {
-        allowed: d.allowed,
-        conditions: d.conditions,
-    }))
+    Ok(Json(CanResponse { allowed: d.allowed }))
 }
 
 fn team_name(name: &str) -> Result<Principal> {

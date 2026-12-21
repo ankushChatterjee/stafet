@@ -479,7 +479,7 @@ async fn needs_ready_and_stay(w: World) -> Check {
     let (boss, agent) = boss_and_agent(
         &w,
         Limits {
-            concurrent: 5,
+            concurrent: Some(5),
             ..Limits::default()
         },
     )
@@ -550,7 +550,7 @@ async fn needs_ready_and_stay(w: World) -> Check {
 /// same moment: every dependent becomes ready.
 async fn needs_race(w: World) -> Check {
     let limits = Limits {
-        concurrent: 100,
+        concurrent: Some(100),
         ..Limits::default()
     };
     let (boss, agent) = boss_and_agent(&w, limits).await?;

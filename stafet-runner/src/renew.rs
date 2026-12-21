@@ -9,13 +9,10 @@ use std::{
 };
 
 use stafet_client::Client;
-use stafet_proto::{
-    Id,
-    api::{secrets::UsesRequest, tasks::RenewRequest},
-};
+use stafet_proto::{Id, api::tasks::RenewRequest};
 use tokio::sync::mpsc;
 
-use crate::{Runner, proxy::UseLog};
+use crate::{Runner, proxy::Gate};
 
 pub enum Renewal {
     /// A renewal sent at this instant was answered.
@@ -30,7 +27,7 @@ pub async fn renew_loop(
     lease: Duration,
     rt: Arc<Runner>,
     home: PathBuf,
-    uses: Option<UseLog>,
+    gate: Option<Gate>,
     tx: mpsc::Sender<Renewal>,
 ) {
     let every = lease / 3;
@@ -44,13 +41,13 @@ pub async fn renew_loop(
         };
         match client.tasks().renew(&task, &req).await {
             Ok(_) => {
+                // The proxy serves a lease past the last renewal the board
+                // answered, no longer.
+                if let Some(g) = &gate {
+                    g.extend(sent + lease);
+                }
                 let _ = tx.send(Renewal::Renewed(sent)).await;
                 next = sent + every;
-                // With each renewal, so a runner that dies mid-attempt
-                // loses at most a third of a lease of the audit.
-                if let Some(u) = &uses {
-                    report_uses(&rt.board, task, u).await;
-                }
             }
             Err(e) if e.is_transient() => {
                 tracing::debug!(error = %e, "renewal did not get through; trying again");
@@ -59,31 +56,13 @@ pub async fn renew_loop(
             // `stale_claim` is how the board says stop; any other refusal
             // is as final, since the runner cannot fix it by waiting.
             Err(e) => {
+                if let Some(g) = &gate {
+                    g.shut();
+                }
                 let _ = tx
                     .send(Renewal::Lost(format!("renewal refused: {e}")))
                     .await;
                 return;
-            }
-        }
-    }
-}
-
-/// Sends the proxy's uses since the last report to the board's audit. What
-/// could not be sent is kept for the next report.
-pub async fn report_uses(board: &Client, task: Id, log: &UseLog) {
-    for (name, taken) in log.take() {
-        if taken.is_empty() {
-            continue;
-        }
-        let req = UsesRequest {
-            task,
-            uses: taken.uses.clone(),
-            skipped: taken.skipped,
-        };
-        if let Err(e) = board.secrets().uses(&name, &req).await {
-            tracing::warn!(secret = %name, error = %e, "could not report the proxy's requests");
-            if e.is_transient() {
-                log.put_back(&name, taken);
             }
         }
     }
