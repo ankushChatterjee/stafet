@@ -19,6 +19,7 @@ and `keys rewrap`. The code is `stafet-cli`.
 | Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `credentials uses` | a login |
 | Edges | `hook`, `subscription` | a login |
 | Bridges | `helper start`, `mcp`, `acp <harness>` | `helper.yaml`; a login or the run contract |
+| Policies | `policy put\|list\|show\|history\|retire\|team\|takes-from\|allow` ([20](20_policies.md)) | a login |
 | Other | `conformance`, `completions` | an admin login for `conformance` |
 
 Every command has a one-line help and a real example under `--help`.

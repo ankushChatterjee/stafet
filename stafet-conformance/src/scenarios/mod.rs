@@ -9,6 +9,7 @@ mod fencing;
 mod hostile;
 mod log;
 mod names;
+mod policies;
 mod tasks;
 mod versions;
 
@@ -25,5 +26,6 @@ pub(crate) fn all() -> Vec<Scenario> {
     v.extend(hostile::all());
     v.extend(names::all());
     v.extend(versions::all());
+    v.extend(policies::all());
     v
 }

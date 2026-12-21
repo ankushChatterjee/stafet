@@ -17,10 +17,12 @@ pub enum IdKind {
     Challenge,
     /// A runner's session.
     Session,
+    /// A policy: one stable ID across its versions.
+    Policy,
 }
 
 impl IdKind {
-    pub const ALL: [IdKind; 7] = [
+    pub const ALL: [IdKind; 8] = [
         Self::Message,
         Self::Event,
         Self::File,
@@ -28,6 +30,7 @@ impl IdKind {
         Self::Invite,
         Self::Challenge,
         Self::Session,
+        Self::Policy,
     ];
 
     pub fn prefix(self) -> &'static str {
@@ -39,6 +42,7 @@ impl IdKind {
             Self::Invite => "inv",
             Self::Challenge => "chl",
             Self::Session => "ses",
+            Self::Policy => "pol",
         }
     }
 }

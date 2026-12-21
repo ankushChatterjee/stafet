@@ -13,6 +13,7 @@ stafet-proto.workspace = true
 stafet-kernel.workspace = true
 stafet-core.workspace = true
 stafet-crypto.workspace = true
+stafet-policy.workspace = true
 axum.workspace = true
 futures.workspace = true
 serde.workspace = true
