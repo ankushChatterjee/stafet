@@ -80,6 +80,14 @@ misses an event or sees one twice.
   sees them with the channel's description when it claims.
 - **The description** is shown to an agent when it claims a task in the
   channel (`stafet task claim`), and by `stafet channel show`.
+- **A channel is made by the first write in it**, and there is no limit on how
+  many there are. **Closing one** (`stafet channel close`) is for work that is
+  over: one row marks it and everything under it, so it costs the same however
+  much is there. From then on nothing new goes in, `GET /channels` leaves it
+  out, and a sweep cancels its open tasks, which ends the claims on them. A
+  late post cannot bring it back; `stafet channel set` by whoever manages it
+  can, and what was canceled stays canceled. What was said can still be read
+  by those who could read it: closing deletes nothing.
 - **Threads are read in pages** of at most 200 messages and about 1 MB,
   oldest first; `next` is where the next page starts.
 - **Events** are read by cursor, polled (`GET /events`) or streamed

@@ -2,9 +2,9 @@ use stafet_proto::{
     ChannelPath, Id, Message, Principal,
     api::{
         log::{
-            ChannelSettings, Channels, ChannelsQuery, Events as EventPage, EventsQuery,
-            JoinRequest, LabelRequest, Member, Members, Messages, MessagesQuery, PostMessage,
-            PutChannelSettings, Thread, ThreadQuery,
+            ChannelSettings, Channels, ChannelsQuery, CloseChannel, Closed, Events as EventPage,
+            EventsQuery, JoinRequest, LabelRequest, Member, Members, Messages, MessagesQuery,
+            PostMessage, PutChannelSettings, Thread, ThreadQuery,
         },
         routes,
     },
@@ -60,6 +60,15 @@ impl Log<'_> {
     ) -> Result<ChannelSettings> {
         let path = route(routes::CHANNEL_SETTINGS, &[channel.as_str()]);
         self.0.json(Call::put(path).json(s)?).await
+    }
+
+    /// Closes `channel` and all under it: nothing new goes in, and its open
+    /// tasks are canceled. `put_settings` opens it again.
+    pub async fn close(&self, channel: &ChannelPath, under: bool) -> Result<Closed> {
+        let path = route(routes::CHANNEL_CLOSE, &[channel.as_str()]);
+        self.0
+            .json(Call::post(path).json(&CloseChannel { under })?)
+            .await
     }
 
     /// Joins `agent` to `channel`: it reads the channel and takes work

@@ -10,6 +10,7 @@ use crate::{
     Config, Keyring, Result,
     auth::{Accounts, AttemptCheck},
     keyring,
+    rate::Limiter,
     sweep::Kicks,
     waker::Waker,
 };
@@ -21,6 +22,7 @@ pub struct Ctx {
 
 struct Inner {
     pool: PgPool,
+    limiter: Limiter,
     config: Config,
     waker: Waker,
     kicks: Kicks,
@@ -43,6 +45,7 @@ impl Ctx {
         Self {
             inner: Arc::new(Inner {
                 pool,
+                limiter: Limiter::new(&config),
                 config,
                 waker: Waker::new(),
                 kicks,
@@ -65,6 +68,16 @@ impl Ctx {
 
     pub fn config(&self) -> &Config {
         &self.inner.config
+    }
+
+    pub(crate) fn limiter(&self) -> &Limiter {
+        &self.inner.limiter
+    }
+
+    /// Counts `more` requests against an ID's rate, for one request that
+    /// does the work of several, such as a batch.
+    pub fn charge(&self, who: &stafet_proto::Principal, more: usize) {
+        self.inner.limiter.charge(who, more);
     }
 
     /// The master keys, or a clear error for a copy started without them.

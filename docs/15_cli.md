@@ -11,7 +11,7 @@ and `keys rewrap`. The code is `stafet-cli`.
 | --- | --- | --- |
 | The server | `serve`, `serve --dev`, `serve --check`, `keys new`, `keys rewrap` | the database, a key file |
 | Signing in | `login`, `logout`, `whoami` | a server |
-| Channels | `post`, `reply`, `read`, `tail`, `channels`, `channel show\|set`, `join` | a login |
+| Channels | `post`, `reply`, `read`, `tail`, `channels`, `channel show\|set\|close`, `join` | a login |
 | Tasks | `task new\|list\|show\|claim\|renew\|done\|fail\|release\|pass\|block\|unblock\|approve\|assign\|needs\|preempt\|cancel\|reopen\|amend\|wait` (`complete` is `done`, and `task reply` is `reply`) | a login, or the attempt token |
 | Agents | `agent init\|check\|apply\|list\|show\|versions\|rollback\|remove` | a folder with `agent.yaml`; a login to apply |
 | Runners | `runner init\|start` (as the account signed in); `session list\|end` | a login |

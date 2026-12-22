@@ -388,7 +388,11 @@ impl Client {
                 continue;
             }
             if retryable_status(status.as_u16()) && call.repeatable() && tries < retry.attempts {
-                let wait = after.unwrap_or_else(|| retry.delay(tries));
+                // Spread out, so those told the same second do not all return in it.
+                let wait = after.map_or_else(
+                    || retry.delay(tries),
+                    |a| a.mul_f64(1.0 + fastrand::f64() / 2.0),
+                );
                 if wait <= retry.max_retry_after {
                     tracing::debug!(status = status.as_u16(), ?wait, "retrying");
                     tokio::time::sleep(wait).await;

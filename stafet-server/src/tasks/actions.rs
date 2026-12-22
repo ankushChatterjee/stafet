@@ -213,6 +213,9 @@ pub(super) async fn act(
         }
     }
     let before = store::load(&mut tx, id).await?.ok_or_else(hidden)?;
+    if matches!(cmd, Command::Reopen { .. }) {
+        crate::log::store::refuse_closed(&mut tx, &before.channel).await?;
+    }
     let mut c = store::rule_ctx(
         &mut tx,
         &before,

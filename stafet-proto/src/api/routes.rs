@@ -10,6 +10,7 @@ pub const READYZ: &str = "/readyz";
 pub const CHANNELS: &str = "/channels";
 pub const CHANNEL_MESSAGES: &str = "/channels/{*path}/messages";
 pub const CHANNEL_SETTINGS: &str = "/channels/{*path}/settings";
+pub const CHANNEL_CLOSE: &str = "/channels/{*path}/close";
 pub const CHANNEL_JOIN: &str = "/channels/{*path}/join";
 pub const CHANNEL_MEMBERS: &str = "/channels/{*path}/members";
 pub const MESSAGE: &str = "/messages/{id}";

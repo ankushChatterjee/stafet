@@ -13,6 +13,8 @@ const POLLS: usize = 2000;
 async fn two_thousand_idle_long_polls_on_a_pool_of_four() {
     let s = TestServer::start_with(|c| {
         c.pool_size = 4;
+        // All from one ID, at once.
+        c.rate = 0;
         c.pool_wait = Duration::from_secs(10);
     })
     .await;

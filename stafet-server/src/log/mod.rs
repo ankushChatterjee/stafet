@@ -92,6 +92,21 @@ alter table channel_settings add column wave1_max integer;
         // A list of {name, description}, the channel's own; null: none set.
         sql: "alter table channel_settings add column needs jsonb;",
     },
+    Migration {
+        number: 6,
+        name: "closed channels",
+        // `settled` once no task under it can still be open, so the sweep
+        // looks only at the channels just closed.
+        sql: "
+create table channel_closed (
+    channel   text primary key,
+    closed_by text not null,
+    closed_at timestamptz not null default now(),
+    settled   boolean not null default false
+);
+create index channel_closed_unsettled on channel_closed (closed_at) where not settled;
+",
+    },
 ];
 
 impl Feature for Log {

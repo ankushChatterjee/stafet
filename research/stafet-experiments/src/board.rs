@@ -83,6 +83,8 @@ impl Board {
                     dir.join("files").display().to_string(),
                 ),
                 ("RUST_LOG".into(), "warn".into()),
+                // Load comes from few IDs here, and is what is measured.
+                ("STAFET_RATE".into(), "0".into()),
             ];
             env.extend(o.env.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
             let mut p = Proc::new(Spec {

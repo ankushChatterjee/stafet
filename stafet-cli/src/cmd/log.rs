@@ -97,6 +97,9 @@ pub struct Tail {
 pub struct Channels {
     #[arg(long, value_name = "CHANNEL")]
     under: Option<ChannelPath>,
+    /// The closed ones instead.
+    #[arg(long)]
+    closed: bool,
 }
 
 #[derive(Subcommand)]
@@ -104,7 +107,16 @@ pub enum ChannelCmd {
     /// Show a channel's settings, as they apply to it, and its members.
     #[command(after_help = "example:\n  stafet channel show swarms/acme-v2")]
     Show { channel: ChannelPath },
-    /// Change a channel's settings. A setting left out keeps its value.
+    /// Close a channel whose work is over: its open tasks are canceled and
+    /// nothing new goes in. What was said there can still be read.
+    #[command(after_help = "example:\n  stafet channel close swarms/acme-v2")]
+    Close {
+        channel: ChannelPath,
+        /// Every channel under it too.
+        #[arg(long)]
+        under: bool,
+    },
+    /// Change a channel's settings, or open a closed one. A setting left out keeps its value.
     #[command(after_help = "examples:
   stafet channel set web --person user:ada --start-deadline 5m
   stafet channel set swarms/acme-v2 --poster agent:lead \\
@@ -376,7 +388,10 @@ pub async fn tail(ctx: &Ctx, a: Tail) -> Result<()> {
 }
 
 pub async fn channels(ctx: &Ctx, a: Channels) -> Result<()> {
-    let q = ChannelsQuery { under: a.under };
+    let q = ChannelsQuery {
+        under: a.under,
+        closed: a.closed,
+    };
     let list = ctx
         .client()?
         .log()
@@ -411,6 +426,19 @@ pub async fn channels(ctx: &Ctx, a: Channels) -> Result<()> {
 pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
     let client = ctx.client()?;
     let (channel, got, members) = match c {
+        ChannelCmd::Close { channel, under } => {
+            let c = client
+                .log()
+                .close(&channel, under)
+                .await
+                .doing("close the channel")?;
+            if ctx.out.json {
+                ctx.out.doc(&c);
+            } else {
+                println!("closed  #{channel}  {} open task(s) canceled", c.canceling);
+            }
+            return Ok(());
+        }
         ChannelCmd::Show { channel } => {
             let got = client
                 .log()
@@ -520,6 +548,7 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
         .log()
         .channels(&ChannelsQuery {
             under: Some(channel.clone()),
+            closed: false,
         })
         .await
         .doing("read who opened the channel")?

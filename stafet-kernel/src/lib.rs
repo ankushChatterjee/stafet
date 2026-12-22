@@ -16,6 +16,7 @@ pub mod keyring;
 pub mod locks;
 pub mod log;
 mod migrate;
+mod rate;
 mod schema;
 mod stop;
 mod sweep;

@@ -23,12 +23,32 @@ pub struct PostMessage {
     pub thread: Option<Id>,
 }
 
-/// `GET /channels?under=`.
+/// `GET /channels?under=&closed=`. `closed` lists closed ones instead.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelsQuery {
     #[serde(default)]
     pub under: Option<ChannelPath>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+/// `POST /channels/{path}/close`. A channel with others under it needs
+/// `under`, which closes them all.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseChannel {
+    #[serde(default)]
+    pub under: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    pub channel: ChannelPath,
+    pub by: Principal,
+    pub at: Timestamp,
+    /// Open tasks there and below when it closed, canceled just after.
+    pub canceling: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -163,6 +163,7 @@ pub(super) async fn batch(
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
     }
+    ctx.charge(&caller.principal, tasks.len() - 1);
     let actor = caller.actor();
     let origin = store::origin_for(&mut tx, &caller).await?;
     let mut made: Vec<Option<Task>> = vec![None; tasks.len()];

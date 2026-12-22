@@ -136,6 +136,7 @@ async fn channels_listed_for_readers(w: World) -> Check {
     .await?;
     let q = ChannelsQuery {
         under: Some(w.root()),
+        ..Default::default()
     };
     let seen = u.client.log().channels(&q).await?;
     let names: Vec<String> = seen
@@ -154,6 +155,49 @@ async fn channels_listed_for_readers(w: World) -> Check {
         "every channel with its last seq",
         &all,
     )
+}
+
+async fn a_closed_channel_takes_nothing_new(w: World) -> Check {
+    let a = &w.admin().client;
+    let (gone, other) = (w.channel("gone"), w.channel("other"));
+    for c in [&gone, &other] {
+        a.log().post(c, &post("1")).await?;
+    }
+    let below = w.channel("gone/deep");
+    a.log().post(&below, &post("1")).await?;
+    refused(
+        a.log().close(&gone, false).await,
+        ErrorCode::Conflict,
+        "closing a channel with an open one under it",
+    )?;
+    a.log().close(&gone, true).await?;
+    a.log().post(&other, &post("2")).await?;
+    for c in [&gone, &below] {
+        refused(
+            a.log().post(c, &post("2")).await,
+            ErrorCode::Conflict,
+            "a post in a closed channel",
+        )?;
+    }
+    let list = |closed| ChannelsQuery {
+        under: Some(w.root()),
+        closed,
+    };
+    let names = |c: stafet_proto::api::log::Channels| -> Vec<_> {
+        c.channels.into_iter().map(|c| c.channel).collect()
+    };
+    let open = names(a.log().channels(&list(false)).await?);
+    let closed = names(a.log().channels(&list(true)).await?);
+    ensure(
+        open.contains(&other) && !open.contains(&gone) && closed.contains(&below),
+        "closed channels are listed apart",
+        &(open, closed),
+    )?;
+    a.log()
+        .put_settings(&gone, &PutChannelSettings::default())
+        .await?;
+    a.log().post(&below, &post("3")).await?;
+    Ok(())
 }
 
 async fn settings_are_inherited(w: World) -> Check {
@@ -503,6 +547,12 @@ pub(super) fn all() -> Vec<Scenario> {
             "docs/02: GET /channels?under= shows only what the caller may read",
             &[],
             channels_listed_for_readers,
+        ),
+        Scenario::new(
+            "a_closed_channel_takes_nothing_new",
+            "docs/03: closing a channel closes all under it, until its settings are put again",
+            &[],
+            a_closed_channel_takes_nothing_new,
         ),
         Scenario::new(
             "settings_are_inherited",

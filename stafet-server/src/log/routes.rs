@@ -11,8 +11,8 @@ use stafet_kernel::{Caller, Ctx, Error, Path, Query, Result, Write};
 use stafet_proto::{
     ChannelPath, Id, IdKind, Message, Verb,
     api::log::{
-        ChannelSummary, Channels, ChannelsQuery, JoinRequest, LabelRequest, Members, Messages,
-        MessagesQuery, PostMessage, PutChannelSettings, Thread, ThreadQuery,
+        ChannelSummary, Channels, ChannelsQuery, CloseChannel, JoinRequest, LabelRequest, Members,
+        Messages, MessagesQuery, PostMessage, PutChannelSettings, Thread, ThreadQuery,
     },
 };
 
@@ -39,8 +39,13 @@ pub(super) async fn channels(
 ) -> Result<Json<Channels>> {
     let mut conn = ctx.conn().await?;
     let heads = stafet_kernel::log::heads(&mut conn, q.under.as_ref()).await?;
+    let closed = store::all_closed(&mut conn, q.under.as_ref()).await?;
+    let is_closed = |c: &ChannelPath| {
+        !closed.is_empty() && c.ancestors_and_self().any(|c| closed.contains(c.as_str()))
+    };
     let channels = heads
         .into_iter()
+        .filter(|h| is_closed(&h.channel) == q.closed)
         .filter(|h| caller.can_on_channel(Verb::Read, &h.channel))
         .map(|h| ChannelSummary {
             channel: h.channel,
@@ -111,6 +116,17 @@ pub(super) async fn channel_post(
             },
         )
         .await;
+    }
+    if action(&rest) == "close" {
+        let channel = split(&rest, "close")?;
+        caller.require_on_channel(Verb::Manage, &channel)?;
+        let b: CloseChannel = body(w.body)?;
+        let mut tx = ctx.begin([&channel]).await?;
+        if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
+            return Ok(r);
+        }
+        let c = store::close(&mut tx, &channel, b.under, &caller.actor()).await?;
+        return tx.commit_with(StatusCode::OK, &c).await;
     }
     let channel = split(&rest, "messages")?;
     let b: PostMessage = body(w.body)?;

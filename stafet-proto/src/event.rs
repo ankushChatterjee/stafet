@@ -82,6 +82,10 @@ pub enum EventKind {
     /// A channel's own settings changed; the data holds them.
     #[serde(rename = "channel.settings_set")]
     ChannelSettingsSet,
+    /// The channel and all under it take nothing new; its open tasks are
+    /// canceled. A later `channel.settings_set` opens it again.
+    #[serde(rename = "channel.closed")]
+    ChannelClosed,
     /// No longer appended: a join is a policy, and `policy.written` says so.
     #[serde(rename = "channel.joined")]
     ChannelJoined,
@@ -96,7 +100,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 27] = [
+    pub const ALL: [EventKind; 28] = [
         Self::MessagePosted,
         Self::LabelSet,
         Self::LabelRemoved,
@@ -121,6 +125,7 @@ impl EventKind {
         Self::AgentApplied,
         Self::AgentRemoved,
         Self::ChannelSettingsSet,
+        Self::ChannelClosed,
         Self::ChannelJoined,
         Self::PolicyWritten,
         Self::PolicyRetired,
@@ -152,6 +157,7 @@ impl EventKind {
             Self::AgentApplied => "agent.applied",
             Self::AgentRemoved => "agent.removed",
             Self::ChannelSettingsSet => "channel.settings_set",
+            Self::ChannelClosed => "channel.closed",
             Self::ChannelJoined => "channel.joined",
             Self::PolicyWritten => "policy.written",
             Self::PolicyRetired => "policy.retired",

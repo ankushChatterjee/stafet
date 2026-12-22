@@ -3,7 +3,7 @@
 //! of the table signs nobody in. Each request loads the token, the caller's teams and every grant
 //! that could apply, in one statement, and then holds no connection.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{extract::FromRequestParts, http::request::Parts};
 use serde_json::Value;
@@ -12,7 +12,7 @@ use stafet_crypto::token::{Token, TokenKind};
 use stafet_proto::{ErrorCode, Id, IdKind, Principal, api::access::Grant};
 use uuid::Uuid;
 
-use crate::{Ctx, Error, Result, access::Policy, log::Actor, sweep::BoxFuture};
+use crate::{Ctx, Error, Result, access::Policy, log::Actor, rate, sweep::BoxFuture};
 
 /// Who is calling. `via` is the runner session it acts through (an agent
 /// through its account's session); `attempt` is set for an attempt token, which covers one claim.
@@ -231,9 +231,19 @@ impl FromRequestParts<Ctx> for Caller {
             Error::unauthenticated("this route needs a token")
                 .with_hint("send `Authorization: Bearer <token>`; `stafet login` gets one")
         })?;
+        let hash = Token::parse(token)
+            .ok()
+            .filter(|_| rate::counted(parts))
+            .map(|t| *t.hash().as_bytes());
+        if let Some(h) = &hash {
+            ctx.limiter().known(h, Instant::now())?;
+        }
         let mut conn = ctx.conn().await?;
         let caller = Caller::from_token(&mut conn, ctx, token).await?;
         drop(conn);
+        if let Some(h) = &hash {
+            ctx.limiter().take(&caller.principal, h, Instant::now())?;
+        }
         tracing::Span::current().record("principal", tracing::field::display(&caller.principal));
         parts.extensions.insert(caller.clone());
         Ok(caller)

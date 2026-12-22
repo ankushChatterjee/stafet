@@ -3,14 +3,14 @@
 //! label is set with `set_labels`, and a task reads its channel's person
 //! with `settings`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_kernel::{Actor, Caller, Error, NewEvent, Policy, Result, Tx};
 use stafet_proto::{
     ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal, Timestamp,
-    api::log::{ChannelSettings, JoinPolicy, MAX_DESCRIPTION, PutChannelSettings},
+    api::log::{ChannelSettings, Closed, JoinPolicy, MAX_DESCRIPTION, PutChannelSettings},
     credentials::Need,
 };
 use time::OffsetDateTime;
@@ -80,6 +80,10 @@ pub async fn post_message(
         )));
     }
     check_labels(m.labels.keys(), m.labels.values())?;
+    // The board still says what became of the tasks it cancels there.
+    if actor.principal != Actor::system().principal {
+        refuse_closed(tx, channel).await?;
+    }
     let id = Id::new(IdKind::Message);
     if m.thread.is_none() {
         may_start_thread(tx, actor, channel).await?;
@@ -467,7 +471,113 @@ async fn may_start_thread(tx: &mut Tx, actor: &Actor, channel: &ChannelPath) -> 
     .with_hint("reply in a thread instead"))
 }
 
-/// Replaces `channel`'s own settings; a field left out is inherited.
+/// The nearest closed channel among `channel` and those above it.
+pub async fn closed(conn: &mut PgConnection, channel: &ChannelPath) -> Result<Option<ChannelPath>> {
+    let paths: Vec<String> = channel
+        .ancestors_and_self()
+        .map(|c| c.to_string())
+        .collect();
+    let c: Option<String> = sqlx::query_scalar(
+        "select channel from channel_closed where channel = any($1)
+         order by length(channel) desc limit 1",
+    )
+    .bind(&paths)
+    .fetch_optional(conn)
+    .await?;
+    Ok(c.map(|c| c.parse()).transpose()?)
+}
+
+/// Refuses anything new in a closed channel.
+pub async fn refuse_closed(conn: &mut PgConnection, channel: &ChannelPath) -> Result<()> {
+    let Some(c) = closed(conn, channel).await? else {
+        return Ok(());
+    };
+    Err(
+        Error::conflict(ErrorCode::Conflict, format!("{c} is closed")).with_hint(format!(
+            "whoever manages it opens it with `stafet channel set {c}`"
+        )),
+    )
+}
+
+/// Every closed channel that `under`, or anything below it, is in.
+pub async fn all_closed(
+    conn: &mut PgConnection,
+    under: Option<&ChannelPath>,
+) -> Result<HashSet<String>> {
+    let above: Vec<String> = under
+        .map(|u| u.ancestors_and_self().map(|c| c.to_string()).collect())
+        .unwrap_or_default();
+    let c: Vec<String> = sqlx::query_scalar(
+        "select channel from channel_closed
+         where $1::text is null or channel = any($2) or starts_with(channel, $1 || '/')",
+    )
+    .bind(under.map(ChannelPath::as_str))
+    .bind(&above)
+    .fetch_all(conn)
+    .await?;
+    Ok(c.into_iter().collect())
+}
+
+/// Closes `channel`, which `tx` holds. Only it is marked, however many are
+/// under it; the tasks' sweep cancels what is open there. Again is fine.
+pub async fn close(tx: &mut Tx, channel: &ChannelPath, under: bool, by: &Actor) -> Result<Closed> {
+    let below = stafet_kernel::log::heads(tx, Some(channel)).await?;
+    let gone = all_closed(tx, Some(channel)).await?;
+    let open = |h: &&stafet_kernel::log::Head| {
+        h.channel != *channel
+            && !h
+                .channel
+                .ancestors_and_self()
+                .any(|c| gone.contains(c.as_str()))
+    };
+    let n = below.iter().filter(open).count();
+    if n > 0 && !under {
+        return Err(Error::conflict(
+            ErrorCode::Conflict,
+            format!("{channel} has {n} open channel(s) under it"),
+        )
+        .with_hint("close them one by one, or all of them with `--under`"));
+    }
+    let made = sqlx::query(
+        "insert into channel_closed (channel, closed_by) values ($1, $2) on conflict do nothing",
+    )
+    .bind(channel.as_str())
+    .bind(by.principal.to_string())
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let canceling: i64 = sqlx::query_scalar(
+        "select count(*) from tasks where state in ('waiting', 'ready', 'claimed', 'blocked')
+             and (channel = $1 or starts_with(channel, $1 || '/'))",
+    )
+    .bind(channel.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    if made == 1 {
+        tx.append(NewEvent {
+            channel,
+            kind: EventKind::ChannelClosed,
+            subject: channel.to_string(),
+            actor: by,
+            data: json!({ "canceling": canceling }),
+        })
+        .await?;
+        tx.kick_sweeps();
+    }
+    let r = sqlx::query("select closed_by, closed_at from channel_closed where channel = $1")
+        .bind(channel.as_str())
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(Closed {
+        channel: channel.clone(),
+        by: r.get::<String, _>("closed_by").parse()?,
+        at: Timestamp::new(r.get("closed_at")),
+        canceling: u64::try_from(canceling).unwrap_or(0),
+    })
+}
+
+/// Replaces `channel`'s own settings; it is open again if it was closed.
+/// a field left out is inherited.
 pub async fn put_settings(
     tx: &mut Tx,
     channel: &ChannelPath,
@@ -479,6 +589,11 @@ pub async fn put_settings(
             "put_settings on {channel} without its lock"
         )));
     }
+    sqlx::query("delete from channel_closed where channel = $1")
+        .bind(channel.as_str())
+        .execute(&mut **tx)
+        .await?;
+    refuse_closed(tx, channel).await?;
     if s.dispatch.is_some() {
         return Err(Error::invalid(
             "dispatch is gone: every channel offers its open tasks to the agents that fit them",

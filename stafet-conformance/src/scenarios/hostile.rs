@@ -239,6 +239,7 @@ async fn bad_names(w: World) -> Check {
         .log()
         .channels(&stafet_proto::api::log::ChannelsQuery {
             under: Some(root.clone()),
+            closed: false,
         })
         .await?;
     eq(listed.channels.len(), 0, "channels made by bad names")?;

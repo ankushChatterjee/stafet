@@ -50,6 +50,7 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::POST, "/channels/{*path}/messages", Hidden),
         r(Method::GET, "/channels/{*path}/settings", Hidden),
         r(Method::PUT, "/channels/{*path}/settings", Hidden),
+        r(Method::POST, "/channels/{*path}/close", Hidden),
         r(Method::POST, "/channels/{*path}/join", Hidden),
         r(Method::GET, "/channels/{*path}/members", Hidden),
         r(Method::GET, "/messages/{id}", Hidden),
@@ -251,6 +252,7 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
             json!({"session": "ses_0193b2c0f0a07000800000000000000a", "uses": []})
         }
         ("POST", "/tasks/{id}/needs") => json!({"needs": []}),
+        ("POST", "/channels/{*path}/close") => json!({}),
         ("POST", "/channels/{*path}/join") => json!({"agent": f.agent_principal}),
         ("PUT", "/route/tasks/{id}/offers/{revision}") => json!({"order": [], "by": "x"}),
         ("POST", "/route/items") => json!({"items": []}),

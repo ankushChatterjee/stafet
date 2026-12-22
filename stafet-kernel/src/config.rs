@@ -16,6 +16,10 @@ pub struct Config {
     pub pool_size: u32,
     /// How long a request waits for a connection before it gets 429 `busy`.
     pub pool_wait: Duration,
+    /// Requests a second one ID may send this copy, and how many it may
+    /// save up; past that it gets 429. 0 is no limit.
+    pub rate: u32,
+    pub rate_burst: u32,
     /// How often the waker looks for new events when nothing kicks it.
     pub poll_every: Duration,
     /// How often each sweep runs when nothing kicks it.
@@ -65,6 +69,8 @@ impl Config {
             public_url: "http://127.0.0.1:7171".into(),
             pool_size: 20,
             pool_wait: Duration::from_secs(5),
+            rate: 200,
+            rate_burst: 1000,
             poll_every: Duration::from_millis(200),
             sweep_every: Duration::from_millis(500),
             body_limit: 1 << 20,
@@ -104,6 +110,17 @@ impl Config {
             c.pool_size = v
                 .parse()
                 .map_err(|e| Error::invalid(format!("STAFET_POOL_SIZE {v:?}: {e}")))?;
+        }
+        if let Some(v) = var("STAFET_RATE") {
+            c.rate = v
+                .parse()
+                .map_err(|e| Error::invalid(format!("STAFET_RATE {v:?}: {e}")))?;
+            c.rate_burst = c.rate.saturating_mul(5);
+        }
+        if let Some(v) = var("STAFET_RATE_BURST") {
+            c.rate_burst = v
+                .parse()
+                .map_err(|e| Error::invalid(format!("STAFET_RATE_BURST {v:?}: {e}")))?;
         }
         if let Some(v) = var("STAFET_BOOTSTRAP_ADMIN") {
             c.bootstrap_admin = v;

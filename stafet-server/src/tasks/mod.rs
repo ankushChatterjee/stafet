@@ -208,6 +208,7 @@ impl Feature for Tasks {
         vec![
             Arc::new(sweep::Due(self.shared.clone())),
             Arc::new(sweep::NeedsDone(self.shared.clone())),
+            Arc::new(sweep::Closed(self.shared.clone())),
         ]
     }
 
