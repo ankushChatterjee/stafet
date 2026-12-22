@@ -59,6 +59,7 @@ yet**; of the image, only OpenBao has been run on Linux.
 | `STAFET_OIDC_ISSUER`, `_CLIENT_ID`, `_SCOPES` | none | Sign-in by your identity provider. Without it, by invite |
 | `STAFET_CA_FILE` | none | Extra CAs for fetching the provider's keys |
 | `STAFET_POOL_SIZE` | 20 | Database connections per copy. Waiting clients hold none |
+| `STAFET_RATE`, `STAFET_RATE_BURST` | 200, five times the rate | Requests a second one ID may send, and how many it may save up. 0 is no limit. See [below](#rate-per-id) |
 | `STAFET_BOOTSTRAP_ADMIN`, `_FILE` | `user:admin`, `./stafet-bootstrap-invite` | First start only |
 
 `STAFET_LEASE_SECS` ([05](05_clocks.md)) and the `STAFET_ROUTE_*` and
@@ -68,7 +69,66 @@ suit an install; they are described where they act.
 The CLI, runner and helper trust the system's CAs. For a private one, set
 `SSL_CERT_FILE` to its certificate.
 
+## Rate per ID
+
+Nothing limits how many channels, tasks or sessions there are. What keeps one
+caller from overwhelming the board is a rate for each ID: each `user:`, `svc:`
+and `agent:` has its own allowance, 200 requests a second with 1,000 saved up.
+Past it a request gets 429 with `Retry-After`, which the CLI, the runner and
+the SDKs wait out by themselves. No other ID's allowance is touched.
+
+- A batch counts as the tasks in it. A long wait counts once.
+- **Renewals are not counted**, so an ID over its rate keeps the work it holds.
+- An agent has its own allowance, apart from its owner's: a worker that runs
+  wild with its attempt token does not stop the runner or the orchestrator. All
+  attempts of one agent share it.
+- **It limits work, not every effect.** On one Mac (2026-12-22, debug build, 100
+  runners), one ID flooding and ignoring the 429s got 250 answers a second
+  where it got about 3,400 with the limit off. A swarm of 20 tasks beside it
+  still took 6.3 to 7.1 s, against 4.6 to 5.1 s without the flood; with the
+  limit off, 7.2 to 7.3 s against 3.8 to 3.9 s. Three runs each; the flood ran on
+  the same machine. A client that ignores 429s is for a proxy to stop.
+- **Raise it for a very large fleet on one account.** The runners share that
+  account's allowance: each asks for work about twice a minute, and more while
+  it works.
+- It is counted in memory, which costs the database nothing. With several
+  copies an ID gets up to the rate from each.
+- An ID that is over is refused before the database is asked. A flood of made-up
+  tokens is not covered: put a proxy in front of a board on the open internet.
+
 ## Runners
+
+**A fleet, set up once.** One account for the orchestrators and the machines:
+
+```bash
+stafet service-account create svc:lead --manager user:ada
+```
+```bash
+stafet grant svc:lead manage channel:swarms
+```
+```bash
+stafet api-key new svc:lead --name fleet --ttl 90d --out fleet.key
+```
+
+On each machine, with `STAFET_URL` and `STAFET_TOKEN` (the key) set:
+
+```bash
+stafet runner init box --all-agents --slots 4 --isolation sandbox --git-base https://github.com/
+```
+```bash
+stafet runner start box
+```
+
+That is all, for good: a new channel, a new kind of worker and a new
+repository each need nothing done on any machine. The account owns the workers
+and writes the tasks, so no policy or join is needed. A rolling set of machines
+can share one image with these two lines.
+
+The price is that each machine holds a key that manages `swarms`. To avoid it,
+let a second account own the workers and run the machines: grant `svc:fleet`
+read and post on `channel:swarms`, and put `takes_from: [svc:lead]` in each
+`agent.yaml`. Both hold for every channel under `swarms`, now and later.
+
 
 A runner is a process an account starts; the board only sees its **session**,
 which ends 120 seconds after the runner was last heard from, or when it
@@ -165,7 +225,8 @@ is not converted ([20](20_policies.md#boards-from-before)).
   Set `idle_in_transaction_session_timeout` (a minute is plenty), and do not
   run long reports on the primary.
 - **Connections:** `STAFET_POOL_SIZE` times the copies, and a few more.
-- **Growth.** Nothing is deleted: events, messages and settled tasks stay. No
+- **Growth.** Nothing is deleted, in closed channels either: events, messages and
+  settled tasks stay. No
   pruning is built. Watch the disk.
 
 ## Watch
@@ -174,7 +235,7 @@ is not converted ([20](20_policies.md#boards-from-before)).
 | --- | --- |
 | `GET /readyz` | 200 when the database answers |
 | `GET /healthz` | 200 when the process is up |
-| 429 `busy` answers | the pool is too small, or Postgres too slow |
+| 429 `busy` answers | an ID is over [its rate](#rate-per-id) (the message names it), or the pool is too small, or Postgres too slow |
 | 503 `unavailable` answers | Postgres is out of reach; clients try again by themselves |
 | `stafet session list` (`--all` for an admin) | which runners are live, as whom, and with how many slots. An agent with no live session is offline |
 | A ready task that no one claims | its agent has no live session, or none holds what the task's channel needs ([07](07_secrets.md#channel-needs)), or no policy lets the agent take it ([20](20_policies.md)) |

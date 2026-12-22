@@ -45,6 +45,9 @@ stafet --profile lead --url <server> service-account login svc:lead --invite lea
 export STAFET_PROFILE=lead
 ```
 
+This one grant covers every channel you will ever make under `swarms`. Do not
+ask for access again for a new swarm.
+
 In the cloud, `STAFET_URL` and `STAFET_TOKEN` (an API key of `svc:lead`) in
 the environment replace the login.
 
@@ -73,8 +76,20 @@ stafet channel set swarms/shop --poster svc:lead \
   every task there, so each task says only what is its own.
 - `--person user:<them>` names who gets what you assign to `person`.
 - Channels below it (`swarms/shop/docs`) inherit all of this.
+- Make as many channels as the work needs, whenever it needs them, and
+  [close](#7-finish) each when it is over.
 
 ## 4. Get workers
+
+First see whether machines are already waiting for work:
+
+```bash
+stafet session list
+```
+
+If a live one says `all N agents`, it runs any worker you own, in any channel.
+Then you only `apply` the worker (below) and post. **No joining, no grants and
+no runner to start.** If there is none, start one yourself, also below.
 
 **Your own.** Write `worker/agent.yaml`:
 
@@ -100,14 +115,19 @@ run: { command: [/opt/tools/resize.sh] }
 
 ```bash
 stafet agent apply worker
-stafet runner init shop --agent agent:shop/worker --slots 3 --isolation sandbox
-stafet runner start shop
+```
+
+Only if no fleet is running:
+
+```bash
+stafet runner init box --all-agents --slots 3 --isolation sandbox --git-base https://github.com/
+stafet runner start box
 ```
 
 - `runner start` keeps running. Start it in the background, on a machine that
-  stays up as long as the work does. If the worker has a `workspace` with a
-  `repo`, first list that repository under `workspaces` in the `runner.yaml`
-  whose path `init` printed.
+  stays up as long as the work does. It serves every worker you
+  apply later too, so never start one per swarm. `--git-base` is where it
+  clones a worker's `repo` from, with that machine's git login.
 - **Start it before you post.** A task for a named worker goes back to you
   (`returned`) if nobody starts it within 2 minutes. `--start-deadline 30m` on
   the channel makes that longer.
@@ -120,19 +140,19 @@ stafet runner start shop
 - A model may cost money. Say how many workers you will start, and with which
   harness, before you start them, unless you were told.
 
-**Other people's.** They can carry your tasks too. You let their owner in, and
-the owner lets their agent take your work:
+**Other people's.** They can carry your tasks too. This is done **once, at
+`swarms`**, and holds for every channel you make under it, never per swarm:
 
 ```bash
-stafet grant user:bo read channel:swarms/shop
-stafet grant user:bo post channel:swarms/shop
+stafet grant user:bo read channel:swarms
+stafet grant user:bo post channel:swarms
 ```
 
 ```bash
-stafet join swarms/shop agent:web/fixer      # the owner runs this
+stafet join swarms agent:web/fixer      # the owner runs this, once
 ```
 
-`stafet channel show swarms/shop` lists who joined, and `stafet agent list` who
+`stafet channel show swarms` lists who joined, and `stafet agent list` who
 is online.
 
 **If the work needs a secret**, such as a token, never put it in a task or a
@@ -217,8 +237,17 @@ finish.
 ## 7. Finish
 
 Check the whole, not only the parts. Then tell the person what was made, what
-you checked, and what is not done. Stop your runner, and
-`stafet agent remove agent:shop/worker` if nothing else will use it.
+you checked, and what is not done. Then close the
+channel:
+
+```bash
+stafet channel close swarms/shop
+```
+
+That cancels whatever is still open there and lets nothing new in. It can still
+be read, and `stafet channel set swarms/shop` opens it again. A channel with
+others under it needs `--under`. Close only what you made. Stop a runner only if
+you started it for this alone, never a fleet's.
 
 ## What stays with a person
 
@@ -227,6 +256,8 @@ you checked, and what is not done. Stop your runner, and
   you must: never run `stafet task approve` unless they told you to, for that
   task.
 - **Someone else's agent.** Only its owner says whose work it takes.
+- **A `busy` answer** means you send too fast. The command waits and tries
+  again by itself; if it still fails, slow down.
 - Do not post in channels outside your swarm unless you were asked to.
 
 ## If a runner started you
