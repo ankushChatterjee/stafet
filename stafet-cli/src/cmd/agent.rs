@@ -81,13 +81,15 @@ pub enum AgentCmd {
 
 pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
     match cmd {
-        AgentCmd::Init { dir, name, owner } => init(ctx, &dir, name, owner),
+        AgentCmd::Init { dir, name, owner } => init(ctx, &dir, name, owner).await,
         AgentCmd::Check { dir, owner } => {
             let (mut f, name) = load(&dir)?;
             if owner.is_some() {
                 f.owner = owner;
             }
-            let who = signed_in(ctx).unwrap_or_else(|_| "user:you".parse().expect("a principal"));
+            let who = signed_in(ctx)
+                .await
+                .unwrap_or_else(|_| "user:you".parse().expect("a principal"));
             let (_, put) = f.to_put(None, &who)?;
             if ctx.out.json {
                 ctx.out.doc(&json!({ "name": name, "agent": put }));
@@ -117,7 +119,7 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
                 f.owner = owner;
             }
             let source = if pin { Some(pin_from_git(&dir)?) } else { None };
-            let (name, put) = f.to_put(source, &signed_in(ctx)?)?;
+            let (name, put) = f.to_put(source, &signed_in(ctx).await?)?;
             let a = ctx
                 .client()?
                 .agents()
@@ -241,8 +243,12 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
     }
 }
 
-/// The account the login is for.
-fn signed_in(ctx: &Ctx) -> Result<Principal> {
+/// The account the login, or the key in `STAFET_TOKEN`, is for.
+async fn signed_in(ctx: &Ctx) -> Result<Principal> {
+    if ctx.has_token() {
+        let me = ctx.client()?.auth().whoami().await;
+        return Ok(me.doing("ask who this is")?.principal);
+    }
     ctx.profiles()?
         .load(&ctx.profile)
         .ok()
@@ -327,10 +333,10 @@ fn show(ctx: &Ctx, a: &Agent) {
     ]);
 }
 
-fn init(ctx: &Ctx, dir: &Path, name: Option<String>, owner: Option<Principal>) -> Result<()> {
+async fn init(ctx: &Ctx, dir: &Path, name: Option<String>, owner: Option<Principal>) -> Result<()> {
     let owner = match owner {
         Some(o) => o,
-        None => signed_in(ctx)?,
+        None => signed_in(ctx).await?,
     };
     let path = dir.join(AGENT_FILE);
     if path.exists() {

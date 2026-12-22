@@ -366,3 +366,40 @@ async fn serve_dev_needs_a_database_and_loopback() {
     assert_eq!(bad.code, 1);
     assert_eq!(bad.json()["ok"], false);
 }
+
+/// A coding agent in the cloud has a key in its environment and no login.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_applied_with_only_a_key_belongs_to_the_keys_account() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let dir = p.home.path().join("w");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("agent.yaml"),
+        "name: agent:w\ncard: { description: x }\nrun: { command: [cat] }\n",
+    )
+    .unwrap();
+    let key = p.home.path().join("key");
+    let out = key.to_str().unwrap();
+    p.run(&[
+        "service-account",
+        "create",
+        "svc:lead",
+        "--manager",
+        "user:admin",
+    ])
+    .await
+    .ok();
+    p.run(&["api-key", "new", "svc:lead", "--name", "k", "--out", out])
+        .await
+        .ok();
+    let cloud = Machine::new().with("STAFET_URL", &s.url).with(
+        "STAFET_TOKEN",
+        std::fs::read_to_string(&key).unwrap().trim(),
+    );
+    let a = cloud
+        .run(&["--json", "agent", "apply", dir.to_str().unwrap()])
+        .await;
+    assert_eq!(a.code, 0, "{}", a.all());
+    assert_eq!(a.json()["owner"], "svc:lead");
+}

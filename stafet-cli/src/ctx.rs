@@ -38,6 +38,11 @@ impl Ctx {
         Profiles::default_location().map_err(|e| Fail::misuse(e.to_string()))
     }
 
+    /// Whether `STAFET_TOKEN` says who this is, rather than the login.
+    pub fn has_token(&self) -> bool {
+        var(cenv::TOKEN).is_some()
+    }
+
     /// `STAFET_TOKEN` when it is set, as in an agent's run; otherwise the
     /// stored login.
     pub fn client(&self) -> Result<Client> {
