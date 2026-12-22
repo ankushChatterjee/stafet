@@ -257,6 +257,68 @@ async fn tail_streams_a_line_per_event_until_interrupted() {
     );
 }
 
+/// How an orchestrator that is no agent of the board hears of its workers:
+/// it waits, acts, and waits again from where it stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn tail_wait_returns_what_others_did_and_where_to_go_on() {
+    let s = TestServer::start().await;
+    let p = admin(&s).await;
+    let bo = s.caller("user:bo").await;
+    s.grant("user:bo", stafet_proto::Verb::Post, "channel:swarm")
+        .await;
+    s.grant("user:bo", stafet_proto::Verb::Read, "channel:swarm")
+        .await;
+    let say = |t: &'static str| {
+        let bo = &bo;
+        async move {
+            let r = bo
+                .post("/channels/swarm/messages", &serde_json::json!({"text": t}))
+                .await;
+            assert_eq!(r.status, 201, "{:?}", r.body);
+            r.body["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let tail = |args: &[&str]| {
+        let mut a = vec!["--json", "tail", "swarm", "--wait"];
+        a.extend_from_slice(args);
+        a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()
+    };
+    let run = |a: Vec<String>| {
+        let p = &p;
+        async move {
+            let a: Vec<&str> = a.iter().map(String::as_str).collect();
+            p.run(&a).await.ok().json()
+        }
+    };
+
+    // Its own events alone do not end a wait.
+    p.run(&["post", "swarm", "mine"]).await.ok();
+    let none = run(tail(&["1s", "--from-start"])).await;
+    assert_eq!(none["events"], serde_json::json!([]));
+    let after = none["cursor"].as_str().unwrap().to_owned();
+
+    // What came between two waits is not lost, and is told once.
+    let first = say("one").await;
+    let got = run(tail(&["20s", "--after", &after])).await;
+    assert_eq!(got["events"].as_array().unwrap().len(), 1, "{got}");
+    assert_eq!(got["events"][0]["subject"], first.as_str());
+    let after = got["cursor"].as_str().unwrap().to_owned();
+
+    // Something new ends a wait at once.
+    let started = std::time::Instant::now();
+    let (got, second) = tokio::join!(run(tail(&["30s", "--after", &after])), async {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        say("two").await
+    });
+    assert_eq!(got["events"][0]["subject"], second.as_str());
+    assert!(started.elapsed().as_secs() < 20);
+
+    // An account has no feed, and is told what to use.
+    let feed = p.run(&["feed"]).await;
+    assert_eq!(feed.code, 2, "{}", feed.all());
+    assert!(feed.stderr.contains("stafet tail"), "{}", feed.all());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn json_is_one_document_keyed_by_what_it_holds() {
     let s = TestServer::start().await;

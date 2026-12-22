@@ -4,7 +4,7 @@
 use clap::{Args, Subcommand};
 use serde_json::json;
 use stafet_proto::{
-    ChannelPath, EventKind, Id, Principal,
+    ChannelPath, Cursor, EventKind, Id, Principal,
     api::log::{ChannelsQuery, EventsQuery, MessagesQuery, PostMessage, PutChannelSettings},
     credentials::Need,
 };
@@ -68,7 +68,10 @@ const READ_BYTES: usize = 4 << 20;
 
 /// Follow the log as it is written, one line per event.
 #[derive(Args)]
-#[command(after_help = "example:\n  stafet tail web --kinds task.completed,task.failed")]
+#[command(after_help = "examples:
+  stafet tail web --kinds task.completed,task.failed
+  stafet tail swarms/shop --from-start --wait 2m
+  stafet tail swarms/shop --after 1a2b-7 --wait 2m")]
 pub struct Tail {
     /// Only this channel and those under it.
     channel: Option<ChannelPath>,
@@ -78,6 +81,14 @@ pub struct Tail {
     /// Start from the beginning of the log rather than now.
     #[arg(long)]
     from_start: bool,
+    /// Start after this cursor: what the last `--wait` printed as `next`.
+    #[arg(long, value_name = "CURSOR", conflicts_with = "from_start")]
+    after: Option<Cursor>,
+    /// Rather than run until interrupted, wait up to this long (`90s`,
+    /// `2m`) for something others did, print it and where to go on from,
+    /// and return.
+    #[arg(long, value_parser = crate::input::parse_duration)]
+    wait: Option<u64>,
 }
 
 /// List channels and their last activity.
@@ -286,6 +297,50 @@ pub async fn read(ctx: &Ctx, a: Read) -> Result<()> {
     Ok(())
 }
 
+/// The longest one request waits; the board holds one for 60 seconds.
+const TAIL_WAIT_STEP: u64 = 60;
+
+/// `tail --wait`: the first events by anyone else, and the cursor after
+/// them, so whoever leads others can wait, act, and wait again with nothing
+/// missed in between. The caller's own events would end every wait after it
+/// acts, so they are left out.
+async fn tail_once(ctx: &Ctx, mut q: EventsQuery, secs: u64) -> Result<()> {
+    let c = ctx.client()?;
+    let me = c.auth().whoami().await.doing("ask who this is")?.principal;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let events = loop {
+        let left = end
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs_f64()
+            .ceil() as u64;
+        q.wait = Some(left.min(TAIL_WAIT_STEP));
+        let log = c.events();
+        let page = tokio::select! {
+            r = log.poll(&q) => r.doing("follow the log")?,
+            _ = tokio::signal::ctrl_c() => return Err(Fail::interrupted()),
+        };
+        let read = !page.events.is_empty();
+        q.cursor = Some(page.cursor);
+        let others: Vec<_> = page.events.into_iter().filter(|e| e.actor != me).collect();
+        // A page of only our own events says nothing about what follows it.
+        if !others.is_empty() || (left == 0 && !read) {
+            break others;
+        }
+    };
+    let next = q.cursor.map(|c| c.to_string()).unwrap_or_default();
+    if ctx.out.json {
+        ctx.out.doc(&json!({"events": events, "cursor": next}));
+        return Ok(());
+    }
+    if events.is_empty() {
+        println!("nothing new in {}", span(secs));
+    } else {
+        print_table(&events.iter().map(render::event_row).collect::<Vec<_>>());
+    }
+    println!("next  {next}");
+    Ok(())
+}
+
 pub async fn tail(ctx: &Ctx, a: Tail) -> Result<()> {
     if let Some(k) = &a.kinds {
         for kind in k.split(',').filter(|s| !s.is_empty()) {
@@ -295,12 +350,15 @@ pub async fn tail(ctx: &Ctx, a: Tail) -> Result<()> {
         }
     }
     let q = EventsQuery {
-        cursor: a.from_start.then(|| stafet_proto::Cursor::new(0, 0)),
+        cursor: a.after.or(a.from_start.then(|| Cursor::new(0, 0))),
         under: a.channel,
         kinds: a.kinds,
         limit: None,
         wait: Some(30),
     };
+    if let Some(secs) = a.wait {
+        return tail_once(ctx, q, secs).await;
+    }
     let mut f = ctx.client()?.events().follow(q);
     loop {
         let events = tokio::select! {
@@ -601,6 +659,13 @@ pub async fn held_posts(ctx: &Ctx) {
 pub async fn feed(ctx: &Ctx, a: Feed) -> Result<()> {
     let c = ctx.client()?;
     let me = c.auth().whoami().await.doing("ask who this is")?.principal;
+    // Only agents have feeds: an account would wait for ever and be told
+    // nothing came.
+    if a.agent.is_none() && !me.is_agent() {
+        return Err(Fail::misuse(format!("{me} has no feed: only agents do"))
+            .way("stafet tail <channel> --wait 2m   to wait for what others do there")
+            .way("stafet feed agent:<name>          to see an agent's"));
+    }
     let agent = a.agent.unwrap_or_else(|| me.clone());
     let mut q = stafet_proto::api::route::FeedQuery {
         all: a.all,

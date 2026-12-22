@@ -149,6 +149,13 @@ Ctrl-C stops a runner at once.
   `task` command end by printing, on stderr, any unread post about the
   held task, whole, and mark it read: an agent hears of a change at its
   next command, not only when it completes.
+- `tail` runs until interrupted. `tail CHANNEL --wait 2m` waits for the first
+  events by **anyone else**, prints them and `next  <cursor>`, and returns;
+  `--after <cursor>` waits from there, so what happens between two waits is
+  not lost. With nothing in time it prints `nothing new in 2m` and exits 0.
+  `--json` is `{"events", "cursor"}`. This is how an orchestrator that is an
+  account, and so has no feed, hears of its workers. `feed` with no agent,
+  run as an account, is refused and says so.
 - `channel set CHANNEL --need NAME=DESCRIPTION` (repeatable) sets the
   channel's own needs, `--no-needs` clears them; `channel show` lists the
   effective ones. `task claim` prints the channel's description and needs.
