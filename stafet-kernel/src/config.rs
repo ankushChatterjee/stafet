@@ -49,6 +49,11 @@ pub struct Config {
     pub ca_file: Option<PathBuf>,
     /// Where files are kept: a folder, or `s3://bucket/prefix`.
     pub files: String,
+    /// Where runners and the CLI reach the credential store (OpenBao). Set,
+    /// this copy also starts and sets up that store.
+    pub vault_url: Option<String>,
+    /// The `bao` program.
+    pub vault_bin: PathBuf,
 }
 
 impl Config {
@@ -75,6 +80,8 @@ impl Config {
             oidc_scopes: ["openid", "email", "profile"].map(String::from).to_vec(),
             ca_file: None,
             files: "stafet-files".into(),
+            vault_url: None,
+            vault_bin: "bao".into(),
         }
     }
 
@@ -121,6 +128,10 @@ impl Config {
         c.ca_file = var("STAFET_CA_FILE").map(PathBuf::from);
         if let Some(v) = var("STAFET_FILES") {
             c.files = v;
+        }
+        c.vault_url = var("STAFET_VAULT_URL").map(|u| u.trim_end_matches('/').to_owned());
+        if let Some(v) = var("STAFET_VAULT_BIN") {
+            c.vault_bin = v.into();
         }
         Ok(c)
     }

@@ -4,7 +4,7 @@ use stafet_proto::{
     ChannelPath, Id,
     api::{
         edges::{
-            Delivered, FileInfo, FileUpload, HookCreated, Hooks as HookList, PutCursor, PutHook,
+            Delivered, FileInfo, FileUpload, HookSet, Hooks as HookList, PutCursor, PutHook,
             PutSubscription, SavedCursor, SubscriptionCreated, SubscriptionKey,
             Subscriptions as SubscriptionList,
         },
@@ -22,8 +22,9 @@ use crate::{
 pub struct Hooks<'a>(pub(crate) &'a Client);
 
 impl Hooks<'_> {
-    /// Answers the URL key and signing secret, once.
-    pub async fn put(&self, name: &str, h: &PutHook) -> Result<HookCreated> {
+    /// Makes or changes a hook. The URL key and signing secret come once,
+    /// with a new one.
+    pub async fn put(&self, name: &str, h: &PutHook) -> Result<HookSet> {
         self.0
             .json(Call::put(route(routes::HOOK, &[name])).json(h)?)
             .await

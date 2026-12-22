@@ -15,6 +15,9 @@ pub enum Error {
     Isolation(String),
     #[error("credential {name}: {why}")]
     Credential { name: String, why: String },
+    /// The credential store or the board stayed away: no fault of the task's.
+    #[error("credentials: {0}")]
+    Away(stafet_client::Error),
     #[error("start: {0}")]
     Start(String),
     #[error(transparent)]

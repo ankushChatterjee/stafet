@@ -150,7 +150,6 @@ async fn idempotent_retries_post_once_and_answer_alike() {
 async fn labels_remove_and_trusted_for_agents() {
     let s = TestServer::start().await;
     s.grant("everyone", Verb::Manage, "channel:ops").await;
-    s.grant("user:boss", Verb::Instruct, "agent:fixer").await;
     let boss = s.caller("user:boss").await;
     let stranger = s.caller("user:stranger").await;
     // An agent acts with its owner's rights, an admin's here.
@@ -158,7 +157,8 @@ async fn labels_remove_and_trusted_for_agents() {
     let r = admin
         .put(
             "/agents/fixer",
-            &json!({"owner": "user:admin", "card": {"description": "fixes"}}),
+            &json!({"owner": "user:admin", "card": {"description": "fixes"},
+                    "takes_from": ["user:boss"]}),
         )
         .await;
     assert_eq!(r.status, 200, "{:?}", r.body);

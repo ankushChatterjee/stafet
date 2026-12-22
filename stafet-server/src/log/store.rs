@@ -10,10 +10,12 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_kernel::{Actor, Caller, Error, NewEvent, Policy, Result, Tx};
 use stafet_proto::{
     ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal, Timestamp,
-    api::log::{ChannelSettings, JoinPolicy, MAX_DESCRIPTION, Member, PutChannelSettings},
+    api::log::{ChannelSettings, JoinPolicy, MAX_DESCRIPTION, PutChannelSettings},
     credentials::Need,
 };
 use time::OffsetDateTime;
+
+use crate::policies::gate::{Ask, Gate};
 
 /// A message to post. With `thread`, a reply in that thread.
 #[derive(Debug, Clone, Default)]
@@ -343,22 +345,41 @@ pub async fn roots(
     rows.iter().map(message_from).collect()
 }
 
-/// Fills each root's `task`, and what depends on who reads: `trusted`, for an agent, is whether
-/// the author may instruct it (`stafet_core::trusted`). Loads each
-/// author's grants once.
+/// Fills each root's `task`, and what depends on who reads: `trusted`, for
+/// an agent, is whether the words are instructions to it
+/// ([`Gate::trusted`]): a task's as the policies decide that task, any other
+/// message's as they would decide a task its author made of it. Two
+/// queries, however many messages.
 pub async fn present(conn: &mut PgConnection, reader: &Caller, msgs: &mut [Message]) -> Result<()> {
     crate::tasks::attach(conn, msgs).await?;
     if !reader.principal.is_agent() {
         return Ok(());
     }
-    let mut trusted: HashMap<Principal, Option<bool>> = HashMap::new();
-    for m in msgs.iter_mut() {
-        if !trusted.contains_key(&m.author) {
-            let p = Policy::load_own(conn, &m.author).await?;
-            let t = stafet_core::trusted(p.grants(), p.memberships(), &m.author, &reader.principal);
-            trusted.insert(m.author.clone(), t);
+    fn ask(m: &Message) -> Ask<'_> {
+        match &m.task {
+            Some(t) => Ask::task(t),
+            None => Ask::message(m.id, &m.channel, &m.author),
         }
-        m.trusted = trusted[&m.author];
+    }
+    let reader = &reader.principal;
+    let asks: Vec<Ask<'_>> = msgs.iter().map(ask).collect();
+    let gate = Gate::load(conn, [reader], &asks).await?;
+    // Outside tasks the answer turns on the author and the channel alone.
+    let mut plain: HashMap<(Principal, ChannelPath), Option<bool>> = HashMap::new();
+    for m in msgs.iter_mut() {
+        m.trusted = if m.task.is_some() {
+            gate.trusted(reader, &ask(m))?
+        } else {
+            let key = (m.author.clone(), m.channel.clone());
+            match plain.get(&key) {
+                Some(t) => *t,
+                None => {
+                    let t = gate.trusted(reader, &ask(m))?;
+                    plain.insert(key, t);
+                    t
+                }
+            }
+        };
     }
     Ok(())
 }
@@ -466,7 +487,15 @@ pub async fn put_settings(
             "for interchangeable workers, run one agent with many sessions (docs/06_handoff.md)",
         ));
     }
-    // A task goes to the person without `instruct`, so it must be a person.
+    if s.join.is_some() {
+        return Err(Error::invalid(
+            "join is gone: an agent's owner says what it takes, and a channel is not opened or closed to it",
+        )
+        .with_hint(
+            "grant the owner read and post on the channel, and it joins its agent with `stafet join` (docs/09_access.md)",
+        ));
+    }
+    // No policy is asked about the person a task goes to, so it must be one.
     if let Some(p) = s.person.as_ref().filter(|p| !p.is_user()) {
         return Err(Error::invalid(format!("person is a user, not {p}")));
     }
@@ -499,28 +528,25 @@ pub async fn put_settings(
     if let Some(n) = &s.needs {
         stafet_proto::credentials::check_needs(n)?;
     }
-    // `posters`, `description`, `join`, `wave1_max` and `needs` left out keep their own value;
-    // empty clears it.
+    // `posters`, `description`, `wave1_max` and `needs` left out keep their own value;
+    // empty clears it. `join_policy` is unused, and left as it is.
     let posters: Option<Vec<String>> = s
         .posters
         .as_ref()
         .map(|p| p.iter().map(ToString::to_string).collect());
     let row = sqlx::query(
         "insert into channel_settings
-             (channel, person, start_deadline, posters, description, join_policy, updated_by,
-              wave1_max, needs)
-         values ($1, $2, $3, $4, $5, $6, $7, $11, $14)
+             (channel, person, start_deadline, posters, description, updated_by, wave1_max, needs)
+         values ($1, $2, $3, $4, $5, $6, $9, $12)
          on conflict (channel) do update set person = excluded.person,
              start_deadline = excluded.start_deadline,
-             posters = case when $8 then excluded.posters else channel_settings.posters end,
-             description = case when $9 then excluded.description
+             posters = case when $7 then excluded.posters else channel_settings.posters end,
+             description = case when $8 then excluded.description
                                 else channel_settings.description end,
-             join_policy = case when $10 then excluded.join_policy
-                                else channel_settings.join_policy end,
-             wave1_max = case when $12 then excluded.wave1_max else channel_settings.wave1_max end,
-             needs = case when $13 then excluded.needs else channel_settings.needs end,
+             wave1_max = case when $10 then excluded.wave1_max else channel_settings.wave1_max end,
+             needs = case when $11 then excluded.needs else channel_settings.needs end,
              updated_by = excluded.updated_by, updated_at = now()
-         returning person, start_deadline, posters, description, join_policy, wave1_max, needs",
+         returning person, start_deadline, posters, description, wave1_max, needs",
     )
     .bind(channel.as_str())
     .bind(s.person.as_ref().map(ToString::to_string))
@@ -530,11 +556,9 @@ pub async fn put_settings(
     )
     .bind(posters.as_ref().filter(|p| !p.is_empty()))
     .bind(s.description.as_ref().filter(|d| !d.is_empty()))
-    .bind(s.join.map(JoinPolicy::as_str))
     .bind(by.principal.to_string())
     .bind(s.posters.is_some())
     .bind(s.description.is_some())
-    .bind(s.join.is_some())
     .bind(s.wave1_max.map(|n| i32::try_from(n).unwrap_or(i32::MAX)))
     .bind(s.wave1_max.is_some())
     .bind(s.needs.is_some())
@@ -557,90 +581,10 @@ pub async fn put_settings(
             "start_deadline": row.get::<Option<i64>, _>("start_deadline"),
             "posters": row.get::<Option<Vec<String>>, _>("posters"),
             "description": row.get::<Option<String>, _>("description"),
-            "join": row.get::<Option<String>, _>("join_policy"),
             "wave1_max": row.get::<Option<i32>, _>("wave1_max"),
             "needs": row.get::<Option<serde_json::Value>, _>("needs"),
         }),
     })
     .await?;
     Ok(())
-}
-
-/// Joins `agent` to `channel`: it may read and post there (where only
-/// posters start threads, a post is a reply), and the channel's posters
-/// may instruct it. Access is the caller's to check; `tx` holds the
-/// channel, the agent and each poster. Joining again changes nothing.
-pub async fn join(
-    tx: &mut Tx,
-    channel: &ChannelPath,
-    agent: &Principal,
-    by: &Actor,
-) -> Result<Member> {
-    let s = settings(tx, channel).await?;
-    let writer = format!("join:{channel}");
-    // An agent acts with its owner's rights, so joining it gives them to
-    // the owner; an agent no account owns gets none.
-    if let Some(owner) = crate::access::accounts::account_of(tx, agent).await? {
-        for verb in [stafet_proto::Verb::Read, stafet_proto::Verb::Post] {
-            let g = stafet_proto::api::access::Grant {
-                principal: owner.clone(),
-                verb,
-                resource: stafet_proto::Resource::Channel(channel.clone()),
-            };
-            crate::access::grants::add_kept(tx, &g, &writer).await?;
-        }
-    }
-    for p in &s.posters {
-        let g = stafet_proto::api::access::Grant {
-            principal: p.clone(),
-            verb: stafet_proto::Verb::Instruct,
-            resource: stafet_proto::Resource::agent(agent)?,
-        };
-        crate::access::grants::add_kept(tx, &g, &writer).await?;
-    }
-    let new = sqlx::query(
-        "insert into channel_members (channel, agent, joined_by) values ($1, $2, $3)
-         on conflict do nothing",
-    )
-    .bind(channel.as_str())
-    .bind(agent.to_string())
-    .bind(by.principal.to_string())
-    .execute(&mut **tx)
-    .await?
-    .rows_affected()
-        == 1;
-    if new {
-        tx.append(NewEvent {
-            channel,
-            kind: EventKind::ChannelJoined,
-            subject: agent.to_string(),
-            actor: by,
-            data: json!({ "agent": agent, "posters": s.posters }),
-        })
-        .await?;
-    }
-    members(tx, channel)
-        .await?
-        .into_iter()
-        .find(|m| m.agent == *agent)
-        .ok_or_else(|| Error::internal("a member just written is missing"))
-}
-
-/// The agents joined to `channel` itself, oldest first.
-pub async fn members(conn: &mut PgConnection, channel: &ChannelPath) -> Result<Vec<Member>> {
-    let rows = sqlx::query(
-        "select agent, joined_by, at from channel_members where channel = $1 order by at, agent",
-    )
-    .bind(channel.as_str())
-    .fetch_all(conn)
-    .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(Member {
-                agent: r.get::<String, _>("agent").parse()?,
-                by: r.get::<String, _>("joined_by").parse()?,
-                at: Timestamp::new(r.get::<OffsetDateTime, _>("at")),
-            })
-        })
-        .collect()
 }

@@ -160,6 +160,17 @@ async fn dispatch_is_refused(w: World) -> Check {
             &format!("setting dispatch to {d}"),
         )?;
     }
+    for j in ["open", "closed"] {
+        let s = PutChannelSettings {
+            join: Some(j.into()),
+            ..Default::default()
+        };
+        refused(
+            w.admin().client.log().put_settings(&c, &s).await,
+            ErrorCode::Invalid,
+            &format!("setting join to {j}"),
+        )?;
+    }
     Ok(())
 }
 

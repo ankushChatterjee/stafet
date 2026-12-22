@@ -273,7 +273,7 @@ impl World {
         self.key_for(&p).await
     }
 
-    /// An agent that takes instructions from `takes_from`, one claim at a time.
+    /// An agent that takes tasks from `takes_from`, one claim at a time.
     pub async fn agent(&self, name: &str, takes_from: &[&Principal]) -> Check<Actor> {
         self.agent_with(name, takes_from, Limits::default()).await
     }
@@ -331,9 +331,9 @@ impl World {
         self.key_for(&p).await
     }
 
-    /// Grants `verb` on `resource` (`channel:…`, `agent:…`) to `p`. For an
-    /// agent this run made and a verb it acts on (`read`, `post`, `label`),
-    /// the grant goes to its owner, which is whose rights it acts with.
+    /// Grants `verb` on `resource` (`channel:…`) to `p`. For an agent this
+    /// run made, the grant goes to its owner, which is whose rights it acts
+    /// with.
     pub async fn grant(&self, p: &Principal, verb: Verb, resource: impl Display) -> Check {
         let owner = self
             .s
@@ -341,8 +341,7 @@ impl World {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(p)
-            .cloned()
-            .filter(|_| verb != Verb::Instruct);
+            .cloned();
         let p = owner.as_ref().unwrap_or(p);
         let resource: Resource = resource
             .to_string()

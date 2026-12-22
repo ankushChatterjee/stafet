@@ -6,7 +6,7 @@ use clap::{Subcommand, ValueEnum};
 use serde_json::json;
 use stafet_proto::{
     ChannelPath, EventKind, Principal,
-    api::edges::{HookMakes, HookScheme, PutHook, PutSubscription},
+    api::edges::{HookMakes, HookScheme, HookSet, PutHook, PutSubscription},
 };
 
 use super::identity::show_once;
@@ -32,6 +32,10 @@ pub enum HookCmd {
         /// Who a task it makes is for.
         #[arg(long = "for", value_name = "PRINCIPAL")]
         assignee: Option<Principal>,
+        /// Have the agent `--for` names follow what the deliveries say.
+        /// Without it, it reads them as data. Its owner's to give.
+        #[arg(long, requires = "assignee")]
+        instructions: bool,
         #[arg(long = "label", value_name = "KEY=VALUE")]
         labels: Vec<String>,
         /// How senders sign: standard, github, pagerduty or token.
@@ -93,6 +97,7 @@ pub async fn hook(ctx: &Ctx, cmd: HookCmd) -> Result<()> {
             channel,
             makes,
             assignee,
+            instructions,
             labels,
             scheme,
         } => {
@@ -110,8 +115,22 @@ pub async fn hook(ctx: &Ctx, cmd: HookCmd) -> Result<()> {
                     Scheme::Pagerduty => HookScheme::Pagerduty,
                     Scheme::Token => HookScheme::Token,
                 },
+                instructions,
             };
-            let made = c.hooks().put(&name, &h).await.doing("set the hook")?;
+            let made = match c.hooks().put(&name, &h).await.doing("set the hook")? {
+                HookSet::Created(made) => made,
+                HookSet::Changed(hook) => {
+                    if ctx.out.json {
+                        ctx.out.doc(&json!({ "hook": hook }));
+                    } else {
+                        println!(
+                            "hook {} changed; its URL and secret are as before",
+                            hook.name
+                        );
+                    }
+                    return Ok(());
+                }
+            };
             let url = format!(
                 "{}/v1/hooks/{}/deliver",
                 c.url().as_str().trim_end_matches('/'),

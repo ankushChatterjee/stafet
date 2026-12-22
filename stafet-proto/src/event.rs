@@ -82,7 +82,7 @@ pub enum EventKind {
     /// A channel's own settings changed; the data holds them.
     #[serde(rename = "channel.settings_set")]
     ChannelSettingsSet,
-    /// An agent joined a channel; the data says who and its posters.
+    /// No longer appended: a join is a policy, and `policy.written` says so.
     #[serde(rename = "channel.joined")]
     ChannelJoined,
     /// A policy was written (made or replaced); the data says its version.
@@ -191,6 +191,8 @@ pub enum ClaimEnd {
     Blocked,
     Expired,
     Preempted,
+    /// At a renewal, the policies no longer let the agent take the task.
+    Refused,
 }
 
 /// The data of a `task.*` event: enough that a follower rarely needs a

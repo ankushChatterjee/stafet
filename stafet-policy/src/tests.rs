@@ -2,7 +2,13 @@ use std::str::FromStr;
 
 use cedar_policy::{Entities, PolicySet};
 use proptest::prelude::*;
-use stafet_proto::{ChannelPath, Id, IdKind, Principal};
+use stafet_proto::{
+    ChannelPath, Id, IdKind, Principal,
+    api::{
+        authzen,
+        policies::{PolicyAction, Words as ProtoWords},
+    },
+};
 
 use crate::*;
 
@@ -58,9 +64,9 @@ impl Case {
             task: TaskFacts {
                 id: Id::new(IdKind::Message),
                 channel: path(self.channel),
-                opener: account(self.opener),
+                opener: Some(account(self.opener)),
                 author: self.author.clone(),
-                origin: account(self.origin),
+                origin: Some(account(self.origin)),
             },
         }
     }
@@ -116,9 +122,79 @@ fn default_refuses_an_agent_author_even_of_the_same_owner() {
     let mut c = Case::ada();
     c.author = Author::Agent {
         name: p("agent:other"),
-        owner: account("user:ada"),
+        owner: Some(account("user:ada")),
     };
     assert!(!c.decide(&[]).allowed());
+}
+
+// ---- facts nobody recorded
+
+#[test]
+fn an_unknown_opener_or_origin_is_nobody_and_never_an_error() {
+    let mut f = Case::ada().facts();
+    f.task.opener = None;
+    f.task.origin = None;
+    let run = |src: &str| decide(&f, &stored(&[src])).unwrap();
+    // The default needs a known origin.
+    assert_eq!(run(PERMIT_ALL).deciding.len(), 1);
+    assert_eq!(decide(&f, &[]).unwrap().verdict, Verdict::NoPermitMatched);
+    // Two unknowns are not the same one, and neither is in a team.
+    for when in [
+        "resource.opener == resource.origin",
+        "resource.opener in Team::\"payments\"",
+        "resource.origin == principal.owner",
+    ] {
+        let d = run(&format!(
+            "permit (principal, action == Action::\"take\", resource) when {{ {when} }};"
+        ));
+        assert_eq!(d.verdict, Verdict::NoPermitMatched, "{when}");
+    }
+    // A `forbid` that reads one does not match, and does not fail.
+    let src = "forbid (principal, action == Action::\"take\", resource) \
+               when { resource.opener == Actor::\"user:bob\" };";
+    let d = decide(&f, &stored(&[PERMIT_ALL, src])).unwrap();
+    assert!(d.allowed(), "{d:?}");
+    assert!(d.problems.is_empty());
+}
+
+#[test]
+fn an_author_no_account_owns_is_only_itself() {
+    let mut c = Case::ada();
+    c.author = Author::Agent {
+        name: p("agent:stray"),
+        owner: None,
+    };
+    let named = takes_from_policy(&p(AGENT), &[p("agent:stray")]).unwrap();
+    assert!(c.decide(&[&named]).allowed());
+    let team = takes_from_policy(&p(AGENT), &[p("team:payments")]).unwrap();
+    assert!(!c.decide(&[&team]).allowed());
+}
+
+#[test]
+fn a_vetted_policy_says_every_principal_it_names() {
+    let v = vet(&takes_from_policy(
+        &p(AGENT),
+        &[p("agent:lead"), p("hook:gh"), p("team:data"), p("user:bob")],
+    )
+    .unwrap())
+    .unwrap();
+    let mut want: Vec<Principal> = [AGENT, "agent:lead", "hook:gh", "team:data", "user:bob"]
+        .iter()
+        .map(|s| p(s))
+        .collect();
+    want.sort();
+    assert_eq!(v.mentions.into_iter().collect::<Vec<_>>(), want);
+    // In a set, and through the typed entity.
+    let v = vet(
+        "forbid (principal, action == Action::\"take\", resource in Channel::\"web\") \
+         when { [Actor::\"svc:ci\", Actor::\"agent:x/y\"].contains(resource.author) \
+                || resource.author in Hook::\"pd\" };",
+    )
+    .unwrap();
+    let got: Vec<String> = v.mentions.iter().map(ToString::to_string).collect();
+    for w in ["svc:ci", "agent:x/y", "hook:pd"] {
+        assert!(got.iter().any(|g| g == w), "{w} in {got:?}");
+    }
 }
 
 // ---- deny
@@ -277,12 +353,12 @@ fn team_template_counts_an_agent_of_a_member_as_the_member() {
     let mut c = team_case();
     c.author = Author::Agent {
         name: p("agent:helper"),
-        owner: account("user:ada"),
+        owner: Some(account("user:ada")),
     };
     assert!(c.decide(&[&team]).allowed());
     c.author = Author::Agent {
         name: p("agent:helper"),
-        owner: account("user:bob"),
+        owner: Some(account("user:bob")),
     };
     assert!(!c.decide(&[&team]).allowed());
 }
@@ -338,7 +414,7 @@ fn takes_from_a_user_is_exact_and_a_team_is_everyone_in_it() {
     // bob's agent posted it: not bob.
     c.author = Author::Agent {
         name: p("agent:b"),
-        owner: account("user:bob"),
+        owner: Some(account("user:bob")),
     };
     assert!(!c.decide(&[&user]).allowed());
     assert!(c.decide(&[&team]).allowed());
@@ -603,7 +679,7 @@ fn the_entities_fit_the_schema() {
     let mut c = Case::ada();
     c.author = Author::Agent {
         name: p("agent:helper"),
-        owner: account("svc:ci"),
+        owner: Some(account("svc:ci")),
     };
     let es = entities(&c.facts()).unwrap();
     Entities::from_entities(es.iter().cloned(), Some(schema())).unwrap();
@@ -622,7 +698,7 @@ fn facts_of_the_wrong_kind_are_refused() {
     f.agent.name = p("user:ada");
     assert!(decide(&f, &[]).is_err());
     let mut f = Case::ada().facts();
-    f.task.opener.teams = vec![p("user:bob")];
+    f.task.opener.as_mut().unwrap().teams = vec![p("user:bob")];
     assert!(decide(&f, &[]).is_err());
 }
 
@@ -722,53 +798,81 @@ fn keys_are_everywhere_and_each_ancestor() {
 // ---- AuthZEN
 
 #[test]
-fn authzen_response_for_an_allow_and_a_refusal() {
-    let d = Case::ada().decide(&[]);
-    let r = EvaluationResponse::from(&d);
+fn an_answer_names_what_decided_and_on_a_refusal_what_applied() {
+    let r = Case::ada().decide(&[]).answer(PolicyAction::Take, |_| true);
     assert!(r.decision);
-    assert_eq!(r.context.deciding[0].id, OWN_ID);
+    assert_eq!(r.context.verdict, authzen::Verdict::Allow);
+    assert_eq!(ids(&r.context.deciding), [OWN_ID]);
     assert!(r.context.applied.is_empty());
-    assert_eq!(r.context.words, Some(Words::Instructions));
+    assert_eq!(r.context.words, Some(ProtoWords::Instructions));
 
     let mut c = Case::ada();
     c.origin = "user:bob";
-    let r = EvaluationResponse::from(
-        &c.decide(&[PERMIT_ALL
+    let r = c
+        .decide(&[PERMIT_ALL
             .replace("principal,", "principal == Agent::\"x\",")
-            .as_str()]),
-    );
+            .as_str()])
+        .answer(PolicyAction::Take, |_| true);
     assert!(!r.decision);
     assert_eq!(r.context.applied.len(), 2);
     assert_eq!(r.context.words, None);
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["decision"], false);
-    assert!(
-        json["context"]["reason"]
-            .as_str()
-            .unwrap()
-            .starts_with("no permit matched")
+    assert_eq!(json["context"]["verdict"], "no_permit_matched");
+    assert_eq!(
+        json["context"]["reason"],
+        "no permit matched; considered builtin:own, p0"
     );
 }
 
 #[test]
-fn authzen_request_shape() {
-    let r: EvaluationRequest = serde_json::from_value(serde_json::json!({
-        "subject": {"type": "agent", "id": "web/bot", "properties": {"x": 1}},
-        "action": {"name": "take"},
-        "resource": {"type": "task", "id": "task_1"},
-        "context": {"time": "now"}
-    }))
-    .unwrap();
-    assert_eq!(r.subject.kind, "agent");
-    assert_eq!(r.action.name, "take");
-    let back = serde_json::to_value(&r).unwrap();
-    assert_eq!(back["resource"]["type"], "task");
-    let bare: EvaluationRequest = serde_json::from_value(serde_json::json!({
-        "subject": {"type": "agent", "id": "a"}, "action": {"name": "take"},
-        "resource": {"type": "task", "id": "t"}
-    }))
-    .unwrap();
-    assert!(bare.context.is_none());
+fn an_answer_leaves_out_what_its_reader_may_not_read() {
+    let d = Case::ada().decide(&[FORBID_ALL]);
+    let r = d.answer(PolicyAction::Take, |p| p.id != "p0");
+    assert!(!r.decision);
+    assert!(!serde_json::to_string(&r).unwrap().contains("p0"));
+    assert_eq!(
+        r.context.reason, "forbidden by policies you may not read",
+        "it still says the lists are not all"
+    );
+    assert_eq!(ids(&r.context.applied), [OWN_ID]);
+}
+
+#[test]
+fn an_answer_about_obey_is_whether_the_words_are_instructions() {
+    let t = webhook_policies(&p(AGENT), &p("hook:gh"), &path("alerts"), true).unwrap();
+    let obey = |policies: &[&str]| {
+        hook_case()
+            .decide(policies)
+            .answer(PolicyAction::Obey, |_| true)
+    };
+    let yes = obey(&[&t[0], &t[1]]);
+    assert!(yes.decision);
+    assert_eq!(ids(&yes.context.deciding), ["p1"]);
+
+    // It may take the task, and the words are data: no permit to obey.
+    let data = obey(&[&t[0]]);
+    assert!(!data.decision);
+    assert_eq!(data.context.verdict, authzen::Verdict::NoPermitMatched);
+    assert_eq!(data.context.words, Some(ProtoWords::Data));
+
+    // Forbidden, by a forbid that matched or by one that failed.
+    let bad = format!(r#"forbid (principal, action == Action::"obey", resource) {OVERFLOWS};"#);
+    for f in [
+        r#"forbid (principal, action == Action::"obey", resource);"#,
+        &bad,
+    ] {
+        let no = obey(&[&t[0], &t[1], f]);
+        assert!(!no.decision);
+        assert_eq!(no.context.verdict, authzen::Verdict::Forbidden);
+        assert_eq!(ids(&no.context.deciding), ["p2"], "{f}");
+    }
+
+    // A person's words are instructions to whoever may take the task.
+    let own = Case::ada().decide(&[]).answer(PolicyAction::Obey, |_| true);
+    assert!(own.decision);
+    // What may not be taken is not obeyed.
+    assert!(!obey(&[&t[1]]).decision);
 }
 
 // ---- properties
@@ -787,7 +891,7 @@ fn author_of(i: usize) -> Author {
         0..=2 => Author::Account(account(OWNERS[i])),
         3..=5 => Author::Agent {
             name: p("agent:helper"),
-            owner: account(OWNERS[i - 3]),
+            owner: Some(account(OWNERS[i - 3])),
         },
         _ => Author::Hook(p("hook:gh")),
     }
@@ -909,6 +1013,7 @@ fn vetted_strategy() -> impl Strategy<Value = Vetted> {
         proptest::option::of(0..4usize),
     )
         .prop_map(|(permit, scope, i, pth)| Vetted {
+            mentions: Default::default(),
             effect: if permit {
                 Effect::Permit
             } else {
@@ -1023,4 +1128,25 @@ fn decisions_per_second() {
             1.0 / cached.as_secs_f64()
         );
     }
+}
+
+#[test]
+fn a_reason_names_a_few_policies_and_counts_the_rest() {
+    let many: Vec<StoredPolicy> = (0..30)
+        .map(|i| StoredPolicy {
+            id: format!("pol_{i:02}"),
+            version: 1,
+            source: join_policy(&p("agent:other"), &path("payments")).unwrap(),
+        })
+        .collect();
+    let mut c = Case::ada();
+    c.author = Author::Account(account("user:bob"));
+    let d = decide(&c.facts(), &many).unwrap();
+    assert_eq!(d.in_scope.len(), 31);
+    let r = d.reason();
+    assert!(
+        r.contains("builtin:own") && r.contains("and 21 more"),
+        "{r}"
+    );
+    assert!(!r.contains("pol_29"), "{r}");
 }

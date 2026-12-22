@@ -13,7 +13,7 @@ network.
 
 ## Conformance
 
-`stafet-conformance` checks the promises of 02, 03, 04, 05 and 09
+`stafet-conformance` checks the promises of 02, 03, 04, 05, 09 and 20
 from outside: through `stafet-client`, and raw HTTP where malformed input
 is the point. It needs a URL and an admin credential, nothing else: no
 database, no process of the server's.
@@ -56,7 +56,7 @@ an event or a sweep, is waited for with a deadline, never read once.
 
 ### What it covers
 
-60 scenarios. By area:
+82 scenarios. By area:
 
 | Area | Scenarios |
 | --- | --- |
@@ -69,6 +69,8 @@ an event or a sweep, is waited for with a deadline, never read once.
 | Access | every route without a token is 401; a signed-in stranger gets what the route table says; no method outside the table answers; `/can` |
 | Authorization foundation | a grant of `read`, `post`, `label` or `manage` to an agent is refused with a hint; an agent acts with its owner's rights and never manages (`stafet-server/tests/authz.rs`); a channel's opener and a task's origin are set by the board and a client's `origin` is refused; prefixes cover whole segments |
 | Versions | an agent's digest is `sha256:` and 64 hex digits, the same declaration again is no new version, a changed one is; a rollback copies back as the next version and names it, the history is newest first and only grows, a stranger may not, a version that does not exist is refused; a claim records the version and digest it started with and keeps them when a new one is applied; `dispatch` is refused |
+| Credentials | the four routes of the store answer a stranger 404 or only what is theirs. The rest needs a store: `stafet-server/tests/stored_credentials.rs` (whose a name is, who gets a pass) and `tests/vault.rs`, which runs a real OpenBao (one pass opens one path; a first start cut short; a kill; a new master key). The latter pass without running where `bao` is missing, except under `CI`. `scripts/try-credentials.sh` is the whole flow with a sandboxed runner |
+| Policies | written, versioned, retired and vetted, and who may write what; with none, an agent takes its own owner's tasks only; `takes_from` is one policy that follows the list; a join is one only the agent's owner makes; a `forbid` beats a permit and the refusal names it; a renewal under a new `forbid` is 409 with `ended: refused`; a hook's task is data until its owner says otherwise; a new `instruct` grant and the `join` setting are refused |
 | Hostile input | wrong types, unknown fields, no body, bad JSON and UTF-8, JSON 10,000 levels deep, bad cursors and limits; channel names with capitals, accents, emoji, right-to-left marks, spaces, NUL, empty and long segments; bad idempotency keys; garbage and 64 KB tokens |
 
 The route table (`src/routes.rs`) lists every route with what a caller
@@ -336,6 +338,26 @@ Not shown: more than two copies, a network that delays rather than
 cuts, clock skew between machines (the database clock is the only
 clock, and it was one machine), disk full, and runs over a few minutes.
 
+### After the rework
+
+22 December 2026, on `identity-access-rework`, a release build, seeds 1 to
+5. The agents belong to the account that posts the tasks, which is all they
+need to take them, and the two runners run as that account (`runner init`,
+four slots, a session each) in place of enrolment and `host` grants. The
+workload, the faults and the checks are unchanged. Other programs used two to
+four of the cores throughout.
+
+| Seed | Faults | Completed | Attempts | Stale writes refused | Webhooks got / wanted | F1 to F8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 31 | 240 | 385 | 17 | 404 / 240 | all pass |
+| 2 | 26 | 249 | 377 | 27 | 430 / 249 | all pass |
+| 3 | 29 | 234 | 368 | 15 | 392 / 234 | all pass |
+| 4 | 33 | 228 | 409 | 20 | 389 / 228 | all pass |
+| 5 | 26 | 235 | 392 | 23 | 391 / 235 | all pass |
+
+A passed task now ends `blocked` with a hold, where it was `ready` for the
+channel's person; F1 allows both. The controls were not run again.
+
 ## Load
 
 E3 of the design plan, on one machine: claim latency, throughput, the
@@ -420,6 +442,45 @@ wake-up note under Faults).
 Not shown: separate machines for the server, Postgres and the generator;
 more than two copies; WAN latency; claims filtered by labels; and the
 time a backlog of events takes to drain.
+
+### After the rework
+
+22 December 2026, on `identity-access-rework`, against a build of `main` the
+same day, runs alternated. The whole benchmark, with the cost of policies,
+renewals, a `forbid` under work and the path from webhook to webhook, is
+[E19](../research/stafet-experiments/e19/README.md). `e3_load` now gives the
+agents to the account that posts, so they take its tasks by default with no
+policy written; the rest of the workload is as above.
+
+**Other programs used two to four of the eight cores throughout**, so these
+numbers are not comparable with the tables above: `main` itself finishes
+530 ± 60 of 800 a second today, not 800. Compare the columns.
+
+| | main | new |
+| --- | --- | --- |
+| L1: p99 at 100/s, one copy | 12 ± 3 ms | 15 ± 6 ms |
+| L1: p99 at 100/s, two copies | not run | 32 ± 86 ms |
+| L2: completions at 400/s | 398 ± 1 | 398 ± 4 |
+| at 500/s | 484 ± 24 | 453 ± 16 |
+| at 600/s | 559 ± 64 | 426 ± 42 |
+| at 800/s | 530 ± 60 | 362 ± 33 |
+| at 400/s, two copies | not run | 353 ± 28 |
+| L3: 5,000 claims, Postgres transactions/s | 509 ± 2 | 675 ± 0 |
+| server CPU, memory | 7.4 ± 0.5%, 208 ± 18 MB | 7.6 ± 0.2%, 194 ± 82 MB |
+| L4: p99 | 6 ± 1 ms | 6 ± 1 ms |
+| L6: p99 with the big table, 3 alternated runs | 29 ± 9 ms | 23 ± 6 ms |
+
+- **L1 passes**, one copy and two. **L2**: `main` saturates between 500 and
+  600 a second, new between 400 and 500; past that the new build finishes a
+  quarter to a third less.
+- **L3 fails** on transactions as before, and by more. One run each: 1,000
+  claims 145 a second, 1,000 and 5,000 streams 45 and 182.
+- **L4 passes.** **L5 passes**: about 42,000 writes a run with no refusal,
+  and with the stall 398 answers 429 a run, each with `Retry-After`; no 5xx,
+  0 lost, 0 doubled, recovery within 10 ms.
+- **L6 fails on both builds**: 27 ± 7 ms over the 5 planned runs, against
+  10 ± 1 ms on an empty table. The rework did not cause it. The background
+  load may have; that was not separated.
 
 ## Compared with Vercel's board
 

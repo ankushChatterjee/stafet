@@ -24,21 +24,29 @@ use stafet_kernel::{
     BoxFuture, Caller, Ctx, Error, Feature, Keyring, Migration, Path, Result, Sweep, Write,
 };
 use stafet_proto::{
-    Principal, Resource, Timestamp, Verb,
+    ChannelPath, Id, IdKind, Principal, Timestamp, Verb,
     api::{
         Redacted,
         edges::{self, Hook, HookCreated, HookMakes, HookScheme, PutHook},
+        policies::Words,
     },
 };
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
+use crate::policies::{
+    self,
+    gate::{self, Ask},
+    kept,
+};
+
 pub struct Hooks;
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "hooks, and the deliveries each has seen",
-    sql: "
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "hooks, and the deliveries each has seen",
+        sql: "
 create table hooks (
     name       text primary key,
     channel    text not null,
@@ -61,7 +69,13 @@ create table hook_deliveries (
 );
 create index hook_deliveries_by_age on hook_deliveries (keep_until);
 ",
-}];
+    },
+    Migration {
+        number: 2,
+        name: "whether a hook's agent obeys it",
+        sql: "alter table hooks add column instructions boolean not null default false;",
+    },
+];
 
 impl Feature for Hooks {
     fn name(&self) -> &'static str {
@@ -135,7 +149,7 @@ fn parse<T: serde::de::DeserializeOwned>(s: String) -> Result<T> {
 macro_rules! select {
     ($rest:literal) => {
         concat!(
-            "select name, channel, makes, assignee, labels, scheme, updated_at from hooks ",
+            "select name, channel, makes, assignee, labels, scheme, instructions, updated_at from hooks ",
             $rest
         )
     };
@@ -154,6 +168,7 @@ fn from_row(r: &PgRow) -> Result<Hook> {
             .map_err(bad)?,
         labels: serde_json::from_value(r.get("labels"))?,
         scheme: parse(r.get("scheme"))?,
+        instructions: r.get("instructions"),
         updated_at: Timestamp::new(r.get::<OffsetDateTime, _>("updated_at")),
     })
 }
@@ -184,18 +199,19 @@ async fn put(
     if b.makes == HookMakes::Post && b.assignee.is_some() {
         return Err(Error::invalid("`for` is for hooks that make tasks"));
     }
-    // Each delivery gives the assignee a task, so making the hook is
-    // giving it tasks: docs/04 rule 5.
-    if let Some(a) = b.assignee.as_ref().filter(|a| a.is_agent())
-        && !caller.can(Verb::Instruct, &Resource::agent(a)?)
-    {
+    let agent = b.assignee.as_ref().filter(|a| a.is_named_agent());
+    if b.instructions && agent.is_none() {
         return Err(
-            Error::forbidden(format!("{} may not instruct {a}", caller.principal))
-                .with_hint(format!("{a}'s takes_from decides who may give it tasks")),
+            Error::invalid("`instructions` is for a hook whose `for` names an agent").with_hint(
+                "for others, each agent's owner writes an `obey` permit (docs/20_policies.md)",
+            ),
         );
     }
     let keyring = ctx.keyring()?;
-    let mut tx = ctx.begin_for([&principal], []).await?;
+    let policies = crate::policies::channel();
+    let mut tx = ctx
+        .begin_for(std::iter::once(&principal).chain(agent), [&policies])
+        .await?;
     let before = load(&mut tx, &name).await?;
     if let Some(old) = &before
         && !caller.can_on_channel(Verb::Manage, &old.channel)
@@ -219,15 +235,15 @@ async fn put(
         }
         sqlx::query(
             "update hooks set channel = $2, makes = $3, assignee = $4, labels = $5,
-                 created_by = $6, updated_at = now() where name = $1",
+                 created_by = $6, instructions = $7, updated_at = now() where name = $1",
         )
         .bind(&name)
         .bind(b.channel.as_str())
         .bind(makes)
         .bind(&assignee)
         .bind(&labels)
-        // Whoever last set `for` is whose `instruct` a delivery checks.
         .bind(caller.principal.to_string())
+        .bind(b.instructions)
         .execute(&mut *tx)
         .await?;
         None
@@ -236,8 +252,8 @@ async fn put(
         let secret = new_secret(b.scheme)?;
         sqlx::query(
             "insert into hooks (name, channel, makes, assignee, labels, scheme, key_hash,
-                 secret, created_by)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                 secret, created_by, instructions)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(&name)
         .bind(b.channel.as_str())
@@ -248,10 +264,13 @@ async fn put(
         .bind(key.hash().as_bytes().as_slice())
         .bind(seal(keyring, &name, &secret)?)
         .bind(caller.principal.to_string())
+        .bind(b.instructions)
         .execute(&mut *tx)
         .await?;
         Some((key, secret))
     };
+    let wanted = agent.map(|a| (a, &b.channel, b.instructions));
+    grant_agent(&mut tx, &caller, &principal, wanted).await?;
     let hook = load(&mut tx, &name).await?.ok_or_else(|| missing(&name))?;
     tx.commit().await?;
     // Not kept for a replay: the answer may hold the key and secret.
@@ -266,6 +285,46 @@ async fn put(
         }
         None => (StatusCode::OK, Json(hook)).into_response(),
     })
+}
+
+/// Lets the agent a hook names take what it posts. The hook writes that as
+/// policies when its maker may (the agent's owner, or whoever acts for it);
+/// a maker who may not can still name an agent whose own policies already
+/// take the hook's tasks, and obey them if that is asked.
+async fn grant_agent(
+    tx: &mut stafet_kernel::Tx,
+    caller: &Caller,
+    hook: &Principal,
+    wanted: Option<(&Principal, &ChannelPath, bool)>,
+) -> Result<()> {
+    let owner = match wanted {
+        Some((a, ..)) => crate::directory::owners(tx, std::slice::from_ref(a))
+            .await?
+            .remove(a),
+        None => None,
+    };
+    let wrote = kept::hook(tx, &caller.actor(), hook, wanted, |v| {
+        policies::require_writer(caller)?;
+        policies::check_may_write(caller, v, owner.as_ref())
+    })
+    .await?;
+    let Some((agent, channel, instructions)) = wanted.filter(|_| !wrote) else {
+        return Ok(());
+    };
+    let any = Id::new(IdKind::Message);
+    let ask = Ask::new(any, channel, hook, caller.account());
+    let d = gate::may_take(tx, agent, &ask).await?;
+    if !d.allowed() {
+        return Err(gate::refusal(agent, &d));
+    }
+    if instructions && gate::words(&d) != Words::Instructions {
+        return Err(Error::forbidden(format!(
+            "{} may not have {agent} follow what {hook} says",
+            caller.principal
+        ))
+        .with_hint("the agent's owner sets the hook, or writes an `obey` permit for it (docs/20_policies.md)"));
+    }
+    Ok(())
 }
 
 fn seal(keyring: &Keyring, name: &str, secret: &str) -> Result<String> {
@@ -308,7 +367,8 @@ async fn remove(
     Path(name): Path<String>,
 ) -> Result<Response> {
     let principal = Principal::hook(&name).map_err(|e| Error::invalid(e.to_string()))?;
-    let mut tx = ctx.begin_for([&principal], []).await?;
+    let policies = crate::policies::channel();
+    let mut tx = ctx.begin_for([&principal], [&policies]).await?;
     let h = load(&mut tx, &name).await?.ok_or_else(|| missing(&name))?;
     if !caller.can_on_channel(Verb::Manage, &h.channel) {
         return Err(missing(&name));
@@ -318,7 +378,7 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     // A hook made again under this name starts clean (`access::names`).
-    crate::access::names::release(&mut tx, &principal).await?;
+    crate::access::names::release(&mut tx, &caller.actor(), &principal).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

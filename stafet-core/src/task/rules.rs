@@ -244,16 +244,25 @@ fn claim(
                 by.principal
             )));
         }
-        if !ctx.offered {
-            return Err(Refusal::forbidden(&format!(
-                "{} has no offer for this task that it can see yet",
-                by.principal
-            )));
-        }
     } else if by.principal != t.assignee {
         return Err(Refusal::forbidden(
             "only the assignee claims a task; assign it first",
         ));
+    }
+    if by.principal.is_agent()
+        && let Some(why) = &ctx.refused
+    {
+        return Err(Refusal::forbidden(&format!(
+            "{} may not take this task: {why}",
+            by.principal
+        )));
+    }
+    // After the policies' answer: an agent they refuse never gets an offer.
+    if t.assignee.is_open() && !ctx.offered {
+        return Err(Refusal::forbidden(&format!(
+            "{} has no offer for this task that it can see yet",
+            by.principal
+        )));
     }
     if t.attempts >= t.max_attempts {
         return Err(Refusal::new(
@@ -360,8 +369,36 @@ fn renew(
             text: format!("spent ${:.2} of a ${budget:.2} budget", t.spent_usd),
         });
         push(ev, t, EventKind::TaskBlocked, None, ended);
+        return Ok(());
+    }
+    if let Some(why) = &ctx.refused {
+        lose_claim(t, why, ev);
     }
     Ok(())
+}
+
+/// The agent may no longer have the task it holds. The attempt is not
+/// counted: it did not fail. An open task is ready for whoever else may
+/// take it; one named for the agent has nobody else, and goes back to its
+/// author rather than to the agent again.
+fn lose_claim(t: &mut Task, why: &str, ev: &mut Vec<TaskEvent>) {
+    let Some(agent) = t
+        .holder
+        .as_ref()
+        .map(|h| h.agent.clone())
+        .filter(Principal::is_agent)
+    else {
+        return;
+    };
+    let why = format!("{agent} may no longer take it: {why}");
+    give_back_attempt(t);
+    let ended = end_claim(t, ClaimEnd::Refused);
+    t.state = TaskState::Ready;
+    push(ev, t, EventKind::TaskReleased, Some(why.clone()), ended);
+    if !t.assignee.is_open() {
+        return_to_author(t, &why);
+        push(ev, t, EventKind::TaskReturned, Some(why), None);
+    }
 }
 
 fn complete(

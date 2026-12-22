@@ -9,9 +9,10 @@ is in [reference/design-plan.md](reference/design-plan.md), section 6.
 | Where | What | Module |
 | --- | --- | --- |
 | The board's tokens | 256 random bits, stored as SHA-256 | `token` |
-| Runner and agent keys | ML-DSA-65 (FIPS 204), stored as the 32-byte seed | `mldsa` |
+| Service account and agent keys | ML-DSA-65 (FIPS 204), stored as the 32-byte seed | `mldsa` |
 | What those keys sign | a domain, then fields, newline-joined | `mldsa::Payload` |
 | Secrets at rest | AES-256-GCM per value, its key wrapped by a master key | `envelope`, `keyring` |
+| Passes to the credential store, and what unlocks it | EdDSA (Ed25519) and AES-256-GCM in the store; both keys by HKDF-SHA-256 from the master key | `pass` |
 | ID tokens and workload tokens | JWS verification: RS, PS, ES and EdDSA | `jws` |
 | Webhooks out, and in from senders that use it | Standard Webhooks, HMAC-SHA-256 | `webhook` |
 | Webhooks in from GitHub and PagerDuty | their own HMAC-SHA-256 headers | `webhook` |
@@ -32,16 +33,14 @@ adds nothing. Revoking a token deletes its row.
 
 Tokens are not signed. Only the board checks them, so a signature would
 prove nothing, and an ML-DSA signature would add about 4.4 KB to every
-request. The cost is that a copied token works until it expires. Runner
-tokens last 5 minutes for that reason, and a secret needs a fresh signature
-as well.
+request. The cost is that a copied token works until it expires. An access
+token lasts 15 minutes for that reason.
 
 ## Signatures
 
 ML-DSA-65 is NIST's middle level, about as strong as AES-192. A public key is
 1,952 bytes and a signature 3,309. That is too big for every request, and
-fine for the few requests that need one: logging in with a key, and
-releasing a secret.
+fine for the one request that needs one: logging in with a key.
 
 A key is stored as its seed, `ml-dsa-65.seed.<base64url>`. The seed is all
 FIPS 204 needs to rebuild the key, and the prefix names the algorithm. A
@@ -69,7 +68,7 @@ and the tag. The master key ID is the first 8 bytes of a SHA-256 of the key,
 so a value says which key opens it and the database holds nothing about the
 key itself.
 
-The caller gives a context, the secret's name and version, which is bound
+The caller gives a context, such as the hook's name, which is bound
 into both encryptions as additional data. A row copied over another one
 fails to open. `rewrap` decrypts only the small per-value key and encrypts
 it under the new master key. The values are not touched, so changing the
@@ -79,7 +78,7 @@ The master key file holds one base64url 32-byte key per line, `#` for
 comments. The first line seals; every line opens. To change keys, put a new
 one first, keep the old ones below it, run the rewrap, then drop them.
 `keyring::Keyring` reads the file and shows key IDs only in `Debug`. The
-server reads it at start; without one, secrets, hooks and subscriptions
+server reads it at start; without one, hooks and subscriptions
 answer 409. Only an explicit call (`stafet_kernel::keyring::generate`), or
 `STAFET_DEV`, writes one, with mode 0600; the server warns if others can
 read it. Hook and subscription signing secrets are sealed the same way,
@@ -167,7 +166,7 @@ each signing domain ends in `-v1`. To replace one:
 1. Add the new one beside the old, with a new name or version.
 2. Write the new form. Read both.
 3. Convert what is stored (`stafet keys rewrap` for sealed signing secrets; new keys
-   for runners), or let it expire (tokens).
+   for service accounts and agents), or let it expire (tokens).
 4. Stop reading the old form.
 
 TLS groups and suites are a list in `tls.rs`. Changing them is one line,

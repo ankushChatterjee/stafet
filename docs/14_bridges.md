@@ -21,7 +21,8 @@ protocol version in each request's `_meta`. It also answers `initialize` for
 clients on `2025-11-25` and earlier. Standard output carries only protocol
 messages; logs go to standard error. It exits when standard input closes.
 
-Text from others comes back marked as instructions or data. The tool results
+Text from others comes back marked as instructions or data, as the board's
+policies decide ([20](20_policies.md#instructions-or-data)). The tool results
 say so in words, since a model does not see a field's type. Each message gets
 a header line, `[id in channel by author at time: INSTRUCTIONS]` (or `DATA`,
 or `YOURS`), and every line of its text is quoted with `| `, so a text cannot

@@ -4,12 +4,106 @@
 now about credentials.* A walk-through for newcomers is
 [reference/shared-resources.md](reference/shared-resources.md).
 
-Stafet never writes a secret to the log, a task or a prompt, and since the
-identity rework **the board does not hold secret values at all**. A
-credential lives in the config of the runner that uses it. The board knows
-its *name*, which agents declare, which channels need, which sessions hold,
-and what the runner reports of its use. (Webhook signing secrets are the one
-thing the server still seals: [below](#at-rest).)
+Stafet never writes a secret to the log, a task or a prompt, and **no
+credential's value ever passes through the board**. It lives in one of two
+places:
+
+- [**The store beside the board**](#the-store): OpenBao, which `stafet serve`
+  runs by itself. Set a credential once, from anywhere; every runner that may
+  use it gets the current value at its next attempt.
+- [**A runner's own config**](#credentials-in-the-runners-config), for a value
+  that must not leave one machine. It comes first where both have the name.
+
+The board knows a credential's *name*, whose it is and what it is limited to,
+which agents declare it, which channels need it, and what the runner reports
+of its use. (Webhook signing secrets are the one thing the server itself
+seals: [below](#at-rest).)
+
+## The store
+
+Two things turn it on: the `bao` program on the server's `PATH`
+(`scripts/get-bao.sh DIR` fetches the tested version; the image has it) and
+
+```bash
+export STAFET_VAULT_URL=https://stafet.example.com:7173
+```
+
+which is where people and runners reach it. `serve --dev` needs only the
+program. Then, as any person:
+
+```bash
+stafet credentials set GITHUB_TOKEN --host api.github.com < token
+```
+```bash
+stafet credentials set GITHUB_TOKEN < new-token
+```
+
+The second changes the value and keeps the rest. No runner is edited or
+restarted for either.
+
+### Whose a name is, and who may use it
+
+A name belongs to the account that keeps it, so two people may each have a
+`GITHUB_TOKEN`. An agent gets, for a name it declares or its channel needs:
+
+1. its owner account's own, if there is one;
+2. otherwise the one shared (`--share`) with the agent, its owner, or a team
+   its owner is in;
+3. **nothing, if several of that name are shared with it.** Picking one would
+   let whoever shares next decide which account the agent acts as. Its owner
+   settles it by keeping one of their own.
+
+The rule is `stafet_core::choose_credential`. `stafet credentials list` shows
+which of your agents use which. `--owner svc:ci` keeps one for a service
+account you manage; nobody, an admin included, puts one in another person's
+hands. A credential can be shared only with an agent, service account or team
+that exists, and removing an account or agent ends what it kept and was given,
+so a name made again starts clean. An admin sees all of them and may remove
+any, and still sees no value.
+
+Limits (`--host`, `--method`, `--path`) and `--expose` mean what they do
+[below](#credentials-in-the-runners-config). Only a runner that isolates its
+agents (`isolation: sandbox` or `container`) gets stored credentials: without
+that the agent could take the value from the runner.
+
+### How a value travels
+
+```
+person ── what it is ──> board ── a pass to write ──> person ── value ──> store
+runner ── its live claim ──> board ── a pass to read ──> runner <── value ── store
+```
+
+A **pass** is a token the board signs (EdDSA, 60 seconds) for one credential
+and one thing, read or write. The store checks the signature and opens that one
+path. The board gives a read pass only to the account whose session holds the
+task's live claim, at its current epoch, and only for names the agent declares
+or its channel needs. An attempt token gets none: the agent has it. The runner
+asks at the start of each attempt. If the store does not answer it waits up to
+a minute, then releases the task, which does not count as an attempt.
+
+A value replaced is overwritten, not kept as an old version. A removed one is
+gone from the board at once and from the store within about two minutes, when
+the last pass that could write it has run out.
+
+### How it runs with nothing to look after
+
+- **It is a child of `stafet serve`**, which writes its config, sets it up, and
+  starts it again if it stops. A copy that finds one already answering at its
+  address uses that one.
+- **No database of its own.** It keeps two tables, `openbao_kv_store` and
+  `openbao_ha_locks`, encrypted, in Stafet's database: one backup holds both.
+- **No key of its own.** What unlocks it and what signs passes are both derived
+  from the master key. [Changing the master key](19_operations.md#keep-and-restore)
+  carries it along.
+- **Several copies** each run one. One is active; the others hand it their
+  requests and take over when it goes, in about 15 seconds after a crash.
+- **A first setup cut short** is cleared and started again. This happens only
+  before the store was ever ready (`credential_store` says so) and only while no
+  credential is listed.
+- **Its log and its audit** of every request go to the server's output. Values
+  and tokens in it are hashed.
+
+The code is `stafet-server/src/vault` and `credentials/stored.rs`.
 
 ## Credentials in the runner's config
 
@@ -75,11 +169,13 @@ stops *sooner* than the board would.
 - The agent's declaration lists names in `run.secrets` (names only: an old
   `{name, expose}` entry is read as its name; `agent.yaml` refuses it).
 - At session open the runner states, per agent, the names it holds for that
-  agent (`credentials` in `POST /sessions`). Names only, never values.
+  agent (`credentials` in `POST /sessions`), and whether it takes stored ones
+  (`fetches`). Names only, never values. What the store gives an agent is
+  looked up at each claim, so a credential added later counts at once.
 - The runner **refuses to start** when the current declaration of an agent it
   runs names a credential it cannot fill, and says which.
 - The server enforces the same at claim: a claim through a session skips an
-  agent whose claimed version declares a name the session did not state. A
+  agent whose claimed version declares a name the session cannot fill. A
   claim made by an agent or person for itself (no session) is not checked: no
   runner is there to state anything.
 
@@ -141,7 +237,7 @@ Hook and subscription signing secrets are sealed with a per-value AES-256-GCM
 key wrapped by the master key (`STAFET_MASTER_KEY_FILE`), as in
 [10_cryptography.md](10_cryptography.md). `stafet keys rewrap` changes the
 master key without touching the values. **Lose the master key and those are
-gone.**
+gone**, and so is every credential in [the store](#the-store).
 
 ## Limits
 
@@ -154,4 +250,8 @@ gone.**
   ([16_testing.md](16_testing.md), "Secret theft"). Allow only hosts and paths
   that do not echo credentials.
 - A compromised runner holds what it was given, and can misreport its uses.
+- **A compromised server can read every stored credential**: it holds the
+  master key. Keep one that must survive that in a runner's own config.
+- A value that a person must renew at its source still needs that person, once:
+  the store hands out what it was given and does not make new ones.
 - An `expose: true` credential is in the agent's environment for the attempt.

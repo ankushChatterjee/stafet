@@ -16,7 +16,7 @@ and `keys rewrap`. The code is `stafet-cli`.
 | Agents | `agent init\|check\|apply\|list\|show\|versions\|rollback\|remove` | a folder with `agent.yaml`; a login to apply |
 | Runners | `runner init\|start` (as the account signed in); `session list\|end` | a login |
 | Service accounts | `service-account create\|list\|show\|remove\|login` | an admin to make one; `login` takes an invite a manager made with `invite svc:NAME` |
-| Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `credentials uses` | a login |
+| Access | `grant`, `revoke`, `grants`, `can`, `team`, `trust`, `invite`, `api-key`, `credentials` | a login |
 | Edges | `hook`, `subscription` | a login |
 | Bridges | `helper start`, `mcp`, `acp <harness>` | `helper.yaml`; a login or the run contract |
 | Policies | `policy put\|list\|show\|history\|retire\|team\|takes-from\|allow` ([20](20_policies.md)) | a login |
@@ -102,14 +102,20 @@ becomes the `reason`, and its `data` is kept.
 | 130 | Ctrl-C stopped `tail`, `task wait` or a claim's long-poll |
 
 `task wait` exits 0 for completed and 1 for failed or canceled, after
-printing the task. `can` exits 0 for yes and 1 for no. `serve` and
+printing the task. `can` exits 0 for yes and 1 for no: `can post
+channel:web` is about you; `can take <task> --agent agent:x`, or `can take
+channel:web --agent agent:x [--author P] [--origin P]` for a task not posted
+yet (by you, unless `--author`), is about an agent, and says which policies
+decided or applied. `--json` prints the answer of
+[`POST /can`](09_access.md#post-can). `serve` and
 `runner start` treat Ctrl-C as the normal way to stop and exit 0; a second
 Ctrl-C stops a runner at once.
 
 ## Tokens and secrets
 
-- **Never an argument.** The CLI handles no credential value (those are in
-  the runner's config). An invite comes from `--invite FILE` or `-`; a hook's
+- **Never an argument.** `credentials set` reads the value from stdin, a file
+  (`--from`) or a prompt that does not echo, and sends it to the store, not to
+  the board. An invite comes from `--invite FILE` or `-`; a hook's
   or subscription's secret is shown once. A stray word on the command line is
   refused without being echoed, in case it is a secret.
 - **Never printed**, except by the commands whose purpose is to show a new
@@ -149,13 +155,25 @@ Ctrl-C stops a runner at once.
   `channels` and `channel show\|set` also say who opened the channel (an
   "opened by" column or row, and `opener`, `opened_at` in `--json`; nothing
   for a channel that was there before the board recorded it). `task show`
-  prints a task's `origin` when it has one. `channel set` and `join` need
-  `manage` for a person, and an agent's key or attempt token never has it,
-  so an agent that runs them is refused with 403.
+  prints a task's `origin` when it has one. `channel set` needs `manage`,
+  which an agent's key or attempt token never has, so an agent that runs it
+  is refused with 403.
+- `join CHANNEL AGENT` is run by the agent's owner, who must be able to read
+  the channel, and prints the policy it wrote; an agent is refused.
+  `channel show` lists the agents joined. `channel set --join` is gone and
+  says so. `hook set --instructions` has the agent in `--for` follow the
+  deliveries ([11](11_webhooks.md)). `policy show` says which shorthand
+  keeps a policy.
+- `credentials set NAME [--host H] [--method M] [--path P] [--share WHO]
+  [--expose] [--owner svc:X] [--from FILE]` keeps a credential or replaces its
+  value; the options left out stay as they were. `credentials list` shows
+  whose each is and which of your agents use it, never a value, and
+  `credentials remove NAME` ends one ([07](07_secrets.md#the-store)).
 - `credentials uses [--account A] [--credential N] [--agent P] [--task ID]
   [--limit N]` prints the audit of use, newest first.
 - `serve --check` reads the settings, reaches the database, and counts the
-  stored sealed secrets (hooks, subscriptions) the master key here cannot open. It starts nothing.
+  stored sealed secrets (hooks, subscriptions) the master key here cannot open,
+  and looks for the credential store's program. It starts nothing.
 
 A server whose certificate a private authority signed needs
 `SSL_CERT_FILE=ca.pem`; the error says so ([19](19_operations.md)).

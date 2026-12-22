@@ -74,13 +74,18 @@ async fn read(conn: &mut PgConnection, task: Id, revision: u64) -> Result<Option
     }))
 }
 
-/// Whether `agent` may claim open task `t` now: the gate allows it, and
-/// it has an offer for this revision that is visible, or the task has
-/// had no offers for `degraded_secs`
-/// since it last changed (the ranker is behind or down). In the claim's
-/// transaction.
-pub async fn claimable(conn: &mut PgConnection, t: &Task, agent: &Principal) -> Result<bool> {
-    if !gate::allows(conn, t, agent).await? {
+/// Whether open task `t` is offered to `agent`, whose owner is `owner`,
+/// now: it may read the channel, and has an offer for this revision that is
+/// visible, or the task has had no offers for `degraded_secs` since it last
+/// changed (the ranker is behind or down). Whether the policies let it take
+/// the task is asked apart, of every claim. In the claim's transaction.
+pub async fn claimable(
+    conn: &mut PgConnection,
+    t: &Task,
+    agent: &Principal,
+    owner: &Principal,
+) -> Result<bool> {
+    if !gate::reads(conn, Some(owner), &t.channel).await? {
         return Ok(false);
     }
     let degraded = i64::try_from(timing().degraded_secs).unwrap_or(30);
@@ -263,18 +268,23 @@ pub(super) async fn put_offers(
     // The board checks the gate itself: an order naming anyone else is
     // advice it does not take.
     let mut seen = BTreeSet::new();
-    let mut order = Vec::new();
-    for r in req.order {
-        if seen.insert(r.agent.clone()) && gate::allows(&mut tx, &t, &r.agent).await? {
-            order.push((r.agent, r.score));
-        }
-    }
+    let ranked: Vec<_> = req
+        .order
+        .into_iter()
+        .filter(|r| seen.insert(r.agent.clone()))
+        .collect();
+    let agents: Vec<Principal> = ranked.iter().map(|r| r.agent.clone()).collect();
+    let weighed = gate::weigh(&mut tx, &t, &agents).await?;
+    let order: Vec<(Principal, f64)> = ranked
+        .into_iter()
+        .zip(weighed)
+        .filter(|(_, (_, why))| why.is_none())
+        .map(|(r, _)| (r.agent, r.score))
+        .collect();
     let at = now(&mut tx).await?;
     let other = req.other.filter(|o| o.is_finite()).unwrap_or(0.0);
     let reason = if order.is_empty() {
-        Some(
-            "no agent may take it: none lists its author in takes_from, or all tried it".to_owned(),
-        )
+        Some(gate::why_nobody(&mut tx, &t).await?)
     } else if other >= OTHER_RETURNS {
         Some(format!("{}: no agent here does this ({other:.2})", req.by))
     } else {

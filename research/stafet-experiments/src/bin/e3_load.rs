@@ -3,8 +3,9 @@
 //! with a large table. See docs/16_testing.md, "Load".
 //!
 //! `e3_load --part claims|idle|delay|overload|big [--copies N] [--runs N]
-//! [--waiters N] [--kind claims|streams]`. `STAFET_BIN` picks the binary;
-//! use a release build.
+//! [--waiters N] [--kind claims|streams] [--rates R,R] [--before]`.
+//! `STAFET_BIN` picks the binary; use a release build. `--before` says it is
+//! from before the identity rework, so one harness drives both.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -18,15 +19,11 @@ use std::{
 use futures::StreamExt;
 use serde_json::{Value, json};
 use stafet_experiments::{
-    api::Api,
     arg, arg_or,
-    board::{Board, Options},
+    load::{AGENTS, Setup, load_average, ok, one_rate, setup, teardown, xacts},
     proc::{cpu, usage},
-    run_dir,
     stats::{mean_ci, percentile, show},
 };
-
-const AGENTS: usize = 10;
 
 #[tokio::main]
 async fn main() {
@@ -34,7 +31,7 @@ async fn main() {
     let copies: usize = arg_or("copies", 1);
     let runs: usize = arg_or("runs", 5);
     let out = match part.as_str() {
-        "claims" => claims(copies, runs, arg("rate").map(|r| r.parse().unwrap())).await,
+        "claims" => claims(copies, runs, rates()).await,
         "big" => big(runs).await,
         "idle" => {
             idle(
@@ -58,186 +55,32 @@ async fn main() {
     println!("written  {}", file.display());
 }
 
-struct Setup {
-    board: Board,
-    /// The API key of each agent.
-    agents: Vec<Api>,
-    dir: std::path::PathBuf,
-}
-
-async fn setup(name: &str, copies: usize, env: &[(&str, String)]) -> Setup {
-    let dir = run_dir(name);
-    let board = Board::start(
-        &dir,
-        Options {
-            copies,
-            env,
-            max_connections: 300,
-            through_relay: false,
-        },
-    )
-    .await;
-    let a = &board.admin;
-    ok(a.put("/teams/load", &json!({"members": ["user:exp"]}))
-        .await);
-    let mut agents = vec![];
-    for i in 0..AGENTS {
-        let name = format!("agent:load/a{i}");
-        ok(a.put(
-            &format!("/agents/{name}"),
-            &json!({"owner": "team:load", "card": {"description": "load", "skills": []},
-                    "takes_from": ["team:load"], "limits": {"concurrent": 1000}}),
-        )
-        .await);
-        agents.push(a.with_token(&board.key(&name).await));
-    }
-    Setup { board, agents, dir }
-}
-
-async fn teardown(mut s: Setup) {
-    s.board.stop().await;
-    if std::env::var_os("E3_KEEP").is_some() {
-        eprintln!("kept  {}", s.dir.display());
-        return;
-    }
-    s.board.pg.destroy();
-    let _ = std::fs::remove_dir_all(&s.dir);
-}
-
-fn ok(r: Result<stafet_experiments::api::Answer, String>) {
-    let a = r.expect("a setup request");
-    assert!(a.ok(), "setup: {} {}", a.status, a.body);
-}
-
-/// One rate for `secs`: latencies from post answered to claim answered,
-/// and lifecycles completed.
-struct RateResult {
-    lat: Vec<f64>,
-    completed: u64,
-    posted: u64,
-    errors: u64,
-}
-
-async fn one_rate(s: &Setup, rate: u32, secs: u64, claimers: usize) -> RateResult {
-    let posted_at: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
-    let claimed_at: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
-    let completed = Arc::new(AtomicU64::new(0));
-    let errors = Arc::new(AtomicU64::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut tasks = vec![];
-    for c in 0..claimers {
-        let api = s.agents[c % AGENTS].clone();
-        let (claimed_at, completed, errors, stop) = (
-            claimed_at.clone(),
-            completed.clone(),
-            errors.clone(),
-            stop.clone(),
-        );
-        tasks.push(tokio::spawn(async move {
-            while !stop.load(Ordering::Relaxed) {
-                let r = api.post("/tasks/claim", &json!({"wait": 2})).await;
-                let Ok(r) = r else {
-                    errors.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                };
-                if !r.ok() {
-                    errors.fetch_add(1, Ordering::Relaxed);
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
-                }
-                let Some(id) = r.body["task"]["id"].as_str() else {
-                    continue;
-                };
-                claimed_at
-                    .lock()
-                    .unwrap()
-                    .insert(id.to_owned(), Instant::now());
-                let token = r.body["token"].as_str().unwrap_or("");
-                let done = api
-                    .with_token(token)
-                    .post(&format!("/tasks/{id}/complete"), &json!({"text": "done"}))
-                    .await;
-                if done.is_ok_and(|d| d.ok()) {
-                    completed.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    errors.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }));
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let admin = s.board.admin.clone();
-    let every = Duration::from_secs_f64(1.0 / f64::from(rate));
-    let mut tick = tokio::time::interval(every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
-    let began = Instant::now();
-    let mut n = 0u64;
-    let mut posts = vec![];
-    while began.elapsed() < Duration::from_secs(secs) {
-        tick.tick().await;
-        let (admin, posted_at, errors) = (admin.clone(), posted_at.clone(), errors.clone());
-        let i = n;
-        posts.push(tokio::spawn(async move {
-            let body = json!({"channel": format!("load/c{}", i % 8), "text": format!("t{i}"),
-                              "for": format!("agent:load/a{}", i as usize % AGENTS)});
-            match admin.post("/tasks", &body).await {
-                Ok(a) if a.ok() => {
-                    let at = Instant::now();
-                    if let Some(id) = a.body["id"].as_str() {
-                        posted_at.lock().unwrap().insert(id.to_owned(), at);
-                    }
-                }
-                _ => {
-                    errors.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }));
-        n += 1;
-    }
-    for p in posts {
-        let _ = p.await;
-    }
-    // Let the last ones be claimed, then count what finished in the window.
-    let done_in_window = completed.load(Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    stop.store(true, Ordering::Relaxed);
-    for t in tasks {
-        let _ = t.await;
-    }
-    let posted_at = posted_at.lock().unwrap();
-    let claimed_at = claimed_at.lock().unwrap();
-    let lat = posted_at
-        .iter()
-        .filter_map(|(id, p)| {
-            let c = claimed_at.get(id)?;
-            Some(c.saturating_duration_since(*p).as_secs_f64())
-        })
-        .collect();
-    RateResult {
-        lat,
-        completed: done_in_window,
-        posted: posted_at.len() as u64,
-        errors: errors.load(Ordering::Relaxed),
-    }
-}
-
 const RATES: [u32; 7] = [10, 25, 50, 100, 200, 400, 800];
+
+/// `--rates 100,800`, or the seven.
+fn rates() -> Vec<u32> {
+    arg("rates").map_or(RATES.to_vec(), |r| {
+        r.split(',').map(|r| r.parse().expect("a rate")).collect()
+    })
+}
+
+fn channels() -> Vec<String> {
+    (0..8).map(|c| format!("load/c{c}")).collect()
+}
 
 /// L1, L2 (and L6 with `seed`): each run a fresh board, rates rising until
 /// saturation.
-async fn claims(copies: usize, runs: usize, only: Option<u32>) -> Value {
+async fn claims(copies: usize, runs: usize, rates: Vec<u32>) -> Value {
     let mut by_rate: BTreeMap<u32, Vec<Value>> = BTreeMap::new();
     for run in 0..runs {
         let s = setup(&format!("e3-claims-{copies}-{run}"), copies, &[]).await;
-        let rates: Vec<u32> = only.map_or(RATES.to_vec(), |r| vec![r]);
-        for rate in rates {
-            let r = one_rate(&s, rate, 20, 50).await;
+        for &rate in &rates {
+            let load = load_average();
+            let r = one_rate(&s, &channels(), rate, 20, 50).await;
             let thr = r.completed as f64 / 20.0;
             let p99 = percentile(&r.lat, 99.0);
-            let v = json!({
-                "p50": percentile(&r.lat, 50.0), "p95": percentile(&r.lat, 95.0), "p99": p99,
-                "per_s": thr, "posted": r.posted, "claimed": r.lat.len(), "errors": r.errors,
-            });
+            let mut v = r.json(20);
+            v["load_average"] = json!(load);
             eprintln!("copies {copies} run {run} rate {rate}: {v}");
             by_rate.entry(rate).or_default().push(v);
             if thr < 0.9 * f64::from(rate) || p99 > 2.0 {
@@ -288,7 +131,7 @@ async fn big(runs: usize) -> Value {
             "alter system set log_min_duration_statement = 250",
         );
         let _ = s.board.pg.psql("postgres", "select pg_reload_conf()");
-        let r = one_rate(&s, 50, 20, 50).await;
+        let r = one_rate(&s, &channels(), 50, 20, 50).await;
         let v = json!({"p50": percentile(&r.lat, 50.0), "p95": percentile(&r.lat, 95.0),
                        "p99": percentile(&r.lat, 99.0), "per_s": r.completed as f64 / 20.0,
                        "errors": r.errors});
@@ -368,18 +211,6 @@ async fn seed_old(s: &Setup) {
         )
         .unwrap();
     eprintln!("seeded in {:?}: tasks and events {n}", began.elapsed());
-}
-
-fn xacts(s: &Setup) -> f64 {
-    s.board
-        .pg
-        .psql(
-            "postgres",
-            "select sum(xact_commit + xact_rollback) from pg_stat_database",
-        )
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0)
 }
 
 /// L3: `n` waiting claims or open streams on one copy, for 60 s.

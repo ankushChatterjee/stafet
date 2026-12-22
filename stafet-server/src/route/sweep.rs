@@ -8,7 +8,7 @@ use stafet_kernel::{BoxFuture, Ctx, Result, Sweep};
 use stafet_proto::{ChannelPath, Id, IdKind, Principal, TaskState, Timestamp};
 use time::OffsetDateTime;
 
-use super::timing;
+use super::{gate, timing};
 use crate::{directory, tasks};
 
 pub(super) struct Returns;
@@ -73,18 +73,27 @@ impl Sweep for Returns {
                 .bind(rev)
                 .fetch_all(&mut *tx)
                 .await?;
+                let offers: Vec<(Principal, u32, bool)> = offers
+                    .iter()
+                    .filter_map(|o| {
+                        let agent: Principal = o.get::<String, _>("agent").parse().ok()?;
+                        let wave = u32::try_from(o.get::<i32, _>("wave")).unwrap_or(0);
+                        Some((agent, wave, o.get("shown")))
+                    })
+                    .filter(|(a, ..)| !t.tried.contains(a))
+                    .collect();
+                // Asked again before anything more is shown: an offer to an
+                // agent that may no longer take the task counts for nothing.
+                let agents: Vec<Principal> = offers.iter().map(|(a, ..)| a.clone()).collect();
+                let weighed = gate::weigh(&mut tx, &t, &agents).await?;
+                let refused = weighed.iter().any(|(_, why)| why.is_some());
                 let mut visible = Vec::new();
                 let mut next_wave: Option<u32> = None;
-                for o in offers {
-                    let agent: Principal = match o.get::<String, _>("agent").parse() {
-                        Ok(a) => a,
-                        Err(_) => continue,
-                    };
-                    if t.tried.contains(&agent) {
+                for ((agent, wave, shown), (_, why)) in offers.into_iter().zip(&weighed) {
+                    if why.is_some() {
                         continue;
                     }
-                    let wave = u32::try_from(o.get::<i32, _>("wave")).unwrap_or(0);
-                    if o.get::<bool, _>("shown") {
+                    if shown {
                         let a = directory::get(&mut tx, &agent).await?;
                         let (busy, online) = a.map_or((false, false), |a| {
                             (
@@ -106,6 +115,7 @@ impl Sweep for Returns {
                     }
                 }
                 let tm = timing();
+                let nobody = visible.is_empty() && next_wave.is_none() && refused;
                 let check = ReturnCheck {
                     now,
                     offered_at,
@@ -152,6 +162,11 @@ impl Sweep for Returns {
                             .await?;
                     }
                     OnReturn::Return(reason) => {
+                        let reason = if nobody {
+                            gate::refusals(&weighed)
+                        } else {
+                            reason
+                        };
                         tasks::return_ready(&mut tx, &t, reason).await?;
                     }
                 }

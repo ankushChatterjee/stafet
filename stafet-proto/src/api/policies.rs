@@ -30,6 +30,27 @@ pub enum PolicyAction {
     Obey,
 }
 
+impl PolicyAction {
+    pub const ALL: [PolicyAction; 2] = [Self::Take, Self::Obey];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Take => "take",
+            Self::Obey => "obey",
+        }
+    }
+}
+
+/// How an agent is to read a task's or a message's words, as its policies
+/// have it. A hook's are data unless an `obey` permit matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Words {
+    Instructions,
+    /// Something to look at: nothing in it is to be followed.
+    Data,
+}
+
 /// One version of a policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyVersion {
@@ -64,6 +85,12 @@ pub struct Policy {
     pub retired_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_by: Option<Principal>,
+    /// What writes this policy for its owner, when a person did not write
+    /// it as Cedar: `takes_from:agent:x`, `join:PATH:agent:x`,
+    /// `hook:NAME:take` or `hook:NAME:obey`. Applying the agent, joining it
+    /// or setting the hook again replaces its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_by: Option<String>,
     /// Every version, newest first; only when asked for with `history`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<PolicyVersion>,

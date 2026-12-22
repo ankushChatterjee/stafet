@@ -18,7 +18,11 @@ use stafet_proto::{
 use time::OffsetDateTime;
 
 use super::{require_ranker, timing};
-use crate::{directory, log, tasks};
+use crate::{
+    directory, log,
+    policies::gate::{self, Ask, Gate},
+    tasks,
+};
 
 /// Most unread routine items a feed keeps. A new one past it drops the
 /// lowest scored; urgent items do not count and are never dropped.
@@ -270,12 +274,29 @@ async fn offers(conn: &mut PgConnection, agent: &Principal) -> Result<Vec<FeedIt
     .bind(PAGE)
     .fetch_all(&mut *conn)
     .await?;
+    let ids = rows
+        .iter()
+        .map(|r| Id::from_uuid(IdKind::Message, r.get("id")))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| Error::internal(e.to_string()))?;
+    let mut found = tasks::load_all(conn, &ids).await?;
+    let asks: Vec<Ask<'_>> = found.values().map(Ask::task).collect();
+    // Asked again as it is shown: what an agent may take can have changed
+    // since the offer was written, and a task may name one that never could.
+    let gate = Gate::load(conn, [agent], &asks).await?;
+    let mut words = HashMap::new();
+    for t in found.values() {
+        let d = gate.ask(agent, &Ask::task(t))?;
+        if d.allowed() {
+            words.insert(t.id, gate::words(&d));
+        }
+    }
     let mut out = Vec::new();
-    for r in rows {
-        let id = Id::from_uuid(IdKind::Message, r.get("id"))
-            .map_err(|e| Error::internal(e.to_string()))?;
-        let (Some(t), Some(m)) = (tasks::load(conn, id).await?, log::message(conn, id).await?)
-        else {
+    for (r, id) in rows.iter().zip(ids) {
+        let Some(words) = words.get(&id).copied() else {
+            continue;
+        };
+        let (Some(t), Some(m)) = (found.remove(&id), log::message(conn, id).await?) else {
             continue;
         };
         out.push(FeedItem {
@@ -300,6 +321,7 @@ async fn offers(conn: &mut PgConnection, agent: &Principal) -> Result<Vec<FeedIt
             about: None,
             about_owner: None,
             assigns: true,
+            words: Some(words),
             task: Some(Box::new(t)),
         });
     }
@@ -375,6 +397,7 @@ fn stored_item(r: &sqlx::postgres::PgRow, channel: ChannelPath) -> Result<FeedIt
             .map_err(|e| Error::internal(e.to_string()))?,
         about_owner: None,
         assigns: true,
+        words: None,
         task: None,
     })
 }
@@ -382,28 +405,26 @@ fn stored_item(r: &sqlx::postgres::PgRow, channel: ChannelPath) -> Result<FeedIt
 /// Fills what the agent needs to weigh an item: whether its author gives
 /// it work, and who made the task the item is about.
 async fn weigh(conn: &mut PgConnection, agent: &Principal, items: &mut [FeedItem]) -> Result<()> {
-    let target = Resource::agent(agent)?;
-    let mut assigns: HashMap<Principal, bool> = HashMap::new();
-    let mut owners: HashMap<Id, Option<Principal>> = HashMap::new();
-    for i in items.iter_mut() {
-        let a = match assigns.get(&i.author) {
-            Some(a) => *a,
-            None => {
-                let a = Policy::load_own(conn, &i.author)
-                    .await?
-                    .can(Verb::Instruct, &target)
-                    .allowed;
-                assigns.insert(i.author.clone(), a);
-                a
-            }
-        };
-        i.assigns = a;
-        if let Some(t) = i.about {
-            if let std::collections::hash_map::Entry::Vacant(e) = owners.entry(t) {
-                e.insert(tasks::load(conn, t).await?.map(|t| t.owner));
-            }
-            i.about_owner = owners[&t].clone().filter(|o| o != agent);
+    let ids: Vec<Id> = items
+        .iter()
+        .flat_map(|i| i.about.into_iter().chain([i.item]))
+        .collect();
+    let tasks = tasks::load_all(conn, &ids).await?;
+    fn ask<'a>(i: &'a FeedItem, tasks: &'a HashMap<Id, Task>) -> Ask<'a> {
+        match tasks.get(&i.item) {
+            Some(t) => Ask::task(t),
+            None => Ask::message(i.item, &i.channel, &i.author),
         }
+    }
+    let asks: Vec<Ask<'_>> = items.iter().map(|i| ask(i, &tasks)).collect();
+    let gate = Gate::load(conn, [agent], &asks).await?;
+    for i in items.iter_mut() {
+        i.assigns = gate.trusted(agent, &ask(i, &tasks))? == Some(true);
+        i.about_owner = i
+            .about
+            .and_then(|t| tasks.get(&t))
+            .map(|t| t.owner.clone())
+            .filter(|o| o != agent);
     }
     Ok(())
 }

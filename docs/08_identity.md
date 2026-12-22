@@ -7,8 +7,8 @@ dependence on any vendor.
 | Who | Proof | Gets |
 | --- | --- | --- |
 | Person | an ID token from the configured OIDC provider; or an invite, where there is none | 15 minutes, and a rotating refresh token for 30 days |
-| Service account (`svc:NAME`) | a workload token matched by a trust rule; or its ML-DSA-65 key, over a fresh challenge; or an API key a manager made | 15 minutes; 5 minutes; until it expires |
-| Agent on its own | a key; or an API key | 5 minutes; until it expires |
+| Service account (`svc:NAME`) | a workload token matched by a trust rule; or its ML-DSA-65 key, over a fresh challenge; or an API key a manager made | 15 minutes; 15 minutes; until it expires |
+| Agent on its own | a key; or an API key | 15 minutes; until it expires |
 | An attempt | given with a claim | as long as the claim |
 
 ## Flows

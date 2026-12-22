@@ -1,6 +1,6 @@
 import type { Stafet } from './client.js';
 import { seg } from './client.js';
-import type { Agent, FailKind, HoldKind, Message, Task } from './types.js';
+import type { Agent, FailKind, HoldKind, Message, Task, Words } from './types.js';
 
 /** What a renewal may say. `harness` and `model` are what runs the attempt now. */
 export interface Renewal {
@@ -103,7 +103,9 @@ export class Claim extends TaskRef {
   spentUsd: number | undefined;
   progress: string | undefined;
 
-  constructor(client: Stafet, readonly task: Task, token: string | undefined, readonly agent: Agent | undefined) {
+  constructor(client: Stafet, readonly task: Task, token: string | undefined, readonly agent: Agent | undefined,
+    /** Whether the task's text tells the agent what to do, or is only something to read. */
+    readonly words?: Words) {
     super(client, task.id, token, task.channel);
   }
 

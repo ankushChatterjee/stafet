@@ -49,13 +49,15 @@ async fn a_grant_to_an_agent_or_a_hook_is_refused_with_a_way_forward() {
             );
         }
     }
-    // `instruct` is untouched in this stage.
-    assert_eq!(
-        grant(&admin, "agent:fixer", "instruct", "agent:other")
-            .await
-            .0,
-        200
-    );
+    // `instruct` gives nothing any more, to anyone.
+    for who in ["agent:fixer", "user:ada", "team:web"] {
+        let (status, body) = grant(&admin, who, "instruct", "agent:other").await;
+        assert_eq!(status, 400, "{who}: {body}");
+        assert!(
+            body["error"]["hint"].as_str().unwrap().contains("policy"),
+            "{body}"
+        );
+    }
     // The board's own helpers keep grants of their own for read and post.
     assert_eq!(
         grant(&admin, "agent:sender", "read", "channel:*").await.0,
@@ -72,7 +74,7 @@ async fn a_grant_to_an_agent_or_a_hook_is_refused_with_a_way_forward() {
     // The refusal wrote nothing.
     let n: i64 = sqlx::query_scalar(
         "select count(*) from grants where principal in ('agent:fixer', 'hook:gh')
-           and verb <> 'instruct'",
+           or verb = 'instruct'",
     )
     .fetch_one(s.ctx().pool())
     .await

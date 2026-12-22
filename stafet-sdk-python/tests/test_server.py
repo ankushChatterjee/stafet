@@ -165,6 +165,7 @@ class Tasks(unittest.TestCase):
         self.assertIsNotNone(claim)
         self.assertLess(time.monotonic() - t0, 3, "woken by the new task, not by timeout")
         self.assertEqual(claim.task["state"], "claimed")
+        self.assertEqual(claim.words, "instructions")
         self.assertTrue(claim.renew(spent_usd=0.5, model="m-2")["lease_until"])
         claim.reply("step one")
         self.assertEqual([m["text"] for m in srv.admin.thread(claim.id)][1:], ["step one"])

@@ -7,10 +7,10 @@ use stafet_proto::Verb;
 use stafet_testkit::TestServer;
 use support::TestKey;
 
-/// docs/04 rule 5: `instruct` is checked when the assignee is set, against
-/// whoever sets it. A hook that makes tasks sets one on every delivery.
+/// docs/04 rule 5: whether the agent takes the task is asked when the
+/// assignee is set. A hook that makes tasks sets one on every delivery.
 #[tokio::test]
-async fn a_hook_cannot_give_tasks_to_an_agent_its_maker_may_not_instruct() {
+async fn a_hook_cannot_give_tasks_to_an_agent_that_does_not_take_them() {
     let (s, _k) = support::with_keyring().await;
     let admin = s.admin().await;
     let r = admin
@@ -41,7 +41,7 @@ async fn a_hook_cannot_give_tasks_to_an_agent_its_maker_may_not_instruct() {
         .await;
     assert_ne!(
         r.status, 201,
-        "a hook for an agent mallory may not instruct was made"
+        "a hook for an agent that does not take mallory's tasks was made"
     );
 }
 
@@ -130,11 +130,11 @@ async fn racing_redemptions_of_one_invite_register_one_key() {
     );
 }
 
-/// docs/04 rule 5 again: `to: "person"` needs no `instruct` because it is a
-/// person. A channel manager who names an agent as the channel's person
-/// gets tasks to it through the start clock, without `instruct`.
+/// docs/04 rule 5 again: no policy is asked about `to: "person"` because it
+/// is a person. A channel manager who names an agent as the channel's person
+/// gets tasks to it through the start clock, unasked.
 #[tokio::test]
-async fn a_channels_person_is_a_person_not_a_way_round_instruct() {
+async fn a_channels_person_is_a_person_not_a_way_round_the_policies() {
     let s = TestServer::start().await;
     let admin = s.admin().await;
     let r = admin
@@ -173,7 +173,7 @@ async fn a_channels_person_is_a_person_not_a_way_round_instruct() {
         assert_ne!(
             a,
             json!("agent:deployer"),
-            "mallory's task reached an agent she may not instruct"
+            "mallory's task reached an agent that does not take it"
         );
     }
 }
@@ -182,14 +182,17 @@ fn card(owner: &str) -> serde_json::Value {
     json!({"owner": owner, "card": {"description": "x"}})
 }
 
-/// A hook keeps making tasks after its maker may no longer instruct the
-/// agent; such a delivery is open to offers instead, and is not lost.
+/// A hook keeps making tasks after its agent no longer takes them; such a
+/// delivery is open to offers instead, and is not lost.
 #[tokio::test]
-async fn a_delivery_after_the_maker_lost_instruct_is_open() {
+async fn a_delivery_the_agent_no_longer_takes_is_open() {
     let (s, _k) = support::with_keyring().await;
     s.grant("user:ada", Verb::Manage, "channel:alerts").await;
-    s.grant("user:ada", Verb::Instruct, "agent:triage").await;
     let ada = s.caller("user:ada").await;
+    assert_eq!(
+        ada.put("/agents/triage", &card("user:ada")).await.status,
+        200
+    );
     let r = ada
         .put(
             "/hooks/pd",
@@ -217,10 +220,14 @@ async fn a_delivery_after_the_maker_lost_instruct_is_open() {
     assert_eq!(first.status, 201, "{:?}", first.body);
     let t = admin.get(&format!("/tasks/{}", assignee(&first))).await;
     assert_eq!(t.body["assignee"], json!("agent:triage"));
-    let r = admin
+    // The hook wrote one policy, and her agent's owner retires it.
+    let all = ada.get("/policies").await.body;
+    let kept = &all["policies"][0];
+    assert_eq!(kept["kept_by"], "hook:pd:take", "{all}");
+    let r = ada
         .delete(
-            "/grants",
-            &json!({"principal": "user:ada", "verb": "instruct", "resource": "agent:triage"}),
+            &format!("/policies/{}", kept["id"].as_str().unwrap()),
+            &json!({}),
         )
         .await;
     assert_eq!(r.status, 200, "{:?}", r.body);
@@ -245,9 +252,14 @@ async fn names_in_use_and_the_helpers_need_an_admin() {
             .status,
         200
     );
-    // A grant names it, though nobody registered it.
-    s.grant("agent:deploy", Verb::Instruct, "agent:victim")
+    // A policy names it, though nobody registered it.
+    let r = admin
+        .put(
+            "/agents/victim",
+            &json!({"owner": "user:admin", "card": {"description": "x"}, "takes_from": ["agent:deploy"]}),
+        )
         .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
     let r = mallory.put("/agents/deploy", &card("user:mallory")).await;
     assert_eq!(r.status, 403, "{:?}", r.body);
     assert!(
@@ -338,9 +350,22 @@ async fn removing_an_agent_ends_what_was_given_to_it() {
     .execute(s.ctx().pool())
     .await
     .unwrap();
-    s.grant("agent:bot", Verb::Instruct, "agent:other").await;
-    s.grant("user:ada", Verb::Instruct, "agent:bot").await;
     let admin = s.admin().await;
+    // Another agent takes from it, among others, and it was
+    // joined somewhere.
+    let r = admin
+        .put(
+            "/agents/other",
+            &json!({"owner": "user:admin", "card": {"description": "x"},
+                    "takes_from": ["agent:bot", "user:cy"]}),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    s.grant("user:ada", Verb::Read, "channel:web").await;
+    let r = ada
+        .post("/channels/web/join", &json!({"agent": "agent:bot"}))
+        .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
     admin
         .put("/teams/ops", &json!({"members": ["agent:bot", "user:ada"]}))
         .await;
@@ -354,6 +379,18 @@ async fn removing_an_agent_ends_what_was_given_to_it() {
     .await
     .unwrap();
     assert_eq!(left, 0);
+    let live = admin.get("/policies").await.body;
+    let live: Vec<&str> = live["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert!(
+        live[0].contains("cy") && !live[0].contains("bot"),
+        "{live:?}"
+    );
     let mallory = s.caller("user:mallory").await;
     assert_eq!(
         mallory
@@ -387,4 +424,27 @@ async fn a_claim_that_commits_during_a_registration_is_seen() {
     };
     let (r, ()) = tokio::join!(reg, hold);
     assert_eq!(r.status, 403, "{:?}", r.body);
+}
+
+/// A `forbid` about a removed agent is not dropped with it, so the name is
+/// not free: registered again by just anyone, it would escape the forbid.
+#[tokio::test]
+async fn a_forbid_outlives_the_agent_and_keeps_its_name() {
+    let s = TestServer::start().await;
+    let ada = s.caller("user:ada").await;
+    let admin = s.admin().await;
+    assert_eq!(ada.put("/agents/bot", &card("user:ada")).await.status, 200);
+    let r = admin
+        .post(
+            "/policies",
+            &json!({"source": "forbid (principal == Agent::\"bot\", action == Action::\"take\", resource);"}),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    assert_eq!(ada.delete("/agents/bot", &json!({})).await.status, 200);
+    let p = admin
+        .get(&format!("/policies/{}", r.body["id"].as_str().unwrap()))
+        .await;
+    assert!(p.body["retired_at"].is_null(), "{:?}", p.body);
+    assert_eq!(ada.put("/agents/bot", &card("user:ada")).await.status, 403);
 }

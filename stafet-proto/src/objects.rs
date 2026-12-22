@@ -28,8 +28,8 @@ pub struct Message {
     #[serde(default)]
     pub labels: Labels,
     pub at: Timestamp,
-    /// Whether the author may instruct the reading agent. `None` when the
-    /// reader is not an agent.
+    /// Whether the words are instructions to the reading agent, as its
+    /// policies have it, or data. `None` when the reader is not an agent.
     pub trusted: Option<bool>,
     /// The task, on a root that is one.
     pub task: Option<Box<Task>>,

@@ -6,7 +6,7 @@
         ▼                                 ▼
  stafet serve: any number of identical copies ──── poll every 200 ms ───┐
    features on a kernel: log, tasks, route, directory, sessions,        │
-   access, identity, credentials, hooks, files, subscriptions           │
+   access, identity, credentials, hooks, files, subscriptions, policies │
         │ one transaction per change                                    │
         ▼                                                               │
  Postgres: the only state ◀─────────────────────────────────────────────┘
@@ -16,11 +16,13 @@
 
 Five rules, and what enforces each:
 
-1. **The server runs nothing and calls nothing.** One exception: it fetches
-   the public keys of the identity providers you configure.
+1. **The server runs no work and calls nothing outside.** Two exceptions: it
+   fetches the public keys of the identity providers you configure, and it runs
+   the credential store beside itself ([07](07_secrets.md#the-store)).
 2. **No private doors.** Client crates cannot depend on server crates.
 3. **Stafet never writes a secret to the log, a task or a prompt**, and the
-   server holds no credential an agent uses: those live in a runner's config ([07](07_secrets.md)).
+   value of a credential never passes through the board: it goes between a
+   person or a runner and the store, or stays in a runner's config ([07](07_secrets.md)).
 4. **The thread is the memory.** An attempt starts fresh.
 5. **One binary.**
 
@@ -108,8 +110,9 @@ fires. See [05_clocks.md](05_clocks.md).
 
 **Auth.** A bearer token becomes a `Caller { principal, via, attempt }`,
 with its grants and teams loaded in the same query. One function decides
-everything: `caller.can(verb, &resource)`, on `stafet_core::decide`. See
-[09_access.md](09_access.md).
+these: `caller.can(verb, &resource)`, on `stafet_core::decide`. See
+[09_access.md](09_access.md). Which agent may take which task is a separate
+decision, by policies ([20_policies.md](20_policies.md)).
 
 **Idempotency.** A write with an `Idempotency-Key` stores its answer in the
 same transaction. A repeat gets that answer back; a concurrent repeat waits

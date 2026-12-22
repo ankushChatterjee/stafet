@@ -192,6 +192,10 @@ pub struct OpenSession {
     /// whose needs they cover.
     #[serde(default)]
     pub credentials: BTreeMap<Principal, Vec<String>>,
+    /// The runner can also fetch what the credential store holds for its
+    /// agents: it keeps them away from its own memory and files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fetches: bool,
 }
 
 /// A runner's session: who runs it, and whether it is still seen. It is

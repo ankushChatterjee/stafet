@@ -286,7 +286,7 @@ async fn assign_rules(w: World) -> Check {
             .assign(&t.id, &to(&mute.principal))
             .await,
         ErrorCode::Forbidden,
-        "assigning to an agent it may not instruct",
+        "assigning to an agent that does not take its tasks",
     )?;
     refused(
         boss.client
@@ -688,7 +688,7 @@ pub(super) fn all() -> Vec<Scenario> {
         ),
         Scenario::new(
             "assign_rules",
-            "docs/04 rules 3 and 5: assign needs instruct; to person; ends a live claim and gives back its attempt",
+            "docs/04 rules 3 and 5: assign needs an agent that may take the task; to person; ends a live claim and gives back its attempt",
             &[],
             assign_rules,
         ),

@@ -438,6 +438,79 @@ fn budget_overrun_blocks_on_renewal() {
     assert!((over.spent_usd - 1.5).abs() < 1e-9);
 }
 
+fn refused(c: Ctx) -> Ctx {
+    Ctx {
+        refused: Some("forbidden by pol_x".into()),
+        ..c
+    }
+}
+
+const RENEW: Command = Command::Renew {
+    spent_usd: None,
+    harness: None,
+    model: None,
+};
+
+#[test]
+fn a_renewal_the_policies_refuse_ends_the_claim() {
+    // Named for the agent: nobody else can take it, so its author decides.
+    let t = claimed("agent:web/fixer");
+    let by = refused(ctx(t0(), actor("agent:web/fixer", Some(1), false)));
+    let tr = apply(&t, RENEW, &by).unwrap();
+    let why = "agent:web/fixer may no longer take it: forbidden by pol_x";
+    assert_eq!(tr.task.state, TaskState::Blocked);
+    let hold = tr.task.hold.as_ref().unwrap();
+    assert_eq!((hold.kind, hold.text.as_str()), (HoldKind::Returned, why));
+    assert_eq!((tr.task.attempts, &tr.task.holder), (0, &None));
+    let kinds: Vec<_> = tr.events.iter().map(|e| (e.kind, e.data.ended)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (EventKind::TaskReleased, Some(ClaimEnd::Refused)),
+            (EventKind::TaskReturned, None)
+        ]
+    );
+    assert_eq!(tr.events[0].data.reason.as_deref(), Some(why));
+
+    // Open: ready for whoever else may take it.
+    let mut c = ctx(t0(), actor("agent:web/fixer", None, false));
+    c.offered = true;
+    let open = apply(&new_task("agent:open"), Command::Claim { ran: None }, &c)
+        .unwrap()
+        .task;
+    let tr = apply(&open, RENEW, &by).unwrap();
+    assert_eq!((tr.task.state, tr.task.attempts), (TaskState::Ready, 0));
+    assert!(tr.task.tried.is_empty());
+    assert_eq!(tr.events.len(), 1);
+}
+
+#[test]
+fn an_agent_the_policies_refuse_claims_nothing_even_named() {
+    let c = refused(ctx(t0(), actor("agent:web/fixer", None, false)));
+    let r = apply(
+        &new_task("agent:web/fixer"),
+        Command::Claim { ran: None },
+        &c,
+    )
+    .unwrap_err();
+    assert_eq!(r.code, ErrorCode::Forbidden);
+    assert!(r.message.contains("forbidden by pol_x"), "{}", r.message);
+}
+
+#[test]
+fn a_task_for_an_agent_that_may_not_take_it_goes_back_saying_why() {
+    let t = new_task("agent:web/fixer");
+    let later = t0().plus_secs(120);
+    // Busy as well: waiting for it to be free would not help.
+    let mut c = refused(ctx(later, None));
+    c.agent = Some(agent_ctx(1, 1));
+    let t = fire(&t, DueKind::Start, &c).unwrap().task;
+    assert_eq!(
+        t.hold.unwrap().text,
+        "agent:web/fixer may not take it: forbidden by pol_x"
+    );
+}
+
 #[test]
 fn needs_wait_then_ready_through_the_clock() {
     let mut c = ctx(t0(), actor("user:ada", None, true));

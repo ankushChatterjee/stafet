@@ -37,11 +37,23 @@ task to its author if nobody claims it.** The design, and why, is
 An agent may be offered, or claim, an open task when all hold:
 
 1. it is a registered agent, not `agent:open`, and not in `tried`;
-2. it may `read` the task's channel;
-3. the task's author may `instruct` it, which its `takes_from` grants.
+2. the policies let it take the task ([20](20_policies.md)): with none
+   written, only one its own owner account posted and started;
+3. its owner may `read` the task's channel.
 
-The board checks the gate when the ranker writes offers and again at the
-claim. A ranker cannot offer what the gate refuses.
+**Finding them.** Cedar cannot be asked who may take a task, so the board
+finds those worth asking and asks about each. They are the agents that the
+`permit`s in scope name (as an agent, by its owner, or by its owner's team),
+and, for the default, the agents of the task's author when the author also
+started the task. One read of the policy index and one of the directory.
+
+The board asks when the ranker reads the candidates, when it writes offers,
+when the feed shows an offer, at the claim and at each renewal, and when the
+return clock is due. A ranker cannot offer what the gate refuses, and an
+offer to an agent that may no longer take the task is not shown and holds
+nothing up. When nobody may take a task it goes back to its author with
+what the policies said of each agent asked (at most five), or, when no
+policy names one, with the policies that were considered.
 
 ## The ranker
 
@@ -207,15 +219,18 @@ for offers). What the budget cannot cover now, rules rank.
 `takes_from`, `wants`, limits, how it runs and where it came from. The name
 is the whole principal (`agent:web/fixer`) or the part after `agent:`.
 
-- **Who may.** Whoever has `manage` on the agent may change anything. Else
-  the caller is the owner or a member of it, and of the new owner too when
-  that changes, so nobody takes an agent over by naming themselves its
-  owner. An attempt token may not. `agent:stafet` is the server's own name;
-  `agent:open`, `agent:ranker` and `agent:sender` are reserved.
-- **`takes_from` becomes grants.** Each principal in it gets `instruct` on
-  the agent, written as by `directory`, which is no principal. A later
-  declaration removes the ones it wrote that it no longer names. A grant
-  written by hand is never touched, even when it says the same.
+- **Who may.** The caller is the owner account, or manages it (a `svc:`); if
+  the agent exists, the same of its current owner too (or is in the team that
+  still owns it), so nobody takes an agent over by naming themselves its
+  owner ([09](09_access.md#names) says who may take a new name). An attempt
+  token may not. `agent:stafet` is the server's own name; `agent:open`,
+  `agent:ranker` and `agent:sender` are reserved.
+- **`takes_from` becomes one policy** of the owner's, kept under the key
+  `takes_from:agent:NAME` ([20](20_policies.md#shorthands)). Another list
+  is that policy's next version, an empty one retires it, and applying the
+  same declaration again writes it back if it was retired by hand. Policies
+  written by hand are never touched. `everyone` is refused: join the agent
+  to a channel instead.
 - **`wants`** is a list of `{channel?, labels}`: all labels must match (a
   trailing `*` is a prefix), and the channel covers the post's. Rules rank
   by it; the scorer puts its matches first when it must cut candidates.
@@ -268,9 +283,8 @@ declaration's canonical form in lowercase hex; hashing is `stafet-crypto`'s.
   declaration it started with to its end, whatever is applied meanwhile
   ([13](13_runner.md#the-session)).
 
-`stafet_core::may_claim(account, owner, managed)` decides a session's claim:
-the session's account is the agent's owner, or manages it (`manage` on the
-owning `svc:`). An agent whose owner is a team (made before the identity
+`stafet_core::may_claim(account, owner)` decides a session's claim: the
+session's account is the agent's owner. An agent whose owner is a team (made before the identity
 rework) can be claimed by no session until an account applies it again.
 `run.runs_on.pool` is unused since the identity rework and refused when
 written.

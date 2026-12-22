@@ -26,4 +26,6 @@ jobs:
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
             sudo apt-get install -y postgresql-17
           fi
+      - name: OpenBao
+        run: scripts/get-bao.sh "$RUNNER_TEMP/bao" && echo "$RUNNER_TEMP/bao" >> "$GITHUB_PATH"
       - run: scripts/check.sh

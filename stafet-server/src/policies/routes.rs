@@ -1,9 +1,12 @@
 //! `/policies`: people and service accounts write them, under
 //! [`stafet_policy::may_write`]; whoever may see one reads it.
 
+use std::collections::HashSet;
+
 use axum::{Json, extract::State, http::StatusCode, response::Response};
+use sqlx::PgConnection;
 use stafet_kernel::{Caller, Ctx, Error, Idempotency, Path, Query, Result, Tx, Write};
-use stafet_policy::{PrincipalScope, Vetted, Writer, may_write, vet};
+use stafet_policy::{PolicyRef, PrincipalScope, Vetted, Writer, may_write, vet};
 use stafet_proto::{
     ErrorCode, Id, IdKind, Principal, PrincipalKind, Resource, Verb,
     api::{
@@ -12,13 +15,13 @@ use stafet_proto::{
     },
 };
 
-use super::{cache, store};
+use super::{cache, kept::agent_of, store};
 use crate::directory;
 
 /// Only a person or a service account writes a policy. An agent, with its
 /// attempt token or its own key, and a hook, do not: what an agent may take
 /// is not the agent's to say.
-fn require_writer(caller: &Caller) -> Result<()> {
+pub fn require_writer(caller: &Caller) -> Result<()> {
     if !caller.principal.is_account() || caller.attempt.is_some() {
         return Err(
             Error::forbidden("only a person or a service account writes policies")
@@ -43,20 +46,33 @@ fn visible(caller: &Caller, p: &Policy) -> bool {
             .is_none_or(|path| caller.can_on_channel(Verb::Read, path))
 }
 
+/// The IDs among `refs` that the caller may read: those `GET` would show
+/// it, and the built-in ones, which are no secret.
+pub async fn readable(
+    conn: &mut PgConnection,
+    caller: &Caller,
+    refs: &[PolicyRef],
+) -> Result<HashSet<String>> {
+    let (stored, built_in): (Vec<_>, Vec<_>) = refs
+        .iter()
+        .map(|r| (r.id.clone(), Id::parse_as(IdKind::Policy, &r.id).ok()))
+        .partition(|(_, id)| id.is_some());
+    let ids: Vec<Id> = stored.into_iter().filter_map(|(_, id)| id).collect();
+    let shown = store::get_all(conn, &ids).await?;
+    Ok(shown
+        .iter()
+        .filter(|p| visible(caller, p))
+        .map(|p| p.id.to_string())
+        .chain(built_in.into_iter().map(|(id, _)| id))
+        .collect())
+}
+
 fn vet_source(source: &str) -> Result<Vetted> {
     vet(source).map_err(|e| {
         Error::invalid(format!("not a policy Stafet accepts: {e}")).with_hint(
             "one `permit` or `forbid` for `Action::\"take\"` or `Action::\"obey\"`; see docs/20_policies.md",
         )
     })
-}
-
-/// The agent a vetted policy's `principal == Agent` scope names.
-fn agent_of(v: &Vetted) -> Option<&Principal> {
-    match &v.principal {
-        PrincipalScope::Agent(a) => Some(a),
-        _ => None,
-    }
 }
 
 /// What the caller may write, as [`may_write`] asks it. The caller acts as
@@ -99,7 +115,7 @@ fn writer_for(caller: &Caller, v: &Vetted, owner: Option<&Principal>) -> Writer 
 }
 
 /// Refuses unless the caller may write `v`.
-fn check_may_write(caller: &Caller, v: &Vetted, owner: Option<&Principal>) -> Result<()> {
+pub fn check_may_write(caller: &Caller, v: &Vetted, owner: Option<&Principal>) -> Result<()> {
     may_write(v, &writer_for(caller, v, owner), owner).map_err(|why| {
         Error::forbidden(format!(
             "{} may not write this policy: {why}",
@@ -129,13 +145,15 @@ pub(super) async fn create(
     require_writer(&caller)?;
     let v = vet_source(&w.body.source)?;
     let channel = store::channel();
-    let mut tx = ctx.begin_for(agent_of(&v), [&channel]).await?;
+    // Every name it mentions is then in use (`access::names`), so each is
+    // locked as whoever would make it does.
+    let mut tx = ctx.begin_for(&v.mentions, [&channel]).await?;
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
     }
     let owner = owner_of(&mut tx, &v).await?;
     check_may_write(&caller, &v, owner.as_ref())?;
-    let p = store::create(&mut tx, &caller.actor(), &v, &w.body.source).await?;
+    let p = store::create(&mut tx, &caller.actor(), &v, &w.body.source, None).await?;
     tracing::info!(policy = %p.id, by = %caller.principal, "policy written");
     tx.commit_with(StatusCode::CREATED, &p).await
 }
@@ -182,16 +200,16 @@ async fn change(
     reason: Option<&str>,
 ) -> Result<Response> {
     require_writer(caller)?;
-    // Read first to know which agents to lock; read again under the lock.
+    // Read first to know which names to lock; read again under the lock.
     let first = seen(ctx, caller, id, false).await?;
     let old = vet(&first.source).ok();
-    let agents: Vec<&Principal> = old
+    let named: Vec<&Principal> = old
         .iter()
         .chain(new.map(|(_, v)| v))
-        .filter_map(agent_of)
+        .flat_map(|v| &v.mentions)
         .collect();
     let channel = store::channel();
-    let mut tx = ctx.begin_for(agents, [&channel]).await?;
+    let mut tx = ctx.begin_for(named, [&channel]).await?;
     if let Some(r) = tx.replay(caller, idempotency).await? {
         return Ok(r);
     }

@@ -81,8 +81,10 @@ pub(super) fn fire_into(
             if t.state != TaskState::Ready || !t.assignee.is_named_agent() {
                 return Ok(());
             }
-            // Busy is not absent: wait another round.
-            if let Some(a) = &ctx.agent
+            // Busy is not absent: wait another round, unless it could not
+            // take the task when free either.
+            if ctx.refused.is_none()
+                && let Some(a) = &ctx.agent
                 && a.is_full()
             {
                 return Ok(());
@@ -90,7 +92,10 @@ pub(super) fn fire_into(
             if !t.tried.contains(&t.assignee) {
                 t.tried.push(t.assignee.clone());
             }
-            let why = format!("{} did not start it in time", t.assignee);
+            let why = match &ctx.refused {
+                Some(r) => format!("{} may not take it: {r}", t.assignee),
+                None => format!("{} did not start it in time", t.assignee),
+            };
             expired(t, ev, Some("not started in time"), None);
             return_to_author(t, &why);
             push(ev, t, EventKind::TaskReturned, Some(why), None);

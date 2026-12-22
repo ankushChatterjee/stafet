@@ -191,7 +191,8 @@ pub(super) async fn delete(
 ) -> Result<Response> {
     caller.require_admin()?;
     let p = name(&n)?;
-    let mut tx = ctx.begin_for([&p], []).await?;
+    let policies = crate::policies::channel();
+    let mut tx = ctx.begin_for([&p], [&policies]).await?;
     let gone = sqlx::query("delete from service_accounts where name = $1")
         .bind(p.to_string())
         .execute(&mut *tx)
@@ -201,7 +202,7 @@ pub(super) async fn delete(
         return Err(Error::not_found(format!("no service account {p}")));
     }
     crate::sessions::end_account(&mut tx, &p).await?;
-    names::release(&mut tx, &p).await?;
+    names::release(&mut tx, &caller.actor(), &p).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

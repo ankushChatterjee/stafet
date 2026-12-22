@@ -236,7 +236,7 @@ impl FromStr for Verb {
             .find(|v| v.as_str() == s)
             .ok_or_else(|| {
                 Invalid::new(format!(
-                    "{s:?} is not a verb; verbs are read, post, label, manage and instruct"
+                    "{s:?} is not a verb; verbs are read, post, label and manage"
                 ))
             })
     }

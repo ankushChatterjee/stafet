@@ -195,6 +195,9 @@ export interface WhoAmI {
   teams: string[];
 }
 
+/** What a text is to the agent that reads it: `data` tells it nothing to do. */
+export type Words = 'instructions' | 'data';
+
 /** One item of an agent's For You feed. */
 export interface FeedItem {
   /** `0` for an offer, which is not a stored item. */
@@ -211,4 +214,6 @@ export interface FeedItem {
   state: 'unread' | 'read';
   at: string;
   task?: Task;
+  /** For an offer: what the task's text is to the agent. */
+  words?: Words;
 }

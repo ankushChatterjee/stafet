@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod sessions;
 pub mod subscriptions;
 pub mod tasks;
+pub mod vault;
 mod web;
 
 pub use stafet_kernel::{App, Config};

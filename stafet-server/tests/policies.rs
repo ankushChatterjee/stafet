@@ -1,7 +1,7 @@
 //! Policies: Cedar rules stored by channel path. Written under the rule of
 //! who may write what, versioned, retired and never deleted, and found by
-//! the path they name. Nothing consults them yet; these tests cover the
-//! storage half.
+//! the path they name. These tests cover the storage; what the policies
+//! decide is in `gate.rs`.
 
 mod common;
 

@@ -26,7 +26,7 @@ use sqlx::{Connection, PgConnection, Row};
 use stafet_experiments::{
     api::Api,
     arg, arg_or,
-    board::{Board, Options},
+    board::{ADMIN, Board, Options},
     proc::{Proc, Spec, stafet, with_marker},
     run_dir,
 };
@@ -231,7 +231,6 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
     let agent_sh = dir.join("agent.sh");
     std::fs::write(&agent_sh, AGENT_SH).unwrap();
     chmod_x(&agent_sh);
-    ok(a.put("/teams/e2", &json!({"members": ["user:exp"]})).await);
     ok(
         a.put("/channels/e2/settings", &json!({"person": "user:boss"}))
             .await,
@@ -240,24 +239,17 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
     for i in 0..AGENTS {
         let name = format!("agent:e2/a{i:02}");
         let body = json!({
-            "owner": "team:e2",
+            // The account that posts the tasks: an agent takes its owner's.
+            "owner": ADMIN,
             "card": {"description": format!("scripted agent {i}"), "skills": []},
-            "takes_from": ["team:e2"],
             // A task labeled for it is offered to it first.
             "wants": [{"channel": "e2", "labels": {"route": format!("a{i:02}")}}],
             "limits": {"concurrent": 2},
             "run": {
-                "command": ["bash", agent_sh.display().to_string(), run.marker],
-                "runs_on": {"pool": "e2"}
+                "command": ["bash", agent_sh.display().to_string(), run.marker]
             }
         });
         ok(a.put(&format!("/agents/{name}"), &body).await);
-        // So the ranker may offer it tasks and posts.
-        ok(a.put(
-            "/grants",
-            &json!({"principal": name, "verb": "read", "resource": "channel:e2"}),
-        )
-        .await);
         names.push(name);
     }
     let grants = [
@@ -298,26 +290,22 @@ async fn setup(run: &mut Run, rx: &Receiver) -> (String, String) {
         h.body["secret"].as_str().unwrap().to_owned(),
     );
 
-    // Runners: enrolled by the admin, then given slots, the ledger and timing.
+    // Runners, as the signed-in account: slots, the ledger and timing.
     let path_env = format!(
         "{}:{}",
         stafet_experiments::stafet_bin().parent().unwrap().display(),
         std::env::var("PATH").unwrap_or_default()
     );
     for r in ["r1", "r2"] {
-        let mut args = vec!["runner", "enroll", r, "--pool", "e2"];
+        let mut args = vec!["runner", "init", r, "--isolation", "none", "--slots", "4"];
         for n in &names {
             args.extend(["--agent", n.as_str()]);
         }
-        stafet(&run.board.home, &[], &args).await.expect("enroll");
-        ok(a.put(
-            "/grants",
-            &json!({"principal": format!("runner:{r}"), "verb": "host", "resource": "pool:e2"}),
-        )
-        .await);
+        stafet(&run.board.home, &[], &args)
+            .await
+            .expect("runner init");
         let yaml = run.board.home.join("runners").join(r).join("runner.yaml");
         let mut s = std::fs::read_to_string(&yaml).unwrap();
-        s = s.replace("slots: 1", "slots: 4");
         s.push_str("env: [E2_LEDGER]\ntiming: { claim_wait: 5, kill_grace: 2, drain: 5 }\n");
         std::fs::write(&yaml, s).unwrap();
         run.runners.push(Proc::new(Spec {

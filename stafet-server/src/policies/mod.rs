@@ -1,19 +1,21 @@
 //! Policies: Cedar rules that say which agents may take which tasks,
 //! stored as versioned rows and found by the channel path they name. This
-//! feature is the storage half: writing under the rule of who may write
-//! what, and the three loads a decision needs ([`in_scope`], [`bundle`],
-//! [`agents_permitted_under`]). Nothing consults a decision yet. See
-//! `docs/20_policies.md`.
+//! feature stores them under the rule of who may write what, makes every
+//! decision ([`gate`]), and writes the ones that `takes_from`, a join and a
+//! webhook are shorthand for ([`kept`]). See `docs/20_policies.md`.
 
 mod cache;
+pub mod gate;
+pub mod kept;
 mod routes;
 mod store;
 
 use axum::{Router, routing::get};
-use stafet_kernel::{Ctx, Feature, Migration};
+use stafet_kernel::{BoxFuture, Ctx, Feature, Migration, Result};
 
 pub use cache::{bundle, forget};
-pub use store::{agents_permitted_under, in_scope};
+pub use routes::{check_may_write, readable, require_writer};
+pub use store::{agents_permitted_under, channel, in_scope, is_mentioned};
 
 /// The channel `policy.written` and `policy.retired` are appended to.
 /// Grant `read` on `channel:policies` to follow policy changes.
@@ -21,10 +23,11 @@ pub const CHANNEL: &str = "policies";
 
 pub struct Policies;
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    number: 1,
-    name: "policies and their versions",
-    sql: "
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        number: 1,
+        name: "policies and their versions",
+        sql: "
 -- One row per policy, pointing at its latest version. The scope columns
 -- are what the latest version's source says, read out when it was stored,
 -- so a decision finds policies without parsing any.
@@ -57,7 +60,29 @@ create table policy_versions (
 );
 create index policy_versions_by_writer on policy_versions (by);
 ",
-}];
+    },
+    Migration {
+        number: 2,
+        name: "policies kept by a shorthand, and the names policies mention",
+        sql: "
+-- The shorthand that writes this policy (`takes_from:agent:x`,
+-- `join:PATH:agent:x`, `hook:NAME:take`); null for one written as Cedar.
+alter table policies add column kept_by text;
+create unique index policies_kept_live on policies (kept_by) where retired_at is null;
+-- Every principal the latest version names, so a name a policy mentions
+-- counts as in use. Null on a row from before the column until the server
+-- fills it at its next start.
+alter table policies add column mentions text[];
+create index policies_live_by_mention on policies using gin (mentions) where retired_at is null;
+
+-- What a server start did once to an older board's rows.
+create table policy_backfills (
+    what text primary key,
+    at   timestamptz not null default now()
+);
+",
+    },
+];
 
 impl Feature for Policies {
     fn name(&self) -> &'static str {
@@ -75,5 +100,9 @@ impl Feature for Policies {
                 "/policies/{id}",
                 get(routes::one).put(routes::replace).delete(routes::retire),
             )
+    }
+
+    fn on_start<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, Result<()>> {
+        Box::pin(kept::backfill(ctx))
     }
 }

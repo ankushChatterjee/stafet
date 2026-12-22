@@ -32,7 +32,7 @@ Where that file and this folder disagree, this folder wins: it describes the cod
 | `ring`, `ed25519-dalek`, RustCrypto | One cryptography library |
 | An MCP or ACP framework crate | Both are small JSON-RPC protocols; one shared module serves both |
 | A JavaScript framework for the web view | One page |
-| Any model vendor's API | A model is a command the operator configures, JSON in and JSON out |
+| Any model vendor's SDK | The one model the helper can call is Gemini's decision model, over plain HTTP, when the operator gives it a key ([06](06_handoff.md#the-ranker)) |
 
 ## The parts
 
@@ -63,6 +63,6 @@ side depends on the server side. That is how "no private doors" is kept.
   candidates a task, `wants` matches first. A word-overlap shortlist was
   measured and is not safe (88% recall).
 - **A Postgres wire proxy** for kept database passwords. Until then those need
-  `expose: env`.
+  `expose: true`.
 - **Real harness logins** in tests. Whether running them is billed is not
   known, so tests use scripted agents and a scripted ACP agent.

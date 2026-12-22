@@ -53,7 +53,10 @@ async fn start(m: &Machine, args: &[&str], log: &str) -> (Proc, String) {
         Duration::from_secs(60),
         tokio::task::spawn_blocking(move || {
             let mut line = String::new();
-            BufReader::new(out).read_line(&mut line).unwrap();
+            let mut out = BufReader::new(out);
+            out.read_line(&mut line).unwrap();
+            // It prints more: a closed pipe would end it at the next line.
+            thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
             line
         }),
     )
@@ -194,8 +197,6 @@ async fn a_task_for_a_scripted_agent_completes_with_nobody_helping() {
 
 const VALUE: &str = "demo-api-credential-7f3a";
 
-/// An HTTPS server for `api.example.test` that says whether the request
-/// carried the credential, without echoing it.
 fn upstream() -> (u16, String) {
     let c = rcgen::generate_simple_self_signed(vec!["api.example.test".into()]).unwrap();
     let pem = c.cert.pem();

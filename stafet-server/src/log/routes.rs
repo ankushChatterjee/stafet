@@ -17,6 +17,7 @@ use stafet_proto::{
 };
 
 use super::store::{self, LabelChange, NewMessage};
+use crate::policies::{self, kept};
 
 /// `/channels/{path}/{action}`: the last segment is the action, so a
 /// channel may itself be named `messages`.
@@ -80,7 +81,7 @@ pub(super) async fn channel_get(
             let channel = split(&rest, "members")?;
             caller.require_on_channel(Verb::Read, &channel)?;
             let mut conn = ctx.conn().await?;
-            let members = store::members(&mut conn, &channel).await?;
+            let members = kept::joined(&mut conn, &channel).await?;
             Ok(Json(Members { members }).into_response())
         }
         _ => Err(Error::not_found("no such route")),
@@ -148,49 +149,55 @@ pub(super) async fn channel_put(
     tx.commit_with(StatusCode::OK, &now).await
 }
 
-/// `POST /channels/{path}/join`: the agent's side (its owner, or whoever
-/// manages it) joins it, where the channel
-/// allows ([`stafet_core::may_join`]).
+/// `POST /channels/{path}/join`: shorthand for the policy that lets the
+/// agent take any task under the path. It is the owner's to write, so the
+/// rule for writing policies says who may call this: the agent's owner, or
+/// whoever manages the service account that owns it, and no agent. It gives
+/// nobody any right on the channel. Joining again changes nothing.
 async fn join(
     ctx: Ctx,
     caller: Caller,
     channel: ChannelPath,
     w: Write<JoinRequest>,
 ) -> Result<Response> {
-    if caller.attempt.is_some() {
-        return Err(Error::forbidden("an attempt token cannot join an agent"));
+    if !caller.principal.is_account() || caller.attempt.is_some() {
+        return Err(
+            Error::forbidden("an agent joins no channel, not even itself")
+                .with_hint(format!("its owner does: `stafet join {channel} <agent>`")),
+        );
+    }
+    // Who may not read the channel learns nothing about it.
+    if !caller.can_on_channel(Verb::Read, &channel) {
+        return Err(Error::not_found(format!("no channel {channel}")));
     }
     let agent = w.body.agent;
-    let posters = {
-        let mut conn = ctx.conn().await?;
-        let a = crate::directory::get(&mut conn, &agent)
-            .await?
-            .ok_or_else(|| Error::not_found(format!("no agent {agent}")))?;
-        let s = store::settings(&mut conn, &channel).await?;
-        let speaks = caller.principal == a.owner
-            || caller.teams().contains(&a.owner)
-            || caller.can(Verb::Manage, &stafet_proto::Resource::agent(&agent)?);
-        let j = stafet_core::Joiner {
-            manages_channel: caller.can_on_channel(Verb::Manage, &channel),
-            speaks_for_agent: speaks,
-        };
-        stafet_core::may_join(s.join, j).map_err(|why| {
-            // Who may not read the channel learns nothing about it.
-            if j.manages_channel || caller.can_on_channel(Verb::Read, &channel) {
-                Error::forbidden(why)
-            } else {
-                Error::not_found(format!("no channel {channel}"))
-            }
-        })?;
-        s.posters
-    };
-    let mut tx = ctx
-        .begin_for(std::iter::once(&agent).chain(&posters), [&channel])
-        .await?;
+    let source =
+        stafet_policy::join_policy(&agent, &channel).map_err(|e| Error::invalid(e.to_string()))?;
+    let policies = policies::channel();
+    let mut tx = ctx.begin_for([&agent], [&policies]).await?;
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
     }
-    let m = store::join(&mut tx, &channel, &agent, &caller.actor()).await?;
+    let owner = crate::directory::owners(&mut tx, std::slice::from_ref(&agent))
+        .await?
+        .remove(&agent)
+        .ok_or_else(|| Error::not_found(format!("no agent {agent}")))?;
+    let p = kept::keep(
+        &mut tx,
+        &caller.actor(),
+        &kept::join_key(&channel, &agent),
+        &source,
+        |v| {
+            policies::check_may_write(&caller, v, Some(&owner)).map_err(|_| {
+                Error::forbidden(format!("{} may not join {agent}", caller.principal)).with_hint(
+                    format!("its owner joins it: {owner}, or whoever manages it"),
+                )
+            })
+        },
+    )
+    .await?;
+    let m = kept::member(&kept::join_prefix(&channel), &p)
+        .ok_or_else(|| Error::internal("a join just written is not one"))?;
     tx.commit_with(StatusCode::OK, &m).await
 }
 

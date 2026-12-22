@@ -166,16 +166,17 @@ async fn an_attempt_token_manages_nothing_and_claims_nothing() {
 }
 
 #[tokio::test]
-async fn assigning_checks_instruct_against_whoever_assigns() {
+async fn naming_an_agent_asks_whether_it_takes_that_task() {
     let s = server(300).await;
-    agent(&s, "fixer", &["user:ada"], 1).await;
-    agent(&s, "private", &["user:cy"], 1).await;
+    agent(&s, "fixer", &["user:bob"], 1).await;
+    // It takes ada's tasks, and this one stays bob's whoever assigns it.
+    agent(&s, "private", &["user:ada"], 1).await;
     let ada = poster(&s, "user:ada", "web").await;
     let bob = poster(&s, "user:bob", "web").await;
     let r = bob
         .post(
             "/tasks",
-            &json!({"channel": "web", "text": "x", "for": "agent:fixer"}),
+            &json!({"channel": "web", "text": "x", "for": "agent:private"}),
         )
         .await;
     assert_eq!(r.status, 403, "{:?}", r.body);
@@ -188,7 +189,7 @@ async fn assigning_checks_instruct_against_whoever_assigns() {
     let id = r.body["id"].as_str().unwrap().to_owned();
     s.grant("user:ada", Verb::Manage, "channel:web").await;
     let r = act(&ada, &id, "assign", json!({"to": "agent:private"})).await;
-    assert_eq!(r.status, 403, "ada may not instruct private: {:?}", r.body);
+    assert_eq!(r.status, 403, "private does not take bob's: {:?}", r.body);
     let r = act(
         &ada,
         &id,
@@ -346,7 +347,7 @@ async fn a_batch_names_its_own_needs_by_key_all_or_none() {
         .unwrap()
         .len();
     let bad = json!({"channel": "web", "tasks": [
-        {"text": "fine"}, {"text": "not fine", "for": "agent:nobody-instructs-me"},
+        {"text": "fine"}, {"text": "not fine", "for": "agent:takes-nothing"},
     ]});
     assert_eq!(ada.post("/tasks/batch", &bad).await.status, 403);
     let after = ada.get("/tasks?state=all").await.body["tasks"]

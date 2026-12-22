@@ -59,7 +59,13 @@ impl Sweep for Due {
                 let Some(due) = before.due else { continue };
                 let lease = self.0.settings.lease_secs;
                 let agent = store::agent_for_start(&mut tx, &before, due.kind).await?;
-                let c = store::rule_ctx(&mut tx, &before, None, lease, None, agent).await?;
+                let starts = agent.is_some();
+                let mut c = store::rule_ctx(&mut tx, &before, None, lease, None, agent).await?;
+                if starts {
+                    // So a task that goes back unstarted says why.
+                    c.refused =
+                        crate::policies::gate::refused(&mut tx, &before.assignee, &before).await?;
+                }
                 // Refused when the row moved on since it was read.
                 let Ok(tr) = core::fire(&before, due.kind, &c) else {
                     continue;

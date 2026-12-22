@@ -27,7 +27,7 @@ export function retryableStatus(status: number): boolean {
   return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
 
-/** The claim a handler works under ended: preempted, canceled, expired or assigned away. */
+/** The claim a handler works under ended: preempted, canceled, expired, assigned away, or refused by a policy. */
 export class ClaimLost extends Error {
   constructor(message = 'the claim ended') {
     super(message);

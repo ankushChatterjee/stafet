@@ -57,7 +57,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 base64 = "0.22"
 
 # Server side (stafet-kernel, stafet-server, stafet-testkit)
-tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "process"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "tracing"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.7", features = ["request-id", "trace", "limit", "sensitive-headers"] }

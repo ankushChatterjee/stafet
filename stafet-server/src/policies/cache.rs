@@ -12,8 +12,9 @@ use std::{
 use stafet_kernel::{Error, Result};
 use stafet_policy::{Bundle, StoredPolicy};
 
-/// Entries kept; the oldest goes first. A bundle is a few kilobytes.
-const CAPACITY: usize = 512;
+/// Entries kept; the oldest goes first. A bundle is a few kilobytes, and
+/// there is about one per agent and channel in use.
+const CAPACITY: usize = 2048;
 
 type Key = Vec<(String, u32)>;
 

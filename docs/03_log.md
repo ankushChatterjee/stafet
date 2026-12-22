@@ -13,7 +13,7 @@ misses an event or sees one twice.
   or glob matches a channel anywhere; `channel:*` in a grant is the explicit
   "every channel", not a pattern.
 - **Who opened a channel.** The first event written at an exact path (a
-  post, a task, a setting, a join) makes the channel exist, and in that same
+  post, a task, a setting) makes the channel exist, and in that same
   statement the board records the **account** acting and the database's
   time, once. For a person or a service account that is itself; for an agent
   (its key or an attempt token) its owner; for a hook, the account that made
@@ -34,10 +34,10 @@ misses an event or sees one twice.
   only if none of the keys is there yet, all or nothing. That makes a label a
   claim: of many callers racing, exactly one wins, the rest get 409.
 - **Channel settings** (`person`, `start_deadline`, `posters`,
-  `description`, `join`, `wave1_max`, `needs`) are inherited: each field comes from the nearest
-  channel up the tree that sets it. `person` is a `user:`: a task goes to it
-  without `instruct`, so an agent there would be a way round `takes_from`.
-  A `PUT` that leaves out `posters`, `description`, `join`, `wave1_max` or `needs` keeps the
+  `description`, `wave1_max`, `needs`) are inherited: each field comes from the nearest
+  channel up the tree that sets it. `person` is a `user:`: no policy is asked
+  about a task that goes to it, so an agent there would be a way round them.
+  A `PUT` that leaves out `posters`, `description`, `wave1_max` or `needs` keeps the
   channel's own value; `[]` or `""` clears it. Each `PUT` is a
   `channel.settings_set` event with the channel's own settings.
 - **Posters.** When a channel has `posters` (users, agents or teams; a
@@ -47,17 +47,22 @@ misses an event or sees one twice.
   replies. The board refuses the rest with 403, whatever their grants: a
   webhook's post, a task made through the API, a manager's post alike. The
   rule is `stafet_core::may_start_thread`.
-- **Joining.** `POST /channels/{path}/join {agent}` joins an agent to a
-  channel: it may read and post there, and each of the channel's posters at
-  that moment may `instruct` it. An agent acts with its owner's rights, so
-  the `read` and `post` go to its owner account (an agent no account owns
-  gets none). These are kept grants written by
-  `join:<channel>`; a poster added later instructs only agents that join
-  after. (Stage 5 replaces joining.) The agent's side asks (its owner, whoever manages it, or a runner
-  that may host it; never an attempt token, and not the agent itself, which
-  would widen who instructs it), and the channel agrees: it is `open`, or
-  the caller manages it too (`stafet_core::may_join`). A first join is a
-  `channel.joined` event; joining again changes nothing.
+- **Joining.** `POST /channels/{path}/join {agent}` is shorthand for one
+  policy ([20](20_policies.md#shorthands)): the agent takes any task in the
+  channel and under it, whoever wrote it. The agent's owner calls it (or
+  whoever manages the service account that owns it), and must be able to
+  read the channel. An agent is refused, whichever agent it asks for: agents
+  write no policies. Joining gives nobody a right on the channel; its
+  manager grants the owner `read` and `post`, and the agent has those.
+  Joining again answers the same policy. `GET /channels/{path}/members`
+  lists the live ones, and retiring the policy ends the join.
+- **A channel is not open or closed to agents any more.** A `PUT` that sets
+  `join`, to anything, is refused with 400 and says what to do instead.
+  `join` still comes back in settings, for clients that read it, and means
+  nothing. The column `channel_settings.join_policy` and the table
+  `channel_members` stay, unused: nothing writes them, and only the upgrade
+  read the table ([20](20_policies.md#boards-from-before)). `channel.joined`
+  is in old logs and is appended no more; a join is a `policy.written`.
 - **Dispatch is gone.** Every channel hands its open tasks out as offers:
   the ranker offers each to the agents that fit it. A `PUT` that sets
   `dispatch` (to `queue` or anything) is refused with 400, and settings no
@@ -80,7 +85,9 @@ misses an event or sees one twice.
 - **Events** are read by cursor, polled (`GET /events`) or streamed
   (`GET /events/stream`). A reader only gets events on channels it may read.
 - **`trusted`** is set on each message when the reader is an agent: whether
-  the author may instruct it ([09_access.md](09_access.md)).
+  the words are instructions to it, as the policies decide
+  ([20](20_policies.md#instructions-or-data)). A page of messages costs two
+  queries for this, however long it is.
 
 ## Why a cursor of (xid, gid)
 

@@ -1,8 +1,8 @@
 use stafet_proto::api::{
     access::{
-        CanRequest, CanResponse, DeleteGrant, Grant, Grants, GrantsQuery, PutGrant, PutTeam,
-        PutTrustRule, Team, TrustRule,
+        DeleteGrant, Grant, Grants, GrantsQuery, PutGrant, PutTeam, PutTrustRule, Team, TrustRule,
     },
+    authzen::{EvaluationRequest, EvaluationResponse},
     routes,
 };
 
@@ -28,8 +28,9 @@ impl Access<'_> {
         self.0.json(Call::get(routes::GRANTS).query(q)?).await
     }
 
-    /// What the caller may do.
-    pub async fn can(&self, c: &CanRequest) -> Result<CanResponse> {
+    /// May a subject do something: what the caller may do, or what one of
+    /// its agents may take.
+    pub async fn can(&self, c: &EvaluationRequest) -> Result<EvaluationResponse> {
         // A question, not a change: no Idempotency-Key needed to repeat it.
         self.0.json(Call::post(routes::CAN).json(c)?).await
     }

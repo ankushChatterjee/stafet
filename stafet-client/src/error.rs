@@ -20,6 +20,9 @@ pub enum Error {
     /// The request did not get an answer: no connection, a reset, a timeout.
     #[error("could not reach the server: {0}")]
     Transport(String),
+    /// The credential store beside the board did not answer, or not yet.
+    #[error("the credential store is not available: {0}")]
+    Store(String),
     /// The answer was not what the protocol says it is.
     #[error("unexpected answer ({status}): {message}")]
     Decode { status: u16, message: String },
@@ -65,7 +68,7 @@ impl Error {
     /// Worth trying again later: no answer, `busy`, or a server-side fault.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Transport(_) => true,
+            Self::Transport(_) | Self::Store(_) => true,
             Self::Api { status, .. } => retryable_status(*status),
             _ => false,
         }

@@ -2,7 +2,7 @@
 
 *This page replaces the channel-share proposal (a `share` verb, channel
 bindings and a `resources` table). That design was not built and is dropped:
-the board never holds or passes on a credential. What is described here is
+the board never sees a credential's value. What is described here is
 what exists.*
 
 Agents often need something of yours to do their work: a token for GitHub, a
@@ -16,7 +16,11 @@ allowed.
   pipeline) starts a **runner**: the process on one machine that runs agents.
   The runner has no identity of its own. It acts as the account that started
   it, and the board records its **session**.
-- A **credential** is an entry in that runner's config file. It names where
+- The short way is **the store beside the board**: `stafet credentials set
+  GITHUB_TOKEN --host api.github.com < token`, once, and every isolated runner
+  uses it ([07](../07_secrets.md#the-store)). Steps 1, 2, 3, 5 and 6 below are
+  then the same and step 4 needs no `credentials:`.
+- Otherwise a **credential** is an entry in that runner's config file. It names where
   the value comes from (an environment variable, a file, a command), which
   agents may use it, and whether they get the value or only a proxy that adds
   it to requests the entry allows.

@@ -114,7 +114,7 @@ pub enum Command {
     Acp(bridges::Acp),
 
     // Access.
-    /// Read the audit of credential use.
+    /// Keep the credentials agents work with, and read who used them.
     Credentials {
         #[command(subcommand)]
         cmd: credentials::CredentialsCmd,

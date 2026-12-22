@@ -19,14 +19,14 @@ fn stored<E: std::fmt::Display>(e: E) -> Error {
     Error::internal(format!("stored policy: {e}"))
 }
 
-pub(super) fn channel() -> ChannelPath {
+pub fn channel() -> ChannelPath {
     super::CHANNEL.parse().expect("a valid channel")
 }
 
 macro_rules! columns {
     () => {
         "h.id, h.version, h.index_key, h.effect, h.action, h.principal,
-         h.created_by, h.created_at, h.retired_at, h.retired_by,
+         h.created_by, h.created_at, h.retired_at, h.retired_by, h.kept_by,
          v.source, v.by as written_by, v.at as written_at"
     };
 }
@@ -79,6 +79,7 @@ fn from_row(r: &PgRow) -> Result<Policy> {
             .get::<Option<String>, _>("retired_by")
             .map(principal)
             .transpose()?,
+        kept_by: r.get("kept_by"),
         history: Vec::new(),
     })
 }
@@ -157,6 +158,24 @@ pub async fn get(conn: &mut PgConnection, id: Id, history: bool) -> Result<Optio
     Ok(Some(p))
 }
 
+/// The policies among `ids`, each at its latest version; one query.
+pub async fn get_all(conn: &mut PgConnection, ids: &[Id]) -> Result<Vec<Policy>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = ids.iter().map(Id::uuid).collect();
+    let rows = sqlx::query(concat!(
+        "select ",
+        columns!(),
+        from!(),
+        " where h.id = any($1)"
+    ))
+    .bind(&ids)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
 /// Policies matching `q`, ordered by path then ID. At most 2000 are read;
 /// the caller filters what it may see.
 pub async fn list(conn: &mut PgConnection, q: &PoliciesQuery) -> Result<Vec<Policy>> {
@@ -214,14 +233,26 @@ async fn event(
     Ok(())
 }
 
+fn mentions(v: &Vetted) -> Vec<String> {
+    v.mentions.iter().map(ToString::to_string).collect()
+}
+
 /// Stores a new policy at version 1. The caller vetted `source` into `v`
-/// and checked who may write it.
-pub async fn create(tx: &mut Tx, by: &Actor, v: &Vetted, source: &str) -> Result<Policy> {
+/// and checked who may write it. `kept_by` is the shorthand's key, for one
+/// that a shorthand writes ([`super::kept`]).
+pub async fn create(
+    tx: &mut Tx,
+    by: &Actor,
+    v: &Vetted,
+    source: &str,
+    kept_by: Option<&str>,
+) -> Result<Policy> {
     locked(tx)?;
     let id = Uuid::now_v7();
     sqlx::query(
-        "insert into policies (id, version, index_key, effect, action, principal, created_by)
-         values ($1, 1, $2, $3, $4, $5, $6)",
+        "insert into policies (id, version, index_key, effect, action, principal, created_by,
+             kept_by, mentions)
+         values ($1, 1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(id)
     .bind(v.index_key())
@@ -229,6 +260,8 @@ pub async fn create(tx: &mut Tx, by: &Actor, v: &Vetted, source: &str) -> Result
     .bind(action_str(v.action))
     .bind(scope_string(&v.principal))
     .bind(by.principal.to_string())
+    .bind(kept_by)
+    .bind(mentions(v))
     .execute(&mut **tx)
     .await?;
     sqlx::query("insert into policy_versions (id, version, source, by) values ($1, 1, $2, $3)")
@@ -272,7 +305,7 @@ pub async fn replace(
         .await?;
     sqlx::query(
         "update policies set version = $2, index_key = $3, effect = $4, action = $5,
-             principal = $6 where id = $1",
+             principal = $6, mentions = $7 where id = $1",
     )
     .bind(current.id.uuid())
     .bind(version)
@@ -280,6 +313,7 @@ pub async fn replace(
     .bind(effect_str(v.effect))
     .bind(action_str(v.action))
     .bind(scope_string(&v.principal))
+    .bind(mentions(v))
     .execute(&mut **tx)
     .await?;
     let p = get(tx, current.id, false)
@@ -319,31 +353,169 @@ pub async fn retire(
     Ok(p)
 }
 
+/// The live policy a shorthand keeps under `key`.
+pub async fn live_kept(conn: &mut PgConnection, key: &str) -> Result<Option<Policy>> {
+    let row = sqlx::query(concat!(
+        "select ",
+        columns!(),
+        from!(),
+        " where h.kept_by = $1 and h.retired_at is null"
+    ))
+    .bind(key)
+    .fetch_optional(conn)
+    .await?;
+    row.as_ref().map(from_row).transpose()
+}
+
+/// The live policies whose key starts with `prefix`.
+pub async fn live_kept_under(conn: &mut PgConnection, prefix: &str) -> Result<Vec<Policy>> {
+    let rows = sqlx::query(concat!(
+        "select ",
+        columns!(),
+        from!(),
+        " where starts_with(h.kept_by, $1) and h.retired_at is null order by h.id"
+    ))
+    .bind(prefix)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
+/// The live permits given to `p` alone: scoped to it, or kept under
+/// `prefix`.
+pub async fn given_to(
+    conn: &mut PgConnection,
+    p: &Principal,
+    prefix: Option<&str>,
+) -> Result<Vec<Policy>> {
+    let rows = sqlx::query(concat!(
+        "select ",
+        columns!(),
+        from!(),
+        " where h.retired_at is null and h.effect = 'permit'
+            and (h.principal = $1 or starts_with(h.kept_by, $2)) order by h.id"
+    ))
+    .bind(p.to_string())
+    .bind(prefix)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
+/// The live policies kept under `prefix` that name `p`.
+pub async fn mentioning(
+    conn: &mut PgConnection,
+    p: &Principal,
+    prefix: &str,
+) -> Result<Vec<Policy>> {
+    let rows = sqlx::query(concat!(
+        "select ",
+        columns!(),
+        from!(),
+        " where h.retired_at is null and h.mentions @> array[$1::text]
+            and starts_with(h.kept_by, $2) order by h.id"
+    ))
+    .bind(p.to_string())
+    .bind(prefix)
+    .fetch_all(conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
+/// Whether a live policy names `p`, in its scope or its conditions.
+pub async fn is_mentioned(conn: &mut PgConnection, p: &Principal) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "select exists (select from policies
+                        where retired_at is null and mentions @> array[$1::text])",
+    )
+    .bind(p.to_string())
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Works out `mentions` for the policies stored before the column.
+pub async fn fill_mentions(tx: &mut Tx) -> Result<()> {
+    locked(tx)?;
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "select h.id, v.source from policies h
+             join policy_versions v on v.id = h.id and v.version = h.version
+         where h.mentions is null",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for (id, source) in rows {
+        let named = stafet_policy::vet(&source)
+            .map(|v| mentions(&v))
+            .unwrap_or_default();
+        sqlx::query("update policies set mentions = $2 where id = $1")
+            .bind(id)
+            .bind(named)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// A live policy with what finds it: the key it is stored under and the
+/// principal its scope names.
+#[derive(Debug, Clone)]
+pub struct Relevant {
+    pub key: String,
+    pub principal: Option<String>,
+    pub policy: StoredPolicy,
+}
+
+/// The live policies stored under any of `keys` whose scope names one of
+/// `who`, or nobody in particular. One query.
+pub async fn relevant(
+    conn: &mut PgConnection,
+    keys: &[String],
+    who: &std::collections::BTreeSet<String>,
+) -> Result<Vec<Relevant>> {
+    let who: Vec<&String> = who.iter().collect();
+    scoped(conn, keys, Some(&who)).await
+}
+
+async fn scoped(
+    conn: &mut PgConnection,
+    keys: &[String],
+    who: Option<&[&String]>,
+) -> Result<Vec<Relevant>> {
+    let rows = sqlx::query(
+        "select h.id, h.version, h.index_key, h.principal, v.source
+         from policies h join policy_versions v on v.id = h.id and v.version = h.version
+         where h.retired_at is null and h.index_key = any($1)
+           and ($2::text[] is null or h.principal is null or h.principal = any($2))
+         order by h.index_key, h.id",
+    )
+    .bind(keys)
+    .bind(who)
+    .fetch_all(conn)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Relevant {
+                key: r.get("index_key"),
+                principal: r.get("principal"),
+                policy: StoredPolicy {
+                    id: Id::from_uuid(IdKind::Policy, r.get("id"))
+                        .map_err(stored)?
+                        .to_string(),
+                    version: u32::try_from(r.get::<i64, _>("version")).unwrap_or(u32::MAX),
+                    source: r.get("source"),
+                },
+            })
+        })
+        .collect()
+}
+
 /// The live policies a decision about a task in `channel` must weigh: those
 /// stored under `channel` or any ancestor, and those that name no path.
 /// One query. A policy at `payments` is in scope for `payments/refunds`
 /// and not for `payments-eu`: keys are whole segments.
 pub async fn in_scope(conn: &mut PgConnection, channel: &ChannelPath) -> Result<Vec<StoredPolicy>> {
-    let rows = sqlx::query(
-        "select h.id, h.version, v.source
-         from policies h join policy_versions v on v.id = h.id and v.version = h.version
-         where h.retired_at is null and h.index_key = any($1)
-         order by h.index_key, h.id",
-    )
-    .bind(stafet_policy::keys_in_scope(channel))
-    .fetch_all(conn)
-    .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(StoredPolicy {
-                id: Id::from_uuid(IdKind::Policy, r.get("id"))
-                    .map_err(stored)?
-                    .to_string(),
-                version: u32::try_from(r.get::<i64, _>("version")).unwrap_or(u32::MAX),
-                source: r.get("source"),
-            })
-        })
-        .collect()
+    let rows = scoped(conn, &stafet_policy::keys_in_scope(channel), None).await?;
+    Ok(rows.into_iter().map(|r| r.policy).collect())
 }
 
 /// Whom the live `permit`s of `take` in scope for `channel` name: the

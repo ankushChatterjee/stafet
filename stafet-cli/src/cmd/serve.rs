@@ -151,14 +151,21 @@ async fn check(ctx: &Ctx, c: &Config) -> Result<()> {
         (Some(i), Some(_)) => i.clone(),
         _ => "invites only".to_owned(),
     };
-    let ok = db == "reachable"
+    let (store, store_ok) = match &c.vault_url {
+        None => ("none; runners keep their own".to_owned(), true),
+        Some(_) if c.master_key_file.is_none() => ("needs a master key".to_owned(), false),
+        Some(u) if found(&c.vault_bin) => (u.clone(), true),
+        Some(_) => (format!("no program {}", c.vault_bin.display()), false),
+    };
+    let ok = store_ok
+        && db == "reachable"
         && !key.contains(": ")
         && !tls.starts_with("set")
         && c.master_key_file.as_ref().is_none_or(|p| p.exists());
     if ctx.out.json {
         ctx.out.doc(&json!({
             "ok": ok, "database": db, "listen": c.listen, "url": c.public_url,
-            "master_key": key, "tls": tls, "login": login,
+            "master_key": key, "tls": tls, "login": login, "credentials": store,
         }));
     } else {
         pairs(&[
@@ -168,6 +175,7 @@ async fn check(ctx: &Ctx, c: &Config) -> Result<()> {
             ("master key", key),
             ("tls", tls),
             ("login", login),
+            ("credentials", store),
         ]);
     }
     if ok {
@@ -178,6 +186,13 @@ async fn check(ctx: &Ctx, c: &Config) -> Result<()> {
             "the server could not start as configured",
         ))
     }
+}
+
+/// Whether `bin` is a program: a path, or a name on `PATH`.
+fn found(bin: &Path) -> bool {
+    bin.is_file()
+        || std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
 /// The person at this machine, as the dev server's admin.
@@ -221,6 +236,10 @@ async fn dev(ctx: &Ctx, listen: Option<SocketAddr>) -> Result<()> {
     c.bootstrap_admin = admin.to_string();
     c.files = dir.join("files").display().to_string();
     c.dev = true;
+    // With OpenBao installed, one person's machine has the store too.
+    if c.vault_url.is_none() && found(&c.vault_bin) {
+        c.vault_url = Some(format!("http://{}:{}", listen.ip(), listen.port() + 2));
+    }
     logs("warn");
     let tcp = tokio::net::TcpListener::bind(listen).await.map_err(|e| {
         Fail::error("listen", format!("cannot listen on {listen}: {e}"))
@@ -232,6 +251,7 @@ async fn dev(ctx: &Ctx, listen: Option<SocketAddr>) -> Result<()> {
         .await
         .map_err(|e| Fail::error("start", format!("cannot start: {e}")))?;
     let invite = admin_invite(&app, &admin).await?;
+    let store = tokio::spawn(stafet_server::vault::supervise(app.ctx().clone()));
     let served = tokio::spawn(app.serve(tcp));
     let url = format!("http://{listen}");
     let got = redeem(&url, invite).await?;
@@ -251,7 +271,9 @@ async fn dev(ctx: &Ctx, listen: Option<SocketAddr>) -> Result<()> {
         ]);
         println!("\nstop with Ctrl-C");
     }
-    match served.await {
+    let served = served.await;
+    let _ = store.await;
+    match served {
         Ok(r) => r.map_err(|e| Fail::error("serve", e.to_string())),
         Err(e) => Err(Fail::error("serve", e.to_string())),
     }

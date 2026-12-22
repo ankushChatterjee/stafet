@@ -6,11 +6,15 @@
 
 mod source;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
+use stafet_client::{Client, Retry};
 use stafet_proto::{
-    Principal,
-    api::Redacted,
+    Principal, Task,
+    api::{Redacted, credentials::AskPasses},
     credentials::{Limits, missing, serves},
 };
 
@@ -68,6 +72,64 @@ pub fn unfilled(
 ) -> Vec<String> {
     let held: BTreeSet<String> = names_for(all, agent).into_iter().collect();
     missing(wanted.iter().map(String::as_str), &held)
+}
+
+/// How long an attempt waits for a store that is away, before it gives the
+/// task back without counting the attempt.
+const AWAY: Duration = Duration::from_secs(60);
+
+/// The values of `names` from the credential store, each with a pass the
+/// board signs for this claim.
+pub async fn fetch(board: &Client, task: &Task, names: Vec<String>) -> Result<Vec<Held>> {
+    if names.is_empty() {
+        return Ok(vec![]);
+    }
+    let held = task.holder.as_ref();
+    let Some((session, epoch)) = held.and_then(|h| Some((h.via?, h.epoch))) else {
+        return Err(Error::credential(&names[0], "the claim has no session"));
+    };
+    let ask = AskPasses {
+        session,
+        task: task.id,
+        epoch,
+        names,
+    };
+    let until = Instant::now() + AWAY;
+    let backoff = Retry::default();
+    let mut tries = 0;
+    loop {
+        match read_all(board, &ask).await {
+            Err(Error::Board(e)) if e.is_transient() => {
+                if Instant::now() > until {
+                    return Err(Error::Away(e));
+                }
+                tries += 1;
+                tokio::time::sleep(backoff.delay(tries)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
+async fn read_all(board: &Client, ask: &AskPasses) -> Result<Vec<Held>> {
+    let mut out = vec![];
+    for p in board.credentials().passes(ask).await?.passes {
+        let name = p.pass.credential.clone();
+        let value = match board.credentials().read(&p.pass).await {
+            Ok(v) => v,
+            Err(e) if e.is_transient() => return Err(e.into()),
+            Err(e) => return Err(Error::credential(&name, e.to_string())),
+        };
+        out.push(Held {
+            name,
+            value,
+            expose: p.expose,
+            limits: p.limits,
+            agents: None,
+            allow_unisolated: false,
+        });
+    }
+    Ok(out)
 }
 
 /// Reads the value of each of `wanted` for an attempt of `agent`. Refuses

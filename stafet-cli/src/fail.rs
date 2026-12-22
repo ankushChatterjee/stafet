@@ -101,6 +101,11 @@ impl Fail {
             }
             E::Transport(m) => Fail::error("unreachable", format!("cannot {doing}: {m}"))
                 .way("check that the server is running and STAFET_URL is right"),
+            E::Store(m) => Fail::error(
+                "store_unavailable",
+                format!("cannot {doing}: the credential store is not available: {m}"),
+            )
+            .way("try again in a moment; the server's log says why if it does not start"),
             E::Config(m) if m.starts_with("not signed in") => {
                 Fail::new(Exit::Misuse, "not_signed_in", m).way("stafet login")
             }

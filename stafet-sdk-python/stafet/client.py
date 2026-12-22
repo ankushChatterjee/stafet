@@ -170,7 +170,7 @@ class Stafet:
         r = self.request("POST", "/tasks/claim", body=body, wait=wait)
         if not r.get("task"):
             return None
-        return Claim(self, r["task"], r.get("token"), r.get("agent"))
+        return Claim(self, r["task"], r.get("token"), r.get("agent"), r.get("words"))
 
     def work(self, agents: list[str], handler: Callable, **options: Any) -> None:
         """Claims, renews in the background at a third of the lease, runs

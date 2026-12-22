@@ -50,6 +50,26 @@ pub async fn load(conn: &mut PgConnection, id: Id) -> Result<Option<Task>> {
     Ok(body.map(serde_json::from_value).transpose()?)
 }
 
+/// The tasks among `ids`, whoever may read them; one query.
+pub async fn load_all(conn: &mut PgConnection, ids: &[Id]) -> Result<HashMap<Id, Task>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let uuids: Vec<uuid::Uuid> = ids.iter().map(Id::uuid).collect();
+    let bodies: Vec<serde_json::Value> =
+        sqlx::query_scalar("select body from tasks where id = any($1)")
+            .bind(&uuids)
+            .fetch_all(conn)
+            .await?;
+    bodies
+        .into_iter()
+        .map(|b| {
+            let t: Task = serde_json::from_value(b)?;
+            Ok((t.id, t))
+        })
+        .collect()
+}
+
 /// The live claim on `task`, by the database's clock: what the attempt
 /// check accepts.
 pub async fn live_claim(conn: &mut PgConnection, task: Id) -> Result<Option<LiveClaim>> {
@@ -95,24 +115,15 @@ pub async fn live_claims(
 
 /// Fills `task` on each root that is one.
 pub async fn attach(conn: &mut PgConnection, msgs: &mut [Message]) -> Result<()> {
-    let roots: Vec<uuid::Uuid> = msgs
+    let roots: Vec<Id> = msgs
         .iter()
         .filter(|m| m.id == m.thread)
-        .map(|m| m.id.uuid())
+        .map(|m| m.id)
         .collect();
     if roots.is_empty() {
         return Ok(());
     }
-    let bodies: Vec<serde_json::Value> =
-        sqlx::query_scalar("select body from tasks where id = any($1)")
-            .bind(&roots)
-            .fetch_all(conn)
-            .await?;
-    let mut tasks: HashMap<Id, Task> = HashMap::new();
-    for b in bodies {
-        let t: Task = serde_json::from_value(b)?;
-        tasks.insert(t.id, t);
-    }
+    let mut tasks = load_all(conn, &roots).await?;
     for m in msgs {
         m.task = tasks.remove(&m.id).map(Box::new);
     }

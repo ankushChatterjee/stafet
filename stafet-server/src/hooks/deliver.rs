@@ -24,7 +24,12 @@ use stafet_proto::{
 };
 
 use super::{context, hmac_key, parse};
-use crate::{identity::db_now, log, tasks};
+use crate::{
+    identity::db_now,
+    log,
+    policies::gate::{self, Ask},
+    tasks,
+};
 
 /// The most a delivery may carry.
 const MAX_BODY: usize = 1 << 20;
@@ -43,7 +48,6 @@ struct Found {
     labels: Labels,
     scheme: HookScheme,
     sealed: String,
-    created_by: String,
 }
 
 /// What dedupes a delivery, and for how long it is kept.
@@ -67,7 +71,7 @@ pub(super) async fn deliver(
     };
     let mut conn = ctx.conn().await?;
     let row = sqlx::query(
-        "select name, channel, makes, assignee, labels, scheme, secret, created_by from hooks
+        "select name, channel, makes, assignee, labels, scheme, secret from hooks
          where key_hash = $1",
     )
     .bind(token.hash().as_bytes().as_slice())
@@ -89,7 +93,6 @@ pub(super) async fn deliver(
         labels: serde_json::from_value(row.get("labels"))?,
         scheme: parse(row.get("scheme"))?,
         sealed: row.get("secret"),
-        created_by: row.get("created_by"),
     };
     let now = db_now(&mut conn).await?;
     drop(conn);
@@ -164,7 +167,7 @@ pub(super) async fn deliver(
                 .id
         }
         HookMakes::Task => {
-            let assignee = still_instructs(&mut tx, &hook).await?;
+            let assignee = still_takes(&mut tx, &hook, &actor).await?;
             let t = CreateTask {
                 channel: hook.channel.clone(),
                 title: None,
@@ -202,24 +205,24 @@ pub(super) async fn deliver(
     Ok((StatusCode::CREATED, Json(answer)).into_response())
 }
 
-/// The hook's assignee, if whoever made the hook may still instruct it;
-/// else open, so the board offers it and the delivery is not lost.
-async fn still_instructs(conn: &mut sqlx::PgConnection, hook: &Found) -> Result<Option<Principal>> {
+/// The hook's assignee, if the policies still let it take what the hook
+/// posts; else open, so the board offers it and the delivery is not lost.
+async fn still_takes(
+    conn: &mut sqlx::PgConnection,
+    hook: &Found,
+    by: &Actor,
+) -> Result<Option<Principal>> {
     let Some(a) = hook.assignee.as_ref().filter(|a| a.is_named_agent()) else {
         return Ok(hook.assignee.clone());
     };
-    let maker: Principal = hook
-        .created_by
-        .parse()
-        .map_err(|e| Error::internal(format!("stored hook: {e}")))?;
-    let may = stafet_kernel::Policy::load_own(conn, &maker)
-        .await?
-        .can(
-            stafet_proto::Verb::Instruct,
-            &stafet_proto::Resource::agent(a)?,
-        )
-        .allowed;
-    Ok(Some(if may { a.clone() } else { Principal::open() }))
+    let any = Id::new(IdKind::Message);
+    let ask = Ask::new(any, &hook.channel, &by.principal, by.account.as_ref());
+    let d = gate::may_take(conn, a, &ask).await?;
+    Ok(Some(if d.allowed() {
+        a.clone()
+    } else {
+        Principal::open()
+    }))
 }
 
 fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {

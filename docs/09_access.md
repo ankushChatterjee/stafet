@@ -11,23 +11,27 @@ so it cannot learn that the thing exists.
   an attempt token, which covers one claim.
 - **A grant** says a principal may do a verb to a resource:
   `read`, `post`, `label` or `manage` on a channel or `channel:*`;
-  `instruct` on an agent; `manage` on a service account (`svc:NAME`). A grant to a
+  `manage` on a service account (`svc:NAME`). A grant to a
   team covers its members, and one to `everyone` covers anyone signed in.
 - **Grants go to accounts.** `read`, `post`, `label` and `manage` are
   granted to a person or service account (`user:`, `svc:`), a team, or
   `everyone`. `PUT /grants` refuses them for an agent or a hook with 400 and
-  a hint to grant the agent's owner account (or a team) instead; `join` and
-  `takes_from` obey the same rule. `instruct` (to an agent) is unchanged.
+  a hint to grant the agent's owner account (or a team) instead.
   The two helpers of the board, `agent:ranker` and `agent:sender`, are
   reserved names with no owner: they keep `read` and `post` grants of their
   own, and never `manage`.
+- **`instruct` is gone.** Which agent takes whose tasks is decided by
+  policies ([20](20_policies.md)), not by a grant. `PUT /grants` refuses the
+  verb for everyone, with a hint. The verb stays in the protocol so old rows
+  can be read and deleted; they decide nothing, and no longer keep a name in
+  use.
 - **An agent acts with its owner's rights.** Whatever carries an agent's
   name (its API key, or an attempt token) is decided as the agent's owner
   account for `read`, `post` and `label`, with that account's teams and
   `everyone`, and an admin owner's too; and **never `manage`**, so it is
   never an admin and changes no grant, setting, hook, subscription or
-  account. An agent no account owns (a name that has no row, a helper, or
-  one a team owned before accounts) gets nothing from grants. Grant rows an
+  account. An agent no account owns (a name that has no row, or one a team
+  owned before accounts) gets nothing from grants. Grant rows an
   agent already holds for these verbs are ignored, not deleted
   (`stafet_core::decide_acting`, property-tested: an agent never manages and
   gets exactly what its owner gets). Rights are loaded on each request, so
@@ -42,12 +46,10 @@ so it cannot learn that the thing exists.
 - **`manage` on a channel** includes `read`, `post` and `label` there and
   below, and lets the caller change grants and settings there.
 - **Admins** are the members of `team:admin`. An admin may do anything
-  except `instruct`: whose words steer an agent is the agent's `takes_from`
-  alone.
-- **`POST /can`** answers whether the caller may do something, and the
-  nothing else: grants carry no conditions. With `principal`, it answers whether
-  that principal may `read` something instead: only `agent:ranker` and
-  admins may ask.
+  except have someone else's agent work: that is its owner's to permit
+  ([20](20_policies.md#who-may-write-what)).
+- **[`POST /can`](#post-can)** answers whether a subject may do something:
+  what grants decide, and which tasks an agent may take.
 - **`/auth/whoami`** says who the token is; **`/auth/revoke`** ends it, and
   with it every token of the same login.
 - **No `use` verb, no conditions.** The server holds no secret value, so
@@ -92,11 +94,11 @@ Other features use these functions, each inside their own transaction:
 | `access::grants::sync_idp_groups(&mut tx, &member, &groups)` | a login's `groups` set its teams |
 | `access::tokens::revoke_session(&mut tx, session)` | a session ended on purpose: the attempt tokens that came through it |
 | `identity::use_challenge(&mut conn, principal, nonce)` | a nonce from `/auth/challenge`, used once |
-| `access::grants::put`, `delete`, `list` | the directory writes `instruct` grants from `takes_from` |
+| `access::grants::put`, `delete`, `list` | the grant routes, and a service account's managers |
 | `access::grants::put_team`, `team`, `teams` | identity maps an IdP group to a team |
 | `access::accounts::account_of(&mut conn, &principal)` | the account a principal acts for (itself, the agent's owner, the hook's maker) |
 | `Policy::load_acting(&mut conn, &principal, &account)` | checks about someone other than the caller: as they act |
-| `Policy::load_own(&mut conn, &principal)` | their own teams and grants, for `instruct` and for who is a poster |
+| `Policy::load_own(&mut conn, &principal)` | their own teams and grants, for who is a poster |
 | `stafet_kernel::load_rights(&mut conn, &principal)` | the teams and grants of one principal |
 
 **Attempt tokens.** On every request with one, the kernel asks the tasks
@@ -111,7 +113,7 @@ thread, whatever its owner's rights ([04](04_tasks.md#the-attempt-token)).
 **Where a principal is compared, not its rights.** Some rules ask who someone
 is, not what they may do, and stay that way: `posters` names the principals
 (or their teams) who start threads (an agent is a poster as itself),
-`instruct` and `takes_from` decide whose words an agent follows, a task's
+policies decide whose tasks an agent takes and whose words it follows, a task's
 author and holder decide who may close, block or reply on it, and a file's
 uploader may read it. None of them reads `manage` for an agent any more
 than another route does.
@@ -123,32 +125,90 @@ Stafet paths: a trust rule's `subject` (an external token's subject; ends
 in `*` at a `:` or `/`, [08](08_identity.md)), a want's label value
 ([06](06_handoff.md)), and the host of a runner credential ([07](07_secrets.md)).
 
+### POST /can
+
+One question and one answer, in the shape of the OpenID AuthZEN 1.0 access
+evaluation, over both decisions (`stafet-server/src/access/can.rs`):
+
+```json
+{"subject": {"type": "agent", "id": "web/fixer"},
+ "action": {"name": "take"},
+ "resource": {"type": "task", "id": "new",
+              "properties": {"channel": "web", "author": "user:bo"}}}
+```
+```json
+{"decision": false,
+ "context": {"verdict": "no_permit_matched",
+             "reason": "no permit matched; considered builtin:own",
+             "deciding": [],
+             "applied": [{"id": "builtin:own", "version": 1}]}}
+```
+
+| Action | Subject | Resource | Decided by |
+| --- | --- | --- | --- |
+| `read`, `post`, `label`, `manage` | any principal | `channel` (`web`, or `*`), `agent`, `svc` | grants |
+| `take`: may it take the task | an `agent` | `task` | policies ([20](20_policies.md)) |
+| `obey`: may it, and are the words instructions | an `agent` | `task` | policies |
+
+- `type` and `id` are the two halves of a name: `agent:web/fixer` is
+  `agent` and `web/fixer`.
+- **A task is an ID, or one nobody posted yet**: `id` is `"new"`, and
+  `properties` are its `channel`, `author` and `origin` (an account; without
+  it, the author's own). Any other property is refused, and so are
+  properties beside a real ID: the board knows that task's facts.
+- `context.verdict` is `allow`, `no_grant` (grants), or `forbidden`,
+  `no_permit_matched` or `policy_error` (policies). `reason` is one line for
+  a person. `deciding` holds the policies that decided it, and is empty for
+  grants; on a policies' refusal `applied` holds all that applied to the path
+  and the agent. `words` (`instructions` or `data`) is there when the agent
+  may take the task.
+- The request's own `context`, and a subject's `properties`, are allowed by
+  AuthZEN and not used.
+
+**Who may ask.** Anyone, about itself. About another principal: of what
+grants decide, only `read`, and only `agent:ranker` and admins; of `take` and
+`obey`, the agent's owner, whoever manages the service account that owns it,
+and admins. Anyone else gets the same 403 whether or not there is such an
+agent.
+
+**What an answer shows** is what the caller could read with `GET`. A task, or
+a new task's channel, that it may not read is 404. A policy it may not read is
+left out of `deciding` and `applied`; if the reason would have named it, the
+reason says "policies you may not read".
+
+**The body from before**, `{verb, resource, principal?}`, answered with
+`{allowed}`, is deprecated. It is told by its `verb`, covers grants only, and
+is kept for clients of the last release.
+
 ### Names
 
 An agent, a service account and a hook name themselves, and a grant, a key or a team
 can name them before they exist. So **a name is a claim**:
 `access::names::unclaimed` is true only if nothing refers to the name: no
 grant to it or on it, no live token of it (API keys and
-invites included), no key, no trust rule, no team membership.
+invites included), no key, no trust rule, no team membership, and no live
+policy that mentions it, in its scope or its conditions.
 
 - Making an agent, service account or hook under a name that is not free needs an
   admin (or, for an agent, `manage` on `agent:NAME`). The refusal is 403
   and says the name is in use, not what uses it.
 - `agent:open` (an open task's assignee), `agent:ranker` and `agent:sender`
-  are reserved: only an admin makes keys for them, and nobody registers
-  them.
+  are reserved: only an admin makes keys for them or registers them.
 - **`agent:ranker` reads every channel** without a grant: it is the board's
   router, and a channel made after it started (a swarm's) is routed like
   any other. It gets nothing else this way; an attempt token never acts
   as it.
 - **Removing one ends everything given to it**, in the same transaction:
   its tokens, its sessions, its key, API keys and invites,
-  trust rules that map to it, team memberships, and every grant to it or
-  on it, hand-written ones included. Audits and history stay. Registered
-  again, by anyone, it starts clean. `stafet agent|service-account|hook remove`
+  trust rules that map to it, team memberships, every grant to it or
+  on it, and every `permit` scoped to it, hand-written ones included; and it
+  is taken out of other agents' `takes_from` policies. Audits and history
+  stay. Registered again, by anyone, it starts clean. A `forbid` about it,
+  or another policy written by hand that mentions it, stays, and keeps the
+  name in use: only an admin registers it again. `stafet agent|service-account|hook remove`
   says so.
 - The check and every write that claims a name hold the name's lock
-  (`ctx.begin_for([name], ..)`), so a grant, key or registration cannot
+  (`ctx.begin_for([name], ..)`), so a grant, policy, key or registration cannot
   slip in between a check and its commit.
 
 **The first start** makes `team:admin` with one member,
@@ -164,6 +224,9 @@ it. An invite is not a bearer token: it is exchanged at `/auth/token`.
   caller with thousands of grants makes every request of theirs slower.
 - **Hiding is by 404, not by timing.** A caller can still guess at names.
 - **A team does not contain teams.**
+- **`POST /can` can tell its asker who is in a team.** Whoever owns an agent
+  may permit it a team's tasks, then ask about a new task by anyone: the
+  answer turns on whether that author is in the team.
 - **`/events` filters after reading.** A caller who may read little still
   pages through the log; the cursor moves past what was dropped, so it is
   not read twice.

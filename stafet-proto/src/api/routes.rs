@@ -64,6 +64,9 @@ pub const SERVICE_ACCOUNT: &str = "/service-accounts/{name}";
 pub const SESSIONS: &str = "/sessions";
 pub const SESSION: &str = "/sessions/{id}";
 
+pub const CREDENTIALS: &str = "/credentials";
+pub const CREDENTIAL: &str = "/credentials/{name}";
+pub const CREDENTIAL_PASSES: &str = "/credentials/passes";
 pub const CREDENTIAL_USES: &str = "/credentials/uses";
 
 pub const HOOKS: &str = "/hooks";

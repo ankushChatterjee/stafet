@@ -8,6 +8,7 @@ pub mod envelope;
 pub mod jws;
 pub mod keyring;
 pub mod mldsa;
+pub mod pass;
 pub mod tls;
 pub mod token;
 pub mod tree;

@@ -1,18 +1,69 @@
-//! `credentials`: the audit of use. The board holds no credential; each
-//! runner holds its own (`credentials:` in `runner.yaml`) and reports what
-//! its proxy was asked to do with them, by name.
+//! `credentials`: what agents work with, kept in the store beside the
+//! board, and the audit of use. A value goes from here to the store and
+//! from there to a runner, never through the board.
+
+use std::path::PathBuf;
 
 use clap::Subcommand;
-use stafet_proto::{Id, Principal, api::credentials::UsesQuery};
+use stafet_proto::{
+    Id, Principal,
+    api::credentials::{PutCredential, UsesQuery},
+    credentials::Limits,
+};
 
 use crate::{
     ctx::Ctx,
     fail::{Doing, Fail, Result},
+    input,
     out::{ago, print_table},
 };
 
 #[derive(Subcommand)]
 pub enum CredentialsCmd {
+    /// Keep a credential, or replace its value. Your agents may use it at
+    /// their next attempt, on any machine. The value is read from stdin, a
+    /// file, or a prompt. Options left out keep what they were. The name is
+    /// yours: another account may keep one of the same name.
+    #[command(
+        after_help = "examples:\n  stafet credentials set GITHUB_TOKEN --host api.github.com < token\n  stafet credentials set GITHUB_TOKEN < new-token\n  stafet credentials set DB_KEY --host db.acme.com --share team:web --from ./key"
+    )]
+    Set {
+        name: String,
+        /// A file with the value; `-` is stdin.
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+        /// Where it may be sent, such as api.github.com or *.acme.com. Repeatable.
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// The methods it may be used for; any when left out. Repeatable.
+        #[arg(long = "method")]
+        methods: Vec<String>,
+        /// The path prefixes it may be used under; any when left out. Repeatable.
+        #[arg(long = "path")]
+        paths: Vec<String>,
+        /// Who else may use it: an agent, an account's agents, or a team's. Repeatable.
+        #[arg(long = "share", value_name = "PRINCIPAL")]
+        share: Vec<Principal>,
+        /// Give the agent the value itself, without limits.
+        #[arg(long)]
+        expose: bool,
+        /// Keep it for a service account you manage, not for yourself.
+        #[arg(long, value_name = "ACCOUNT")]
+        owner: Option<Principal>,
+    },
+    /// List the credentials you keep or your agents may use: name, owner, hosts,
+    /// who shares it, which of your agents use it. Never a value.
+    #[command(after_help = "example:\n  stafet credentials list")]
+    List,
+    /// Remove a credential and its value.
+    #[command(after_help = "example:\n  stafet credentials remove GITHUB_TOKEN")]
+    Remove {
+        name: String,
+        /// Whose it is, when not yours: a service account you manage, or
+        /// anyone's if you are an admin.
+        #[arg(long, value_name = "ACCOUNT")]
+        owner: Option<Principal>,
+    },
     /// Read who used which credential, newest first: the agent, the
     /// account, the request, and whether the proxy allowed it. Yours, a
     /// service account you manage (--account), or anyone's if you are an admin.
@@ -37,13 +88,114 @@ pub enum CredentialsCmd {
 }
 
 pub async fn run(ctx: &Ctx, cmd: CredentialsCmd) -> Result<()> {
-    let CredentialsCmd::Uses {
-        account,
-        credential,
-        agent,
-        task,
-        limit,
-    } = cmd;
+    match cmd {
+        CredentialsCmd::Set {
+            name,
+            from,
+            hosts,
+            methods,
+            paths,
+            share,
+            expose,
+            owner,
+        } => {
+            let value = input::secret(from.as_deref(), "value: ")?;
+            let given = !(hosts.is_empty() && methods.is_empty() && paths.is_empty());
+            let p = PutCredential {
+                shared_with: (!share.is_empty()).then_some(share),
+                limits: given.then_some(Limits {
+                    hosts,
+                    methods,
+                    paths,
+                }),
+                expose: (given || expose).then_some(expose),
+            };
+            ctx.client()?
+                .credentials()
+                .set(owner.as_ref(), &name, &p, &value)
+                .await
+                .doing("keep the credential")?;
+            if ctx.out.json {
+                ctx.out.doc(&serde_json::json!({ "name": name }));
+            } else {
+                println!("kept  {name}; the next attempt uses it");
+            }
+            Ok(())
+        }
+        CredentialsCmd::List => list(ctx).await,
+        CredentialsCmd::Remove { name, owner } => {
+            ctx.client()?
+                .credentials()
+                .remove(owner.as_ref(), &name)
+                .await
+                .doing("remove the credential")?;
+            if ctx.out.json {
+                ctx.out.doc(&serde_json::json!({ "removed": name }));
+            } else {
+                println!("removed  {name}");
+            }
+            Ok(())
+        }
+        CredentialsCmd::Uses {
+            account,
+            credential,
+            agent,
+            task,
+            limit,
+        } => uses(ctx, account, credential, agent, task, limit).await,
+    }
+}
+
+async fn list(ctx: &Ctx) -> Result<()> {
+    let got = ctx
+        .client()?
+        .credentials()
+        .list()
+        .await
+        .doing("list the credentials")?;
+    if ctx.out.json {
+        ctx.out.doc(&got);
+        return Ok(());
+    }
+    if got.credentials.is_empty() {
+        println!("no credentials");
+        return Ok(());
+    }
+    let rows: Vec<_> = got
+        .credentials
+        .iter()
+        .map(|c| {
+            let shared: Vec<String> = c.shared_with.iter().map(ToString::to_string).collect();
+            vec![
+                c.name.clone(),
+                c.owner.to_string(),
+                if c.expose {
+                    "given to the agent".into()
+                } else {
+                    c.limits.hosts.join(", ")
+                },
+                shared.join(", "),
+                c.used_by
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                ago(c.updated_at),
+            ]
+        })
+        .collect();
+    print_table(&rows);
+    Ok(())
+}
+
+async fn uses(
+    ctx: &Ctx,
+    account: Option<Principal>,
+    credential: Option<String>,
+    agent: Option<Principal>,
+    task: Option<String>,
+    limit: Option<u32>,
+) -> Result<()> {
     let task = task
         .map(|t| Id::parse_as(stafet_proto::IdKind::Message, &t))
         .transpose()

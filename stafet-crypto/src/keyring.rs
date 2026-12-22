@@ -60,6 +60,11 @@ impl Keyring {
         &self.keys[0]
     }
 
+    /// Every key, the current one first.
+    pub fn all(&self) -> &[MasterKey] {
+        &self.keys
+    }
+
     pub fn seal(&self, context: &[u8], plaintext: &[u8]) -> Result<String, Error> {
         envelope::seal(self.current(), context, plaintext)
     }

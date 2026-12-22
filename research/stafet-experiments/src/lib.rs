@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod board;
+pub mod load;
 pub mod net;
 pub mod pg;
 pub mod proc;

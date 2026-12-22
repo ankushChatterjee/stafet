@@ -1,6 +1,6 @@
 //! docs/09 Names, docs/11 and docs/03: a name is a claim, removing a name
-//! ends what was given to it, a hook's `for` needs `instruct`, a channel's
-//! person is a person; and docs/02: a thread is read in pages to its end.
+//! ends what was given to it, a hook's `for` needs an agent that takes it,
+//! a channel's person is a person; and docs/02: a thread is read in pages to its end.
 
 use stafet_proto::{
     AgentCard, ErrorCode, Principal, Verb,
@@ -9,6 +9,7 @@ use stafet_proto::{
         directory::PutAgent,
         edges::{HookMakes, HookScheme, PutHook},
         log::{PutChannelSettings, ThreadQuery},
+        policies::PoliciesQuery,
     },
 };
 
@@ -47,13 +48,10 @@ async fn claimed_names(w: World) -> Check {
         u.client.agents().put(&fresh, &decl(&u.principal)).await,
         "registering a free name",
     )?;
-    // A grant names it, though nobody registered it.
-    // (`instruct` is the verb an agent may still be granted.)
+    // A policy names it, though nobody registered it.
     let taken = agent_name(&w, "taken")?;
-    let target = agent_name(&w, "target")?;
+    let target = w.agent("target", &[&taken]).await?.principal;
     let c = target.name().to_owned();
-    w.grant(&taken, Verb::Instruct, format!("agent:{c}"))
-        .await?;
     let r = u.client.agents().put(&taken, &decl(&u.principal)).await;
     if let Err(e) = &r {
         ensure(
@@ -65,7 +63,7 @@ async fn claimed_names(w: World) -> Check {
     refused(
         r,
         ErrorCode::Forbidden,
-        "registering a name a grant refers to",
+        "registering a name a policy refers to",
     )?;
     // The helper's names, whether or not a helper runs.
     for n in ["open", "ranker", "sender"] {
@@ -93,13 +91,11 @@ async fn removal_ends_everything(w: World) -> Check {
     let boss = w.user("boss").await?;
     let a = w.agent("removed", &[&boss.principal]).await?;
     let c = w.channel("removed");
-    let target = agent_name(&w, "target")?;
-    w.grant(
-        &a.principal,
-        Verb::Instruct,
-        format!("agent:{}", target.name()),
-    )
-    .await?;
+    // Another agent takes tasks from it too.
+    let target = w
+        .agent("target", &[&a.principal, &boss.principal])
+        .await?
+        .principal;
     ok(
         w.admin().client.agents().delete(&a.principal).await,
         "removing the agent",
@@ -107,7 +103,7 @@ async fn removal_ends_everything(w: World) -> Check {
     // Its key ended with it.
     let r = a.client.log().messages(&c, &Default::default()).await;
     refused(r, ErrorCode::Unauthenticated, "the removed agent's API key")?;
-    // No grant to it or on it is left, hand-written or from takes_from.
+    // No grant to it is left, and no policy that is about it or lists it.
     let admin = &w.admin().client;
     let to = ok(
         admin
@@ -120,21 +116,24 @@ async fn removal_ends_everything(w: World) -> Check {
         "listing grants to the agent",
     )?;
     eq(to.grants.len(), 0, "grants to the removed agent")?;
-    let on = ok(
-        admin
-            .access()
-            .grants(&GrantsQuery {
-                principal: None,
-                resource: Some(
-                    format!("agent:{}", a.principal.name())
-                        .parse()
-                        .map_err(|e: stafet_proto::Invalid| fail("a resource", e.0))?,
-                ),
-            })
-            .await,
-        "listing grants on the agent",
+    let live = ok(
+        admin.policies().list(&PoliciesQuery::default()).await,
+        "listing policies",
     )?;
-    eq(on.grants.len(), 0, "grants on the removed agent")?;
+    let left: Vec<_> = live
+        .policies
+        .iter()
+        .filter(|p| p.source.contains(a.principal.name()))
+        .map(|p| p.id)
+        .collect();
+    eq(left, vec![], "live policies that name the removed agent")?;
+    ensure(
+        live.policies.iter().any(|p| {
+            p.principal.as_ref() == Some(&target) && p.source.contains(boss.principal.name())
+        }),
+        "the other agent's takes_from without it",
+        "none",
+    )?;
     // So the name is free again, and starts clean for whoever takes it.
     let next = w.user("next-owner").await?;
     w.remove_later(&a.principal);
@@ -148,37 +147,53 @@ async fn removal_ends_everything(w: World) -> Check {
     Ok(())
 }
 
-async fn hook_for_needs_instruct(w: World) -> Check {
+async fn hook_for_needs_the_policies(w: World) -> Check {
     let u = w.user("hook-maker").await?;
     let c = w.channel("hooks");
     w.grant(&u.principal, Verb::Manage, format!("channel:{c}"))
         .await?;
-    let a = w.agent("hooked", &[]).await?;
     let name = w.unique("hook");
-    let h = PutHook {
+    let hook = Principal::hook(&name).map_err(|e| fail("a hook name", e.0))?;
+    let a = w.agent("hooked", &[]).await?;
+    let mut h = PutHook {
         channel: c.clone(),
         makes: HookMakes::Task,
         assignee: Some(a.principal.clone()),
         labels: Default::default(),
         scheme: HookScheme::Standard,
+        instructions: false,
     };
+    // A server with no master key keeps no hooks, and says so first.
+    match u.client.hooks().put(&name, &h).await {
+        Err(e) if e.code() == Some(ErrorCode::Conflict) => return Ok(()),
+        r => refused(
+            r,
+            ErrorCode::Forbidden,
+            "a hook for an agent that does not take it, by someone who may not say it does",
+        )?,
+    }
+    // An agent that already takes the hook's tasks may be named by anyone
+    // who may make the hook, but not made to follow it.
+    // The hook comes first: a list that names it claims the name.
+    h.assignee = None;
+    ok(
+        u.client.hooks().put(&name, &h).await,
+        "a hook for whoever takes its tasks",
+    )?;
+    let willing = w.agent("willing", &[&hook]).await?;
+    h.assignee = Some(willing.principal.clone());
+    h.instructions = true;
     refused(
         u.client.hooks().put(&name, &h).await,
         ErrorCode::Forbidden,
-        "a hook for an agent its maker may not instruct",
+        "a hook whose words an agent of someone else's must follow",
     )?;
-    w.grant(&u.principal, Verb::Instruct, a.principal.to_string())
-        .await?;
-    match u.client.hooks().put(&name, &h).await {
-        Ok(_) => ok(u.client.hooks().delete(&name).await, "removing the hook"),
-        // A server with no master key keeps no hooks: the refusal above is
-        // still the instruct check's, since it comes first.
-        Err(e) if e.code() == Some(ErrorCode::Conflict) => Ok(()),
-        Err(e) => Err(fail(
-            "a hook for an agent its maker instructs",
-            e.to_string(),
-        )),
-    }
+    h.instructions = false;
+    ok(
+        u.client.hooks().put(&name, &h).await,
+        "a hook for an agent that takes from it",
+    )?;
+    ok(u.client.hooks().delete(&name).await, "removing the hook")
 }
 
 async fn thread_pages(w: World) -> Check {
@@ -250,15 +265,15 @@ pub(super) fn all() -> Vec<Scenario> {
         ),
         Scenario::new(
             "names_removal_ends_everything",
-            "docs/09 Names: removing an agent ends its keys and every grant to it or on it",
+            "docs/09 Names: removing an agent ends its keys, the grants to it and the policies about it",
             &[],
             removal_ends_everything,
         ),
         Scenario::new(
-            "hook_for_needs_instruct",
-            "docs/11: a hook's `for` needs `instruct` on that agent from whoever sets it",
+            "hook_for_needs_the_policies",
+            "docs/11: a hook's `for` names an agent that takes the hook's tasks, or one whose owner sets the hook",
             &[],
-            hook_for_needs_instruct,
+            hook_for_needs_the_policies,
         ),
         Scenario::new(
             "thread_pages_to_the_end",

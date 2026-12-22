@@ -32,11 +32,14 @@ reqwest = { workspace = true, features = ["rustls"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 zeroize.workspace = true
+nix.workspace = true
+rustls-native-certs.workspace = true
 
 [dev-dependencies]
 stafet-testkit.workspace = true
 stafet-conformance.workspace = true
 stafet-client.workspace = true
 aws-lc-rs.workspace = true
+tempfile = "3"
 tracing-subscriber.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

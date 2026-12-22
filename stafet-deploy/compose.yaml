@@ -21,12 +21,14 @@ services:
       STAFET_DATABASE_URL: postgres://stafet:${STAFET_DB_PASSWORD}@db/stafet
       STAFET_LISTEN: 0.0.0.0:7171
       STAFET_PUBLIC_URL: ${STAFET_PUBLIC_URL:-http://127.0.0.1:7171}
+      # Where people and runners reach the credential store.
+      STAFET_VAULT_URL: ${STAFET_VAULT_URL:-http://127.0.0.1:7173}
       STAFET_BOOTSTRAP_ADMIN: ${STAFET_BOOTSTRAP_ADMIN:-user:admin}
       STAFET_MASTER_KEY_FILE: /run/secrets/master_key
       STAFET_OIDC_ISSUER: ${STAFET_OIDC_ISSUER:-}
       STAFET_OIDC_CLIENT_ID: ${STAFET_OIDC_CLIENT_ID:-}
     secrets: [master_key]
-    ports: ["127.0.0.1:7171:7171"]
+    ports: ["127.0.0.1:7171:7171", "127.0.0.1:7173:7173"]
     volumes: [state:/var/lib/stafet]
 
 secrets:

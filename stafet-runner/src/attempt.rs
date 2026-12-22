@@ -94,6 +94,10 @@ pub async fn run(
     };
     let ended = match a.start().await {
         Ok((proc, launch)) => a.supervise(proc, launch, stop).await,
+        Err(e @ crate::error::Error::Away(_)) => {
+            tracing::warn!(task = %a.task.id, error = %e, "gave the task back");
+            a.release(&e.to_string()).await
+        }
         Err(e) => {
             tracing::warn!(task = %a.task.id, error = %e, "attempt did not start");
             a.fail(
@@ -167,13 +171,20 @@ impl Attempt {
                 wanted.push(n.name.clone());
             }
         }
-        let got = credentials::load(
+        // This machine's own first; the rest from the store beside the
+        // board, read anew for each attempt.
+        let mine = credentials::names_for(&rt.cfg.credentials, &self.agent.name);
+        let (local, stored): (Vec<_>, Vec<_>) = wanted
+            .into_iter()
+            .partition(|n| mine.contains(n) || !rt.fetches());
+        let mut got = credentials::load(
             &rt.cfg.credentials,
             &rt.parts.sources,
             &self.agent.name,
-            &wanted,
+            &local,
         )
         .await?;
+        got.extend(credentials::fetch(&rt.board, &self.task, stored).await?);
         if let Some(g) = got
             .iter()
             .find(|g| !g.expose && !g.allow_unisolated && !iso.kind().is_isolated())

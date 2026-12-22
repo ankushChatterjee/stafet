@@ -18,7 +18,11 @@ pub struct Account {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Author {
     Account(Account),
-    Agent { name: Principal, owner: Account },
+    /// `owner` is `None` for an agent no account owns: it is only itself.
+    Agent {
+        name: Principal,
+        owner: Option<Account>,
+    },
     Hook(Principal),
 }
 
@@ -29,14 +33,16 @@ pub struct AgentFacts {
     pub owner: Account,
 }
 
-/// What the server stamped on the task.
+/// What the server stamped on the task. An `opener` or `origin` nobody
+/// recorded (a channel or a task older than the record) is `None`: it is
+/// equal to nobody and in no team.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskFacts {
     pub id: Id,
     pub channel: ChannelPath,
-    pub opener: Account,
+    pub opener: Option<Account>,
     pub author: Author,
-    pub origin: Account,
+    pub origin: Option<Account>,
 }
 
 /// Everything one decision needs. The server loads it; this crate does
@@ -121,12 +127,36 @@ impl Graph {
         Ok(())
     }
 
+    /// The actor for a fact that may be unknown. Unknown is an actor that
+    /// no principal spells and that is in nothing, one per fact, so two
+    /// unknowns do not equal each other. The attribute is always there: a
+    /// missing one would make a `forbid` that reads it an error, which
+    /// denies.
+    fn known(&mut self, a: Option<&Account>, fact: &str) -> Result<EntityUid, Error> {
+        match a {
+            Some(a) => {
+                self.account(a)?;
+                Ok(actor_uid(&a.principal))
+            }
+            None => {
+                let u = uid("Actor", &format!("unknown {fact}"));
+                self.put(u.clone(), HashMap::new(), &[]);
+                Ok(u)
+            }
+        }
+    }
+
     /// An agent is `in` its owner, so `principal in Team::"x"` holds
     /// through the owner.
-    fn agent(&mut self, name: &Principal, owner: &Account) -> Result<(), Error> {
+    fn agent(&mut self, name: &Principal, owner: Option<&Account>) -> Result<(), Error> {
         if !name.is_agent() {
             return Err(Error::Fact(format!("{name} is not an agent")));
         }
+        let Some(owner) = owner else {
+            self.put(typed_uid(name), HashMap::new(), &[]);
+            self.put(actor_uid(name), HashMap::new(), &[typed_uid(name)]);
+            return Ok(());
+        };
         self.account(owner)?;
         let attrs = HashMap::from([(
             "owner".to_owned(),
@@ -144,7 +174,7 @@ impl Graph {
                 Ok(actor_uid(&acc.principal))
             }
             Author::Agent { name, owner } => {
-                self.agent(name, owner)?;
+                self.agent(name, owner.as_ref())?;
                 Ok(actor_uid(name))
             }
             Author::Hook(h) => {
@@ -164,10 +194,10 @@ impl Graph {
 /// channel `in` the one a segment above.
 pub fn entities(facts: &Facts) -> Result<Entities, Error> {
     let mut g = Graph::default();
-    g.agent(&facts.agent.name, &facts.agent.owner)?;
+    g.agent(&facts.agent.name, Some(&facts.agent.owner))?;
     let t = &facts.task;
-    g.account(&t.opener)?;
-    g.account(&t.origin)?;
+    let opener = g.known(t.opener.as_ref(), "opener")?;
+    let origin = g.known(t.origin.as_ref(), "origin")?;
     let author = g.actor_ref(&t.author)?;
     let mut parent: Option<EntityUid> = None;
     for c in t.channel.ancestors_and_self() {
@@ -178,7 +208,7 @@ pub fn entities(facts: &Facts) -> Result<Entities, Error> {
     let attrs = HashMap::from([
         (
             "opener".to_owned(),
-            RestrictedExpression::new_entity_uid(actor_uid(&t.opener.principal)),
+            RestrictedExpression::new_entity_uid(opener),
         ),
         (
             "author".to_owned(),
@@ -186,7 +216,7 @@ pub fn entities(facts: &Facts) -> Result<Entities, Error> {
         ),
         (
             "origin".to_owned(),
-            RestrictedExpression::new_entity_uid(actor_uid(&t.origin.principal)),
+            RestrictedExpression::new_entity_uid(origin),
         ),
     ]);
     g.put(task_uid(&t.id), attrs, parent.as_slice());

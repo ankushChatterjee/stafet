@@ -20,8 +20,14 @@ async fn make(s: &TestServer, name: &str, scheme: &str, makes: &str) -> Made {
     let mut body =
         json!({"channel": "alerts", "makes": makes, "scheme": scheme, "labels": {"src": name}});
     if makes == "task" {
-        // docs/04 rule 5: the hook's maker must be one triage takes from.
-        s.grant("user:ada", Verb::Instruct, "agent:triage").await;
+        // Hers, so the hook may say that triage takes what it posts.
+        let r = ada
+            .put(
+                "/agents/triage",
+                &json!({"owner": "user:ada", "card": {"description": "triages"}}),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
         body["for"] = json!("agent:triage");
     }
     let r = ada.put(&format!("/hooks/{name}"), &body).await;

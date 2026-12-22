@@ -4,7 +4,7 @@ use cedar_policy::{
     Authorizer, Context, Decision as Cedar, Effect as CedarEffect, Entities, Policy, PolicyId,
     PolicySet, Request,
 };
-use serde::{Deserialize, Serialize};
+pub use stafet_proto::api::authzen::PolicyRef;
 
 use crate::{
     Error,
@@ -21,15 +21,7 @@ pub struct StoredPolicy {
     pub source: String,
 }
 
-/// Which policy, at which version.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct PolicyRef {
-    pub id: String,
-    pub version: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
     /// A `forbid` matched.
@@ -44,8 +36,7 @@ pub enum Verdict {
 /// Whether the words of the task are instructions to the agent, or data
 /// it is to look at. A task from a hook is data unless an `obey` permit
 /// matches; every other task's words are instructions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Words {
     Instructions,
     Data,
@@ -69,6 +60,9 @@ pub struct Decision {
     pub words: Words,
     /// The `obey` permits that made the words instructions.
     pub obeyed_by: Vec<PolicyRef>,
+    /// The `obey` forbids that kept a hook's words data, those that failed
+    /// among them.
+    pub kept_data_by: Vec<PolicyRef>,
     /// Policies that failed. A failing `permit` only fails to permit; a
     /// failing `forbid` denies.
     pub problems: Vec<Problem>,
@@ -79,31 +73,44 @@ impl Decision {
         self.verdict == Verdict::Allow
     }
 
-    /// One line for a person.
+    /// One line for a person. It names at most [`NAMED`] policies: a board
+    /// of many agents has one or more for each, and `in_scope` has them all.
     pub fn reason(&self) -> String {
-        let ids = |v: &[PolicyRef]| {
-            v.iter()
-                .map(|p| p.id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        say(self.verdict, &self.named(), false)
+    }
+
+    /// The policies a reason names: on a refusal no policy made, those that
+    /// were considered.
+    fn named(&self) -> Vec<PolicyRef> {
         match self.verdict {
-            Verdict::Allow => format!("allowed by {}", ids(&self.deciding)),
-            Verdict::Forbidden => format!("forbidden by {}", ids(&self.deciding)),
-            Verdict::NoPermitMatched => {
-                format!("no permit matched; considered {}", ids(&self.in_scope))
-            }
-            Verdict::PolicyError => format!(
-                "a policy failed: {}",
-                self.problems
-                    .iter()
-                    .map(|p| p.policy.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Verdict::Allow | Verdict::Forbidden => self.deciding.clone(),
+            Verdict::NoPermitMatched => self.in_scope.clone(),
+            Verdict::PolicyError => self.problems.iter().map(|p| p.policy.clone()).collect(),
         }
     }
 }
+
+/// `verdict` in words, naming `ids`; `hidden` when some were left out
+/// because the reader may not read them.
+pub(crate) fn say(verdict: Verdict, ids: &[PolicyRef], hidden: bool) -> String {
+    let mut named: Vec<String> = ids.iter().take(NAMED).map(|p| p.id.clone()).collect();
+    if ids.len() > NAMED {
+        named.push(format!("and {} more", ids.len() - NAMED));
+    }
+    if hidden {
+        named.push("policies you may not read".into());
+    }
+    let named = named.join(", ");
+    match verdict {
+        Verdict::Allow => format!("allowed by {named}"),
+        Verdict::Forbidden => format!("forbidden by {named}"),
+        Verdict::NoPermitMatched => format!("no permit matched; considered {named}"),
+        Verdict::PolicyError => format!("a policy failed: {named}"),
+    }
+}
+
+/// The most policies [`Decision::reason`] names.
+const NAMED: usize = 10;
 
 /// Stored policies, parsed once. Parsing costs about ten times what
 /// deciding does, so the server builds one per set of policies it loads
@@ -202,6 +209,7 @@ pub fn decide_with(facts: &Facts, bundle: &Bundle) -> Result<Decision, Error> {
         in_scope: bundle.in_scope.clone(),
         words: Words::Data,
         obeyed_by: Vec::new(),
+        kept_data_by: Vec::new(),
         problems,
     };
     if broken_forbid {
@@ -217,6 +225,19 @@ pub fn decide_with(facts: &Facts, bundle: &Bundle) -> Result<Decision, Error> {
                 d.obeyed_by = obey.reasons.iter().map(|i| bundle.version(i)).collect();
             } else {
                 d.words = Words::Data;
+                // With no forbid, an unsatisfied `obey` has no reasons.
+                let mut kept: Vec<PolicyRef> = if obey.allow {
+                    Vec::new()
+                } else {
+                    obey.reasons.iter().map(|i| bundle.version(i)).collect()
+                };
+                kept.extend(
+                    obey.errors
+                        .iter()
+                        .filter(|(id, _)| bundle.is_forbid(id))
+                        .map(|(id, _)| bundle.version(id)),
+                );
+                d.kept_data_by = kept;
             }
         }
     } else if !deciding.is_empty() {

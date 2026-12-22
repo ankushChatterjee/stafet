@@ -3,7 +3,7 @@ import { Follower } from './follow.js';
 import { type RetryPolicy, defaultRetry, delay, sleep } from './retry.js';
 import { Claim, TaskRef } from './task.js';
 import type {
-  Agent, BatchTask, ChannelSummary, ClaimQuery, EventQuery, FeedItem, Labels, Message, NewTask, StafetEvent,
+  Agent, BatchTask, ChannelSummary, ClaimQuery, EventQuery, FeedItem, Labels, Message, NewTask, StafetEvent, Words,
   Task, TaskPage, TaskQuery, WhoAmI,
 } from './types.js';
 import { type Handler, type WorkOptions, work } from './work.js';
@@ -175,12 +175,12 @@ export class Stafet {
    */
   async claim(q: ClaimQuery & { signal?: AbortSignal } = {}): Promise<Claim | null> {
     const { signal, wait, agents, ...rest } = q;
-    const r = await this.request<{ task: Task | null; token?: string | null; agent?: Agent | null }>('POST', '/tasks/claim', {
+    const r = await this.request<{ task: Task | null; token?: string | null; agent?: Agent | null; words?: Words | null }>('POST', '/tasks/claim', {
       body: { ...rest, agents: agents?.map(principal), wait },
       ...(wait !== undefined ? { wait } : {}),
       ...(signal ? { signal } : {}),
     });
-    return r.task ? new Claim(this, r.task, r.token ?? undefined, r.agent ?? undefined) : null;
+    return r.task ? new Claim(this, r.task, r.token ?? undefined, r.agent ?? undefined, r.words ?? undefined) : null;
   }
 
   /**

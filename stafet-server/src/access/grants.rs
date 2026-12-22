@@ -1,5 +1,5 @@
 //! Grants and teams as functions other features call inside their own
-//! transactions (the directory writes `instruct` grants from `takes_from`).
+//! transactions.
 
 use sqlx::{PgConnection, Row};
 use stafet_kernel::{ADMIN_TEAM, Error, Result};
@@ -8,14 +8,18 @@ use stafet_proto::{
     api::access::{Grant, Team},
 };
 
-/// Refuses a grant an agent or a hook may not hold: `read`, `post`,
-/// `label` and `manage` go to accounts, teams and `everyone`.
+/// Refuses a grant an agent or a hook may not hold (`read`, `post`,
+/// `label` and `manage` go to accounts, teams and `everyone`), and any new
+/// `instruct`, which policies replaced.
 fn may_hold(g: &Grant) -> Result<()> {
     stafet_core::may_hold(&g.principal, g.verb).map_err(|why| {
-        Error::invalid(why).with_hint(
+        Error::invalid(why).with_hint(if g.verb == Verb::Instruct {
+            "the agent's owner says whose tasks it takes: takes_from in its agent.yaml, \
+             `stafet join`, or a policy (docs/20_policies.md)"
+        } else {
             "grant it to the agent's owner account, a team or everyone: an agent acts with \
-             its owner's rights",
-        )
+             its owner's rights"
+        })
     })
 }
 

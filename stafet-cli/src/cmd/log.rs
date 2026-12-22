@@ -5,9 +5,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use stafet_proto::{
     ChannelPath, EventKind, Id, Principal,
-    api::log::{
-        ChannelsQuery, EventsQuery, JoinPolicy, MessagesQuery, PostMessage, PutChannelSettings,
-    },
+    api::log::{ChannelsQuery, EventsQuery, MessagesQuery, PostMessage, PutChannelSettings},
     credentials::Need,
 };
 
@@ -98,7 +96,7 @@ pub enum ChannelCmd {
     /// Change a channel's settings. A setting left out keeps its value.
     #[command(after_help = "examples:
   stafet channel set web --person user:ada --start-deadline 5m
-  stafet channel set swarms/acme-v2 --poster agent:lead --join open \\
+  stafet channel set swarms/acme-v2 --poster agent:lead \\
     --description \"Build acme-cart v2. Work in your own worktree.\"")]
     Set {
         channel: ChannelPath,
@@ -116,9 +114,8 @@ pub enum ChannelCmd {
         /// "" clears it.
         #[arg(long)]
         description: Option<String>,
-        /// Who may join agents: "closed" (the channel's manager, with the
-        /// agent's owner) or "open" (the agent's owner).
-        #[arg(long, value_parser = ["open", "closed"])]
+        /// Gone: an agent's owner joins it to any channel they may read.
+        #[arg(long, hide = true)]
         join: Option<String>,
         /// Gone: every channel offers its open tasks to the agents that
         /// fit them. Interchangeable workers are one agent with many
@@ -141,15 +138,15 @@ pub enum ChannelCmd {
     },
 }
 
-/// Join an agent to a channel: it reads the channel, and the channel's
-/// posters may give it work. Run by the agent's owner.
+/// Let an agent take any task in a channel and under it. Run by the
+/// agent's owner, who must be able to read the channel; it writes the same
+/// policy as `stafet policy allow`.
 #[derive(Args)]
 #[command(after_help = "example:\n  stafet join swarms/acme-v2 agent:pricing")]
 pub struct Join {
     /// The channel, by path or by its stafet:// address.
     channel: String,
-    /// The agent; the signed-in one when left out.
-    agent: Option<Principal>,
+    agent: Principal,
 }
 
 /// A channel path from a path or a `stafet://host/channel` address.
@@ -165,13 +162,9 @@ fn channel_of(s: &str) -> Result<ChannelPath> {
 pub async fn join(ctx: &Ctx, j: Join) -> Result<()> {
     let channel = channel_of(&j.channel)?;
     let c = ctx.client()?;
-    let agent = match j.agent {
-        Some(a) => a,
-        None => c.auth().whoami().await.doing("find who you are")?.principal,
-    };
     let m = c
         .log()
-        .join(&channel, &agent)
+        .join(&channel, &j.agent)
         .await
         .doing("join the agent to the channel")?;
     let s = c.log().settings(&channel).await.ok();
@@ -181,15 +174,10 @@ pub async fn join(ctx: &Ctx, j: Join) -> Result<()> {
         return Ok(());
     }
     println!("joined  {}  #{channel}", m.agent);
-    if let Some(s) = s {
-        if !s.posters.is_empty() {
-            let p: Vec<String> = s.posters.iter().map(ToString::to_string).collect();
-            println!("takes work from  {}", p.join(", "));
-        }
-        if let Some(d) = s.description {
-            println!();
-            println!("{d}");
-        }
+    println!("takes any task there  ({})", m.policy);
+    if let Some(d) = s.and_then(|s| s.description) {
+        println!();
+        println!("{d}");
     }
     Ok(())
 }
@@ -397,17 +385,22 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                 )
                 .way("for interchangeable workers, run one agent with many sessions: stafet runner init NAME --agent AGENT --slots N"));
             }
+            if join.is_some() {
+                return Err(Fail::misuse(
+                    "--join is gone: an agent's owner says what it takes, wherever they may read",
+                )
+                .way("give them read and post on the channel, and they run: stafet join CHANNEL AGENT"));
+            }
             if person.is_none()
                 && start_deadline.is_none()
                 && posters.is_empty()
                 && description.is_none()
-                && join.is_none()
                 && wave1_max.is_none()
                 && needs.is_empty()
                 && !no_needs
             {
                 return Err(Fail::misuse(
-                    "set at least one of --person, --start-deadline, --poster, --description, --join, --wave1-max, --need",
+                    "set at least one of --person, --start-deadline, --poster, --description, --wave1-max, --need",
                 ));
             }
             let needs = if no_needs {
@@ -451,10 +444,7 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                 start_deadline: start_deadline.or(Some(now.start_deadline)),
                 posters,
                 description,
-                join: join.map(|j| match j.as_str() {
-                    "open" => JoinPolicy::Open,
-                    _ => JoinPolicy::Closed,
-                }),
+                join: None,
                 dispatch: None,
                 wave1_max,
                 needs,
@@ -509,7 +499,6 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                 posters.join(", ")
             },
         ),
-        ("join", got.join.as_str().into()),
         ("first wave", format!("{} agents at most", got.wave1_max)),
     ];
     if let Some(c) = opened.as_ref().filter(|c| c.opener.is_some()) {
@@ -532,7 +521,7 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
     }
     if let Some(members) = members {
         let m: Vec<String> = members.iter().map(|m| m.agent.to_string()).collect();
-        rows.push(("members", if m.is_empty() { none() } else { m.join(", ") }));
+        rows.push(("joined", if m.is_empty() { none() } else { m.join(", ") }));
     }
     pairs(&rows);
     if let Some(d) = got.description {

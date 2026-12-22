@@ -6,22 +6,23 @@ use axum::{Json, extract::State, http::StatusCode, response::Response};
 use sqlx::{Postgres, QueryBuilder};
 use stafet_kernel::{Caller, Ctx, Error, Path, Query, Result, Write};
 use stafet_proto::{
-    ChannelPath, Id, IdKind, Principal, Resource, Task, Verb,
+    ChannelPath, Id, IdKind, Principal, Task, Verb,
     api::tasks::{
         BatchTask, CreateBatch, CreateTask, MAX_BATCH, NeedRef, StateFilter, Tasks, TasksQuery,
     },
 };
 
 use super::{actions::visible, store};
+use crate::policies::gate::{self, Ask, Gate};
 
 /// The states `GET /tasks` lists by default. The same list as the
 /// `tasks_open` index, so the planner can use it.
 const OPEN: &str = "('waiting', 'ready', 'claimed', 'blocked')";
 
 /// Checks a new task's access and answers the channels to lock: its own
-/// and its needs'. The caller posts in the channel, may instruct the
-/// assignee when it names one, and may read every need. An open task's
-/// gate is checked when an agent claims it.
+/// and its needs'. The caller posts in the channel, an agent it names may
+/// take what the caller posts there, and the caller may read every need. An
+/// open task's agents are asked about at each offer and claim.
 async fn prepare(
     ctx: &Ctx,
     caller: &Caller,
@@ -30,12 +31,22 @@ async fn prepare(
     needs: &[Id],
 ) -> Result<BTreeSet<ChannelPath>> {
     caller.require_on_channel(Verb::Post, channel)?;
-    for a in assignees.into_iter().flatten() {
-        if a.is_named_agent() && !caller.can(Verb::Instruct, &Resource::agent(a)?) {
-            return Err(
-                Error::forbidden(format!("{} may not instruct {a}", caller.principal))
-                    .with_hint(format!("{a}'s takes_from decides who may give it tasks")),
-            );
+    let named: BTreeSet<&Principal> = assignees
+        .into_iter()
+        .flatten()
+        .filter(|a| a.is_named_agent())
+        .collect();
+    if !named.is_empty() {
+        let mut conn = ctx.conn().await?;
+        let origin = store::origin_for(&mut conn, caller).await?;
+        let any = Id::new(IdKind::Message);
+        let ask = Ask::new(any, channel, &caller.principal, origin.as_ref());
+        let gate = Gate::load(&mut conn, named.iter().copied(), &[ask]).await?;
+        for a in named {
+            let d = gate.ask(a, &ask)?;
+            if !d.allowed() {
+                return Err(gate::refusal(a, &d));
+            }
         }
     }
     let mut locks = BTreeSet::from([channel.clone()]);

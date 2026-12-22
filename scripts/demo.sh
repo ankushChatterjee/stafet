@@ -84,7 +84,6 @@ echo
 echo '$ stafet api-key new agent:ranker ...'
 stafet api-key new agent:ranker --name demo-ranker --ttl 1d --out "$STAFET_HOME/ranker.token" >/dev/null
 run stafet grant agent:ranker post channel:helper
-run stafet grant agent:demo/reviewer read channel:demo
 cp examples/helper/helper.yaml "$STAFET_HOME/"
 printf '\n$ stafet helper start --config examples/helper/helper.yaml\n'
 STAFET_URL="http://127.0.0.1:$port" \

@@ -4,15 +4,24 @@
 //! this repo: `cargo test -p stafet-server --test conformance -- --ignored`.
 
 mod common;
+mod support;
 
 use std::time::Duration;
 
 use stafet_client::{Client, StaticToken};
 use stafet_conformance::{Options, Outcome};
+use stafet_testkit::TestServer;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_scenario_passes() {
-    let server = server(3).await;
+    // With a master key, or the hook scenarios have nothing to check.
+    let key = support::master_key_file();
+    let k = key.clone();
+    let server = TestServer::start_custom(features(3), move |c| {
+        quick(c);
+        c.master_key_file = Some(k);
+    })
+    .await;
     let admin = server.admin().await;
     let client = Client::builder(&server.url)
         .credential(StaticToken::new(admin.token.clone()))
@@ -46,6 +55,7 @@ async fn every_scenario_passes() {
         report.failed(),
         report.skipped()
     );
+    let _ = std::fs::remove_file(key);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -100,4 +110,4 @@ async fn the_oracle_finds_no_unexpected_difference() {
     );
 }
 
-use common::server;
+use common::{features, quick, server};

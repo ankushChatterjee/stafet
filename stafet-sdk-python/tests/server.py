@@ -75,7 +75,7 @@ class TestServer:
         return Stafet(self.url, k["token"])
 
     def agent(self, name: str, concurrent: int = 1) -> Stafet:
-        """Registers an agent that user:admin may instruct, and signs in as it."""
+        """Registers an agent that takes tasks from user:admin, and signs in as it."""
         self.admin.request("PUT", f"/agents/agent:{name}", body={
             "owner": "user:admin", "card": {"description": "test"},
             "takes_from": ["user:admin"], "limits": {"concurrent": concurrent}})

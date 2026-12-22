@@ -6,7 +6,11 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use stafet_proto::{
     Principal, Resource, Verb,
-    api::access::{CanRequest, DeleteGrant, Grant, GrantsQuery, PutGrant, PutTeam, PutTrustRule},
+    api::{
+        access::{DeleteGrant, Grant, GrantsQuery, PutGrant, PutTeam, PutTrustRule},
+        authzen::{EvaluationRequest, NewTask, TaskAsked},
+        policies::{PolicyAction, Words},
+    },
 };
 
 use crate::{
@@ -22,7 +26,7 @@ use crate::{
 )]
 pub struct GrantArgs {
     principal: Principal,
-    /// read, post, label, manage or instruct.
+    /// read, post, label or manage.
     verb: Verb,
     /// channel:NAME, channel:*, agent:NAME or svc:NAME.
     resource: Resource,
@@ -47,12 +51,44 @@ pub struct GrantsArgs {
     principal: Option<Principal>,
 }
 
-/// Ask whether you may do something: exit 0 yes, 1 no.
+/// Ask whether you may do something, or an agent of yours may take a task:
+/// exit 0 yes, 1 no.
 #[derive(Args)]
-#[command(after_help = "example:\n  stafet can post channel:web")]
+#[command(
+    after_help = "examples:\n  stafet can post channel:web\n  stafet can take msg_0193… --agent agent:fixer\n  stafet can take channel:web --agent agent:fixer --author user:bo"
+)]
 pub struct CanArgs {
-    verb: Verb,
-    resource: Resource,
+    /// read, post, label or manage; or take or obey, about an agent.
+    #[arg(value_parser = parse_asked)]
+    action: Asked,
+    /// channel:NAME, channel:*, agent:NAME or svc:NAME. For take and obey, a
+    /// task's ID, or channel:NAME for a task not posted yet.
+    resource: String,
+    /// For take and obey: which agent. Without it, you, if you are one.
+    #[arg(long)]
+    agent: Option<Principal>,
+    /// For a task not posted yet: who would post it. Without it, you.
+    #[arg(long)]
+    author: Option<Principal>,
+    /// For a task not posted yet: the account that started the work.
+    /// Without it, the author's own.
+    #[arg(long)]
+    origin: Option<Principal>,
+}
+
+#[derive(Clone, Copy)]
+enum Asked {
+    Grant(Verb),
+    Policy(PolicyAction),
+}
+
+fn parse_asked(s: &str) -> std::result::Result<Asked, String> {
+    if let Some(a) = PolicyAction::ALL.into_iter().find(|a| a.as_str() == s) {
+        return Ok(Asked::Policy(a));
+    }
+    s.parse()
+        .map(Asked::Grant)
+        .map_err(|_| "expected read, post, label, manage, take or obey".into())
 }
 
 /// Show a team, or set its members.
@@ -165,26 +201,94 @@ pub async fn grants(ctx: &Ctx, a: GrantsArgs) -> Result<()> {
     Ok(())
 }
 
+/// The task `take` and `obey` ask about: one there is, or one `author`
+/// might post.
+fn task_asked(a: &CanArgs, me: &Principal) -> Result<TaskAsked> {
+    if let Some(c) = a.resource.strip_prefix("channel:") {
+        return Ok(TaskAsked::New(NewTask {
+            channel: c
+                .parse()
+                .map_err(|e: stafet_proto::Invalid| Fail::misuse(e.to_string()))?,
+            author: a.author.clone().unwrap_or_else(|| me.clone()),
+            origin: a.origin.clone(),
+        }));
+    }
+    if a.author.is_some() || a.origin.is_some() {
+        return Err(Fail::misuse(
+            "--author and --origin are for a task not posted yet: name its channel:NAME",
+        ));
+    }
+    a.resource
+        .parse()
+        .map(TaskAsked::Existing)
+        .map_err(|e: stafet_proto::Invalid| Fail::misuse(e.to_string()))
+}
+
 pub async fn can(ctx: &Ctx, a: CanArgs) -> Result<()> {
-    let r = CanRequest {
-        verb: a.verb,
-        resource: a.resource.clone(),
-        principal: None,
-    };
-    let got = ctx.client()?.access().can(&r).await.doing("ask")?;
+    match a.action {
+        Asked::Grant(verb) => can_by_grant(ctx, &a, verb).await,
+        Asked::Policy(action) => can_by_policy(ctx, &a, action).await,
+    }
+}
+
+async fn can_by_grant(ctx: &Ctx, a: &CanArgs, verb: Verb) -> Result<()> {
+    if a.agent.is_some() || a.author.is_some() || a.origin.is_some() {
+        return Err(Fail::misuse(
+            "--agent, --author and --origin go with take and obey",
+        ));
+    }
+    let resource: Resource = a
+        .resource
+        .parse()
+        .map_err(|e: stafet_proto::Invalid| Fail::misuse(e.to_string()))?;
+    let c = ctx.client()?;
+    let me = c.auth().whoami().await.doing("ask who this is")?.principal;
+    let q = EvaluationRequest::grant(&me, verb, &resource);
+    let got = c.access().can(&q).await.doing("ask")?;
     if ctx.out.json {
         ctx.out.doc(&got);
-    } else if got.allowed {
+    } else if got.decision {
         println!("yes");
     }
-    if got.allowed {
-        Ok(())
-    } else {
-        Err(Fail::error(
-            "not_allowed",
-            format!("you may not {} {}", a.verb, a.resource),
-        ))
+    if got.decision {
+        return Ok(());
     }
+    Err(Fail::error(
+        "not_allowed",
+        format!("you may not {verb} {resource}"),
+    ))
+}
+
+async fn can_by_policy(ctx: &Ctx, a: &CanArgs, action: PolicyAction) -> Result<()> {
+    let c = ctx.client()?;
+    let me = c.auth().whoami().await.doing("ask who this is")?.principal;
+    let agent = a.agent.as_ref().unwrap_or(&me);
+    if !agent.is_agent() {
+        return Err(Fail::misuse("say which agent, with --agent agent:NAME"));
+    }
+    let q = EvaluationRequest::policy(agent, action, &task_asked(a, &me)?);
+    let got = c.access().can(&q).await.doing("ask")?;
+    if ctx.out.json {
+        ctx.out.doc(&got);
+    } else if got.decision {
+        let data = if got.context.words == Some(Words::Data) {
+            "; its words are data"
+        } else {
+            ""
+        };
+        println!("yes: {}{data}", got.context.reason);
+    }
+    if got.decision {
+        return Ok(());
+    }
+    Err(Fail::error(
+        "not_allowed",
+        format!(
+            "{agent} may not {} it: {}",
+            action.as_str(),
+            got.context.reason
+        ),
+    ))
 }
 
 pub async fn team(ctx: &Ctx, a: TeamArgs) -> Result<()> {

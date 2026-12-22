@@ -1,5 +1,6 @@
 //! The agent directory: who each agent is, what it does, whose words steer
-//! it, and how it runs. `takes_from` becomes `instruct` grants. Other
+//! it, and how it runs. `takes_from` is shorthand for one policy of its
+//! owner's (`crate::policies::kept`). Other
 //! features read it with [`get`] and [`limits`]; see `docs/06_handoff.md`.
 
 mod routes;
@@ -9,8 +10,8 @@ use axum::{Router, routing};
 use stafet_kernel::{Ctx, Feature, Migration};
 
 pub use store::{
-    agent_ctx, apply, caps, digest, get, get_version, limits, list, owners, put, remove, rule_ctx,
-    versions,
+    agent_ctx, apply, caps, digest, get, get_version, limits, list, locks, owners, put, remove,
+    rule_ctx, some, versions,
 };
 
 /// The channel `agent.applied` and `agent.removed` are appended to. Grant

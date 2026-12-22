@@ -3,15 +3,20 @@
 //! table does not list answers.
 
 use reqwest::Method;
+use serde_json::json;
 use stafet_proto::{
-    Verb,
-    api::{access::CanRequest, log::PostMessage},
+    Resource, Verb,
+    api::{
+        access::PutGrant,
+        authzen::{EvaluationRequest, Verdict},
+        log::PostMessage,
+    },
 };
 
 use super::log::post;
 use crate::{
     Body, Scenario,
-    check::{Check, Failure, eq, fail, ok, refused},
+    check::{Check, Failure, ensure, eq, fail, ok, refused},
     routes::{Fixture, Stranger, concrete, matches, table},
     world::World,
 };
@@ -174,17 +179,71 @@ async fn can_explains(w: World) -> Check {
     let c = w.channel("x");
     w.grant(&u.principal, Verb::Read, format!("channel:{c}"))
         .await?;
-    let ask = |verb| CanRequest {
-        verb,
-        resource: format!("channel:{}", c.child("deeper").expect("a channel"))
-            .parse()
-            .expect("r"),
-        principal: None,
-    };
+    let deeper = c.child("deeper").map_err(|e| fail("a channel", e.0))?;
+    let ask =
+        |verb| EvaluationRequest::grant(&u.principal, verb, &Resource::Channel(deeper.clone()));
     let yes = u.client.access().can(&ask(Verb::Read)).await?;
-    eq(yes.allowed, true, "read under a granted channel")?;
+    eq(yes.decision, true, "read under a granted channel")?;
+    eq(yes.context.verdict, Verdict::Allow, "its verdict")?;
     let no = u.client.access().can(&ask(Verb::Post)).await?;
-    eq(no.allowed, false, "post with only read")
+    eq(no.decision, false, "post with only read")?;
+    eq(no.context.verdict, Verdict::NoGrant, "its verdict")?;
+    ensure(!no.context.reason.is_empty(), "a reason", "none")?;
+    ensure(
+        no.context.deciding.is_empty() && no.context.applied.is_empty(),
+        "no policy named: grants decide it",
+        format!("{no:?}"),
+    )?;
+    refused(
+        u.client
+            .access()
+            .can(&EvaluationRequest::grant(
+                &w.admin().principal,
+                Verb::Read,
+                &Resource::Channel(c.clone()),
+            ))
+            .await,
+        ErrorCode::Forbidden,
+        "asking about another principal",
+    )?;
+    // The deprecated body gets the answer it always had.
+    let old = w
+        .raw()
+        .send(
+            Method::POST,
+            "/can",
+            Some(u.token()),
+            &[],
+            Body::Json(json!({"verb": "read", "resource": format!("channel:{c}")})),
+        )
+        .await
+        .map_err(|e| fail("an answer", e))?;
+    eq(
+        &old.body,
+        &json!({"allowed": true}),
+        "the deprecated body's answer",
+    )
+}
+
+async fn instruct_is_refused(w: World) -> Check {
+    let u = w.user("instructor").await?;
+    let a = w.agent("instructed", &[]).await?;
+    let g = PutGrant {
+        principal: u.principal.clone(),
+        verb: Verb::Instruct,
+        resource: a
+            .principal
+            .to_string()
+            .parse()
+            .map_err(|e: stafet_proto::Invalid| fail("a resource", e.0))?,
+    };
+    let e = match w.admin().client.access().put_grant(&g).await {
+        Err(e) => e,
+        Ok(g) => return Err(fail("a new instruct grant refused", format!("{g:?}"))),
+    };
+    eq(e.code(), Some(ErrorCode::Invalid), "a new instruct grant")?;
+    let hint = e.api().and_then(|a| a.hint.clone()).unwrap_or_default();
+    ensure(hint.contains("polic"), "a hint pointing at policies", hint)
 }
 
 async fn trusted_follows_takes_from(w: World) -> Check {
@@ -259,9 +318,15 @@ pub(super) fn all() -> Vec<Scenario> {
     vec![
         Scenario::new(
             "trusted_follows_takes_from",
-            "docs/03 and docs/09: trusted is whether the author may instruct the reading agent",
+            "docs/03 and docs/20: trusted is whether the reading agent would take the author's task and follow it",
             &[],
             trusted_follows_takes_from,
+        ),
+        Scenario::new(
+            "instruct_is_refused",
+            "docs/09: a new instruct grant is refused, with a hint pointing at policies",
+            &[],
+            instruct_is_refused,
         ),
         Scenario::new(
             "grants_cover_subchannels",
@@ -289,7 +354,7 @@ pub(super) fn all() -> Vec<Scenario> {
         ),
         Scenario::new(
             "can_explains",
-            "docs/09 POST /can: grants on a channel cover what is under it",
+            "docs/09 POST /can: what grants decide, asked and answered in the AuthZEN shape; about others, refused; the deprecated body still works",
             &[],
             can_explains,
         ),

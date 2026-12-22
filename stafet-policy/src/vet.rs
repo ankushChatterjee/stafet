@@ -1,6 +1,8 @@
 //! Checking a policy before it is stored, and who may store it.
 
-use cedar_policy::{PolicySet, ValidationMode, Validator};
+use std::collections::BTreeSet;
+
+use cedar_policy::{Policy, PolicySet, ValidationMode, Validator};
 use serde_json::Value;
 use stafet_proto::{ChannelPath, Principal, PrincipalKind};
 
@@ -45,6 +47,10 @@ pub struct Vetted {
     pub principal: PrincipalScope,
     /// The path `resource in Channel::"x"` names; `None` is everywhere.
     pub path: Option<ChannelPath>,
+    /// Every principal the source names, in its scope or its conditions.
+    /// A name something mentions is taken: whoever got it next would
+    /// inherit what the policy says of it.
+    pub mentions: BTreeSet<Principal>,
 }
 
 impl Vetted {
@@ -103,7 +109,30 @@ pub fn vet(source: &str) -> Result<Vetted, VetError> {
         action,
         principal,
         path,
+        mentions: mentions_of(policy),
     })
+}
+
+/// The principals among a policy's entity literals: `Agent::"x"` and the
+/// `Actor::"agent:x"` that stands for it are both `agent:x`.
+fn mentions_of(policy: &Policy) -> BTreeSet<Principal> {
+    policy
+        .entity_literals()
+        .iter()
+        .filter_map(|u| {
+            let id = u.id().unescaped();
+            let kind = match u.type_name().to_string().as_str() {
+                "Actor" => return id.parse().ok(),
+                "User" => PrincipalKind::User,
+                "Svc" => PrincipalKind::Svc,
+                "Team" => PrincipalKind::Team,
+                "Agent" => PrincipalKind::Agent,
+                "Hook" => PrincipalKind::Hook,
+                _ => return None,
+            };
+            Principal::new(kind, id).ok()
+        })
+        .collect()
 }
 
 fn entity(v: &Value) -> Option<(&str, &str)> {

@@ -202,7 +202,7 @@ pub struct ClaimRequest {
     pub model: Option<String>,
 }
 
-/// All three are `None` when nothing was ready.
+/// All are `None` when nothing was ready.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClaimResponse {
     pub task: Option<Task>,
@@ -214,6 +214,10 @@ pub struct ClaimResponse {
     /// What the task's channel says to whoever works there.
     #[serde(default)]
     pub channel: Option<ClaimedChannel>,
+    /// How the agent is to read the task's words. `None` for a person's
+    /// claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<super::policies::Words>,
 }
 
 /// A claimed task's channel, as its settings apply: what it is for, and

@@ -23,7 +23,8 @@ use sqlx::PgConnection;
 use stafet_kernel::{Attempt, AttemptCheck, BoxFuture, Ctx, Feature, Migration, Result, Sweep};
 use stafet_proto::Principal;
 
-pub use store::{LiveClaim, attach, create, live_claim, live_claims, load};
+pub use actions::visible;
+pub use store::{LiveClaim, attach, create, live_claim, live_claims, load, load_all};
 
 /// What an install may tune. Every copy of one install gets the same.
 #[derive(Debug, Clone)]

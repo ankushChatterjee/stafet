@@ -5,19 +5,12 @@ use serde_json::json;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_kernel::{Actor, Error, NewEvent, Result, Tx};
 use stafet_proto::{
-    Agent, ChannelPath, EventKind, Limits, Principal, Resource, Timestamp, Verb,
-    api::{
-        access::Grant,
-        directory::{AgentVersion, PutAgent},
-    },
+    Agent, ChannelPath, EventKind, Limits, Principal, Timestamp,
+    api::directory::{AgentVersion, PutAgent},
 };
 use time::OffsetDateTime;
 
-use crate::access::grants;
-
-/// Who `instruct` grants written from `takes_from` are recorded as. Not a
-/// principal, so no caller can write a grant that looks like one of these.
-const WRITER: &str = "directory";
+use crate::policies;
 
 macro_rules! select_agents {
     ($rest:literal) => {
@@ -84,6 +77,15 @@ pub async fn get(conn: &mut PgConnection, name: &Principal) -> Result<Option<Age
         .fetch_all(&mut *conn)
         .await?;
     Ok(agents_from(conn, &rows).await?.pop())
+}
+
+/// The registered agents among `names`, by name.
+pub async fn some(conn: &mut PgConnection, names: &[String]) -> Result<Vec<Agent>> {
+    let rows = sqlx::query(select_agents!("where a.name = any($1) order by a.name"))
+        .bind(names)
+        .fetch_all(&mut *conn)
+        .await?;
+    agents_from(conn, &rows).await
 }
 
 /// Every registered agent, by name.
@@ -232,9 +234,16 @@ fn check(name: &Principal, d: &PutAgent) -> Result<()> {
     Ok(())
 }
 
-/// Registers or replaces `name`'s declaration and its `instruct` grants.
-/// `tx` holds the agent's lock and [`super::CHANNEL`]'s. A declaration
-/// with the digest of the current one changes nothing.
+/// The channels a write to the directory holds: its own, and the policies',
+/// since a declaration's `takes_from` is one.
+pub fn locks() -> [ChannelPath; 2] {
+    [channel(), policies::channel()]
+}
+
+/// Registers or replaces `name`'s declaration and the policy its
+/// `takes_from` is. `tx` holds the agent's lock and [`locks`]. A
+/// declaration with the digest of the current one makes no new version; the
+/// policy is made to say what it lists all the same.
 pub async fn put(tx: &mut Tx, by: &Actor, name: &Principal, d: PutAgent) -> Result<Agent> {
     apply(tx, by, name, d, None).await
 }
@@ -290,16 +299,6 @@ pub async fn apply(
         .bind(by.principal.to_string())
         .execute(&mut **tx)
         .await?;
-        let resource = Resource::agent(name)?;
-        for p in &d.takes_from {
-            let g = Grant {
-                principal: p.clone(),
-                verb: Verb::Instruct,
-                resource: resource.clone(),
-            };
-            grants::add_kept(tx, &g, WRITER).await?;
-        }
-        grants::remove_kept(tx, Verb::Instruct, &resource, WRITER, &d.takes_from).await?;
         tx.append(NewEvent {
             channel: &channel,
             kind: EventKind::AgentApplied,
@@ -312,6 +311,7 @@ pub async fn apply(
         })
         .await?;
     }
+    policies::kept::takes_from(tx, by, name, &d.owner, &d.takes_from).await?;
     get(tx, name)
         .await?
         .ok_or_else(|| Error::internal("an agent just written is missing"))
@@ -351,7 +351,7 @@ pub async fn versions(conn: &mut PgConnection, name: &Principal) -> Result<Vec<A
         .collect()
 }
 
-/// Removes `name` and the grants its declaration wrote; its history
+/// Removes `name` and what was given to it, its policies included; its history
 /// stays. False if it was not registered. Locks as [`put`].
 pub async fn remove(tx: &mut Tx, by: &Actor, name: &Principal) -> Result<bool> {
     let channel = channel();
@@ -367,7 +367,7 @@ pub async fn remove(tx: &mut Tx, by: &Actor, name: &Principal) -> Result<bool> {
     if gone {
         // Everything given to the name ends with it: registered again, by
         // anyone, it starts clean.
-        crate::access::names::release(tx, name).await?;
+        crate::access::names::release(tx, by, name).await?;
         tx.append(NewEvent {
             channel: &channel,
             kind: EventKind::AgentRemoved,

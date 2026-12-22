@@ -120,13 +120,13 @@ async fn create_refusals(w: World) -> Check {
     refused(
         c.tasks().create(&t).await,
         ErrorCode::Forbidden,
-        "a task for an agent it may not instruct",
+        "a task for an agent that does not take its tasks",
     )?;
-    // An admin may do anything but instruct.
+    // An admin may do anything but have another's agent work.
     refused(
         w.admin().client.tasks().create(&t).await,
         ErrorCode::Forbidden,
-        "an admin instructing an agent",
+        "an admin's task for an agent that does not take it",
     )?;
     let reader = w.user("reader").await?;
     w.grant(
@@ -799,7 +799,7 @@ pub(super) fn all() -> Vec<Scenario> {
         ),
         Scenario::new(
             "task_create_refusals",
-            "docs/04 rules 4 and 5 and docs/02: for an agent or person; instruct checked; needs readable",
+            "docs/04 rules 4 and 5 and docs/02: for an agent that takes it, or a person; needs readable",
             &[],
             create_refusals,
         ),

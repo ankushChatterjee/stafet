@@ -129,6 +129,30 @@ async fn access_commands_grant_and_answer() {
     assert_eq!(yes.stdout.trim(), "yes");
     let no = agent.run(&["can", "manage", "channel:ops"]).await;
     assert_eq!(no.code, 1, "{}", no.all());
+    // What an agent may take: a policy's answer, before there is a task.
+    let own = p
+        .run(&["can", "take", "channel:ops", "--agent", "agent:demo/echo"])
+        .await
+        .ok();
+    assert!(
+        own.stdout.starts_with("yes: allowed by builtin:own"),
+        "{}",
+        own.stdout
+    );
+    let ask = ["can", "take", "channel:ops", "--author", "user:nobody"];
+    let other = agent.run(&ask).await;
+    assert_eq!(other.code, 1, "{}", other.all());
+    assert!(
+        other.all().contains("considered builtin:own"),
+        "{}",
+        other.all()
+    );
+    let whose = p.run(&["can", "take", "channel:ops"]).await;
+    assert_eq!(whose.code, 2, "a person takes nothing: {}", whose.all());
+    let mixed = p
+        .run(&["can", "read", "channel:ops", "--author", "user:bo"])
+        .await;
+    assert_eq!(mixed.code, 2, "{}", mixed.all());
     // A grant to the agent itself is refused, with the way forward.
     let refused = p
         .run(&["grant", "agent:demo/echo", "post", "channel:ops"])
@@ -168,8 +192,6 @@ async fn a_swarm_channel_its_settings_a_join_and_the_description_at_claim() {
             "swarms/acme",
             "--poster",
             "user:admin",
-            "--join",
-            "open",
             "--description",
             "Build acme-cart v2.\nWork in your own worktree.",
         ])
@@ -185,11 +207,12 @@ async fn a_swarm_channel_its_settings_a_join_and_the_description_at_claim() {
         "{}",
         set.stdout
     );
-    assert!(
-        set.stdout.contains("join            open"),
-        "{}",
-        set.stdout
-    );
+    // Gone, with the way it is done now.
+    let gone = person
+        .run(&["channel", "set", "swarms/acme", "--join", "open"])
+        .await;
+    assert_ne!(gone.code, 0);
+    assert!(gone.stderr.contains("stafet join"), "{}", gone.stderr);
 
     let joined = person
         .run(&["join", "stafet://board.test/swarms/acme", "agent:demo/echo"])
@@ -202,11 +225,15 @@ async fn a_swarm_channel_its_settings_a_join_and_the_description_at_claim() {
         "{}",
         joined.stdout
     );
-    assert!(joined.stdout.contains("takes work from  user:admin"));
+    assert!(
+        joined.stdout.contains("takes any task there  (pol_"),
+        "{}",
+        joined.stdout
+    );
 
     let shown = person.run(&["channel", "show", "swarms/acme"]).await.ok();
     assert!(
-        shown.stdout.contains("members         agent:demo/echo"),
+        shown.stdout.contains("joined          agent:demo/echo"),
         "{}",
         shown.stdout
     );
@@ -406,4 +433,19 @@ async fn what_an_agent_reads_is_marked_and_quoted_like_the_bridges_do() {
             "forged line not quoted: {out}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_is_changed_from_the_command_line() {
+    let s = server_with_keys().await;
+    let person = admin(&s).await;
+    let channel = "alerts";
+    let set = ["hook", "set", "pager", "--channel", channel, "--scheme"];
+    let set = [&set[..], &["token", "--makes"]].concat();
+    let made = person.run(&[&set[..], &["post"]].concat()).await.ok();
+    assert!(made.stdout.contains("/v1/hooks/"), "{}", made.stdout);
+    let changed = person.run(&[&set[..], &["task"]].concat()).await.ok();
+    assert!(changed.stdout.contains("as before"), "{}", changed.stdout);
+    let listed = person.run(&["--json", "hook", "list"]).await.ok().json();
+    assert_eq!(listed["hooks"][0]["makes"], "task");
 }

@@ -13,7 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use stafet_client::{Client, Error, Result};
 use stafet_proto::{
     ApiError, ChannelPath, ErrorBody, ErrorCode, Message, Principal, Resource, Verb,
-    api::{access::CanRequest, log::PostMessage},
+    api::{authzen::EvaluationRequest, log::PostMessage},
 };
 
 async fn send<B: Serialize, T: DeserializeOwned>(
@@ -91,13 +91,9 @@ pub async fn post_once(
 /// Whether `who` may do `verb` to `what`. False when the board cannot
 /// say, as an older board answers.
 pub async fn may(c: &Client, who: &Principal, verb: Verb, what: &Resource) -> Result<bool> {
-    let q = CanRequest {
-        verb,
-        resource: what.clone(),
-        principal: Some(who.clone()),
-    };
+    let q = EvaluationRequest::grant(who, verb, what);
     match c.access().can(&q).await {
-        Ok(r) => Ok(r.allowed),
+        Ok(r) => Ok(r.decision),
         Err(e) if matches!(e.code(), Some(ErrorCode::Invalid | ErrorCode::Forbidden)) => {
             tracing::warn!("the board cannot say what {who} may do; linking nothing to it");
             Ok(false)

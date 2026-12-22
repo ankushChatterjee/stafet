@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{Agent, AgentCard, AgentRun, AgentSource, Limits, Principal, Want};
 
 /// `PUT /agents/{name}`: registers or replaces an agent's declaration.
-/// `takes_from` becomes `instruct` grants.
+/// `takes_from` is shorthand for one policy of its owner's: the agent takes
+/// the tasks those authors make.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutAgent {

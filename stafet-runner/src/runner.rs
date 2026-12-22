@@ -157,6 +157,12 @@ impl Runner {
         *self.session.lock().await
     }
 
+    /// Whether this runner takes credentials from the store: only where the
+    /// agent cannot reach the runner that holds them.
+    pub(crate) fn fetches(&self) -> bool {
+        self.parts.isolation.kind().is_isolated()
+    }
+
     /// Refuses to start for an agent whose declared credentials this config
     /// does not hold for it: the board would never give the session a task
     /// of that agent, and saying so now beats an idle runner. An agent not
@@ -169,12 +175,21 @@ impl Runner {
                 Err(e) => return Err(e.into()),
             };
             let wanted = decl.run.map(|r| r.secrets).unwrap_or_default();
-            let missing = credentials::unfilled(&self.cfg.credentials, agent, &wanted);
+            let mut missing = credentials::unfilled(&self.cfg.credentials, agent, &wanted);
+            if !missing.is_empty() && self.fetches() {
+                let stored = self.board.credentials().list().await?.credentials;
+                missing.retain(|m| {
+                    !stored
+                        .iter()
+                        .any(|c| c.name == *m && c.used_by.contains(agent))
+                });
+            }
             if !missing.is_empty() {
                 return Err(Error::config(format!(
-                    "{agent} needs the credentials {}, which runner.yaml does not hold for it; \
-                     add them under `credentials:` (with `agents:` naming it, if listed), or \
-                     take it out of `agents:`",
+                    "{agent} needs the credentials {}, which neither runner.yaml nor the \
+                     board's store gives it (two shared ones of the same name count as none); add them with `stafet credentials set` (the \
+                     runner needs an `isolation` other than none to use those), or under \
+                     `credentials:`, or take it out of `agents:`",
                     missing.join(", ")
                 )));
             }
@@ -194,6 +209,7 @@ impl Runner {
             slots: self.cfg.slots,
             labels,
             credentials: credentials::stated(&self.cfg),
+            fetches: self.fetches(),
         };
         let s = self.board.sessions().open(&req).await?;
         Ok(s.id)
@@ -281,6 +297,8 @@ impl Runner {
                     token: Some(token),
                     agent: Some(agent),
                     channel,
+                    // The thread it reads marks each message with this.
+                    words: _,
                 }) => {
                     failures = 0;
                     if *stop.borrow() {
@@ -335,6 +353,7 @@ pub async fn run_claim(rt: Arc<Runner>, claim: ClaimResponse) -> Option<Ended> {
             token: Some(k),
             agent: Some(a),
             channel,
+            words: _,
         } => Some(attempt::run(rt, t, k, a, channel, rx).await),
         _ => None,
     }

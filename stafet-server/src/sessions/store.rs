@@ -63,8 +63,8 @@ pub async fn open(
     let id = Uuid::now_v7();
     let agents: Vec<String> = req.agents.iter().map(ToString::to_string).collect();
     let row = sqlx::query(concat!(
-        "insert into sessions (id, account, agents, slots, labels, credentials)
-         values ($1, $2, $3, $4, $5, $6)
+        "insert into sessions (id, account, agents, slots, labels, credentials, fetches)
+         values ($1, $2, $3, $4, $5, $6, $7)
          returning ",
         columns!()
     ))
@@ -74,6 +74,7 @@ pub async fn open(
     .bind(i32::try_from(req.slots).unwrap_or(i32::MAX))
     .bind(serde_json::to_value(&req.labels)?)
     .bind(serde_json::to_value(&req.credentials)?)
+    .bind(req.fetches)
     .fetch_one(conn)
     .await?;
     from_row(&row)
@@ -121,6 +122,8 @@ pub struct Seen {
     pub slots: u32,
     /// The credential names the runner stated, per agent.
     pub credentials: BTreeMap<Principal, BTreeSet<String>>,
+    /// It can also fetch from the credential store.
+    pub fetches: bool,
 }
 
 /// A sighting of `id`, for `account`'s claim poll: records it, and brings
@@ -131,7 +134,7 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
         "update sessions set seen_at = now(), ended_at = null, ended = null
          where id = $1 and account = $2 and (ended_at is null or ended = 'not seen')
            and (ended_at is not null or seen_at < now() - make_interval(secs => $3))
-         returning agents, slots, credentials",
+         returning agents, slots, credentials, fetches",
     )
     .bind(id.uuid())
     .bind(account.to_string())
@@ -142,7 +145,7 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
         Some(r) => r,
         // Seen a moment ago, or not usable: read it to tell which.
         None => match sqlx::query(
-            "select agents, slots, credentials from sessions
+            "select agents, slots, credentials, fetches from sessions
              where id = $1 and account = $2 and ended_at is null",
         )
         .bind(id.uuid())
@@ -163,6 +166,7 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
             .collect::<Result<_, _>>()
             .map_err(stored)?,
         slots: u32::try_from(row.get::<i32, _>("slots")).unwrap_or(0),
+        fetches: row.get("fetches"),
         credentials: serde_json::from_value::<BTreeMap<Principal, Vec<String>>>(
             row.get("credentials"),
         )?
@@ -179,8 +183,9 @@ pub async fn fillers(
     names: &[String],
     needs: &[&str],
 ) -> Result<std::collections::HashSet<String>> {
+    let stored = crate::credentials::usable(conn, names).await?;
     let rows = sqlx::query(
-        "select credentials, agents, extract(epoch from now() - seen_at)::float8 as idle
+        "select credentials, fetches, agents, extract(epoch from now() - seen_at)::float8 as idle
          from sessions where ended_at is null and agents && $1",
     )
     .bind(names)
@@ -193,12 +198,15 @@ pub async fn fillers(
         }
         let held: BTreeMap<String, Vec<String>> = serde_json::from_value(r.get("credentials"))?;
         for agent in r.get::<Vec<String>, _>("agents") {
-            let stated: BTreeSet<String> = held
+            let mut stated: BTreeSet<String> = held
                 .get(&agent)
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
+            if r.get::<bool, _>("fetches") {
+                stated.extend(stored.get(&agent).into_iter().flatten().cloned());
+            }
             if names.contains(&agent)
                 && stafet_proto::credentials::missing(needs.iter().copied(), &stated).is_empty()
             {

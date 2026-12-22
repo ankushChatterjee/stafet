@@ -78,10 +78,14 @@ pub struct Ctx {
     /// Whether every need (the new ones, for [`Command::SetNeeds`]) is
     /// completed.
     pub needs_done: bool,
-    /// For a claim of an open task: whether the board lets this agent
-    /// take it now (an offer it can see, its `takes_from`, its channel).
-    /// The route feature decides; the rule only reads the answer.
+    /// For a claim of an open task: whether the agent has an offer it can
+    /// see and may read the channel. The route feature decides; the rule
+    /// only reads the answer.
     pub offered: bool,
+    /// Why the policies do not let the agent in question take the task,
+    /// for a claim, a renewal and the start clock; `None` when they do,
+    /// or when no agent is in question. The server asks them.
+    pub refused: Option<String>,
 }
 
 impl Ctx {
@@ -94,12 +98,13 @@ impl Ctx {
             lease_secs: DEFAULT_LEASE_SECS,
             needs_done: true,
             offered: false,
+            refused: None,
         }
     }
 }
 
-/// A change to a task. The `assign` route's `instruct` check needs grants,
-/// so the kernel makes it with [`crate::decide`] before calling [`apply`].
+/// A change to a task. Whether the agent an `assign` names may take the
+/// task is asked of the policies, before [`apply`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// The actor claims it for itself (an agent, through `via`, or a person).

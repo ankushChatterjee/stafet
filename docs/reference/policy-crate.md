@@ -1,8 +1,8 @@
 # `stafet-policy`: who may take a task
 
-Status: the pure core of Stage 5 of [the plan](identity-access-plan.md),
-built and tested, not yet wired into the server. When it is wired this page
-folds into `docs/06_handoff.md` and `docs/09_access.md`.
+The pure crate behind [20](../20_policies.md): the schema, the built-in
+policies and the decision. The server asks it through
+`stafet-server/src/policies/gate.rs`.
 
 ## What it decides
 
@@ -77,9 +77,18 @@ is a second action rather than an attribute because it reuses scope,
 data; `obey` alone takes nothing. A `forbid` on `obey` that errors counts as
 matched.
 
+## Facts nobody knows
+
+`TaskFacts.opener` and `.origin`, and an agent author's `owner`, are
+`Option`: a channel or a task from before they were recorded has none. A
+missing one becomes an `Actor` that is in nothing and equals nobody, so no
+`permit` can match by it.
+
 ## Vetting and who may write
 
-`vet(source) -> Vetted { effect, action, principal, path }`. It parses,
+`vet(source) -> Vetted { effect, action, principal, path, mentions }`
+(`mentions` is every principal the source names, in its scope or its
+conditions). It parses,
 validates in strict mode, and refuses: more or fewer than one policy,
 slots, any action but exactly `take` or `obey`, `like` or any
 extension function (`ip`, `decimal`, ...), a `principal` scope that is not
@@ -114,9 +123,9 @@ pub fn keys_in_scope(task_channel: &ChannelPath) -> Vec<String>; // "", each anc
 pub fn index_key(path: Option<&ChannelPath>) -> String;
 pub fn entities(facts: &Facts) -> Result<cedar_policy::Entities, Error>;
 // built-ins: own_policy, team_policy, takes_from_policy, join_policy, webhook_policies
-// AuthZEN: EvaluationRequest, EvaluationResponse::from(&Decision)
+// AuthZEN: Decision::answer(action, may_read) -> stafet_proto's EvaluationResponse
 // Decision { verdict: Allow | Forbidden | NoPermitMatched | PolicyError,
-//            deciding, in_scope, words, obeyed_by, problems }
+//            deciding, in_scope, words, obeyed_by, kept_data_by, problems }
 ```
 
 A policy that errors while evaluating is reported with its id in
@@ -124,21 +133,19 @@ A policy that errors while evaluating is reported with its id in
 or a stored policy that no longer parses, denies (`PolicyError`), because
 its effect cannot be trusted to be harmless.
 
-## What the server must do
+## What the server does
 
-- **Load only the policies whose `index_key` is in `keys_in_scope(channel)`.**
-  Cost is linear in what is evaluated. Measured on this machine, release
-  build: a decision with a `Bundle` takes 41 µs at 1 policy in scope, 46 µs
-  at 10, 63 µs at 100. Parsing each time costs 139 µs, 441 µs and 3.9 ms, so
-  **cache a `Bundle` per set of policy versions**.
-- Check at each offer, each claim and each lease renewal; a renewal that no
-  longer passes ends the claim.
-- Load the facts: the agent's owner and their teams; the task's opener,
-  author (and an agent author's owner), origin and their teams.
-- On a refusal, report `NoPermitMatched` with `in_scope` as such; do not
-  invent a reason.
-- Call `vet` then `may_write` before storing; store `Vetted::index_key()`
-  and the source. Find candidate agents by the index (Cedar has no inverse
-  lookup), then call `decide` on each.
-- `EvaluationResponse::from(&decision)` is the `POST /can` body; the HTTP
-  and the subject/resource mapping stay in the server.
+- **It loads only the policies whose `index_key` is in
+  `keys_in_scope(channel)`** and whose scope can match the agent. Cost is
+  linear in what is evaluated. Measured on this machine, release build: a
+  decision with a `Bundle` takes 41 µs at 1 policy in scope, 46 µs at 10,
+  63 µs at 100. Parsing each time costs 139 µs, 441 µs and 3.9 ms, so it
+  caches a `Bundle` per set of policy versions.
+- It asks at each offer, each claim and each lease renewal; a renewal that
+  no longer passes ends the claim ([04](../04_tasks.md#claiming)).
+- On a refusal it reports `Decision::reason()`, which names the policies
+  that decided or were considered, ten at most, and invents nothing.
+- It calls `vet`, then `may_write`, before storing, and stores
+  `Vetted::index_key()` and the source.
+- `POST /can` answers with `Decision::answer`, which leaves out the policies
+  its reader may not read ([09](../09_access.md#post-can)).

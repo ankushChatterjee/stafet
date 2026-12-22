@@ -113,6 +113,10 @@ pub(crate) fn table() -> Vec<Route> {
         r(Method::GET, "/sessions", Ok),
         r(Method::GET, "/sessions/{id}", Hidden),
         r(Method::DELETE, "/sessions/{id}", Hidden),
+        r(Method::GET, "/credentials", Ok),
+        r(Method::PUT, "/credentials/{name}", Hidden),
+        r(Method::DELETE, "/credentials/{name}", Hidden),
+        r(Method::POST, "/credentials/passes", Hidden),
         r(Method::GET, "/credentials/uses", Ok),
         r(Method::POST, "/credentials/uses", Hidden),
         r(Method::GET, "/hooks", Ok),
@@ -208,6 +212,10 @@ pub(crate) fn concrete(route: &Route, f: &Fixture) -> (String, Value) {
     let ch = &f.channel;
     let body = match (route.method.as_str(), route.path) {
         ("POST", "/channels/{*path}/messages") => json!({"text": "hello"}),
+        ("PUT", "/credentials/{name}") => json!({}),
+        ("POST", "/credentials/passes") => json!({
+            "session": "ses_0193b2c0f0a07000800000000000000a", "task": f.task, "epoch": 1, "names": ["TOKEN"]
+        }),
         ("POST", "/messages/{id}/labels") => json!({"set": {"k": "v"}}),
         ("POST", "/tasks") => json!({"channel": ch, "text": "t"}),
         ("POST", "/tasks/batch") => json!({"channel": ch, "tasks": [{"text": "t"}]}),

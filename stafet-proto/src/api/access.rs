@@ -58,8 +58,11 @@ pub struct Grants {
     pub grants: Vec<Grant>,
 }
 
-/// `POST /can`: may the caller do this? With `principal`, may that
-/// principal `read` it: for `agent:ranker`, and for admins.
+/// The body `POST /can` took before
+/// [`EvaluationRequest`](super::authzen::EvaluationRequest), still read for
+/// clients of the last release and answered with [`CanResponse`]. Deprecated.
+/// May the caller do this? With `principal`, may that principal `read` it:
+/// for `agent:ranker`, and for admins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanRequest {
@@ -69,6 +72,7 @@ pub struct CanRequest {
     pub principal: Option<Principal>,
 }
 
+/// The answer to a [`CanRequest`]. Deprecated with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanResponse {
     pub allowed: bool,

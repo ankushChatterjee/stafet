@@ -100,11 +100,12 @@ pub(super) async fn put(
     refuse_attempt(&caller)?;
     let name = agent_name(&name)?;
     let d = w.body;
-    let channel = store::channel();
-    // The names `takes_from` writes grants to are locked too: a grant
-    // claims a name (`access::names`), so it must not slip past a check.
+    let channels = store::locks();
+    // The names `takes_from` lists are locked too: its policy then mentions
+    // them, which claims a name (`access::names`), so it must not slip past
+    // a check.
     let mut tx = ctx
-        .begin_for(std::iter::once(&name).chain(&d.takes_from), [&channel])
+        .begin_for(std::iter::once(&name).chain(&d.takes_from), &channels)
         .await?;
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
@@ -145,7 +146,7 @@ pub(super) async fn rollback(
 ) -> Result<Response> {
     refuse_attempt(&caller)?;
     let name = agent_name(&name)?;
-    let channel = store::channel();
+    let channels = store::locks();
     // Its `takes_from` is locked as a `PUT`'s is, so it is read first.
     let wanted = {
         let mut conn = ctx.conn().await?;
@@ -153,7 +154,7 @@ pub(super) async fn rollback(
         d
     };
     let mut tx = ctx
-        .begin_for(std::iter::once(&name).chain(&wanted.takes_from), [&channel])
+        .begin_for(std::iter::once(&name).chain(&wanted.takes_from), &channels)
         .await?;
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
@@ -198,8 +199,8 @@ pub(super) async fn delete(
 ) -> Result<Response> {
     refuse_attempt(&caller)?;
     let name = agent_name(&name)?;
-    let channel = store::channel();
-    let mut tx = ctx.begin_for([&name], [&channel]).await?;
+    let channels = store::locks();
+    let mut tx = ctx.begin_for([&name], &channels).await?;
     if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
         return Ok(r);
     }

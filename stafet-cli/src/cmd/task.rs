@@ -621,7 +621,7 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
     .save()?;
     if ctx.out.json {
         ctx.out
-            .doc(&json!({ "task": task, "agent": got.agent, "channel": got.channel }));
+            .doc(&json!({ "task": task, "agent": got.agent, "channel": got.channel, "words": got.words }));
     } else {
         println!("claimed  {}  for {agent}", task.id);
         println!("from     {}  #{}", task.owner, task.channel);

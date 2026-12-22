@@ -1,11 +1,28 @@
 # 20 Policies
 
-Cedar rules that say which agents may take which tasks, stored as versioned
-rows and found by the channel path they name. **This is the storage half
-of Stage 5 of [the plan](reference/identity-access-plan.md). The decision is
-not yet consulted when a task is offered, claimed or renewed.** Writing a
-policy today changes nothing about what an agent may take; a later stage
-wires `stafet_policy::decide` in. The code is `stafet-server/src/policies/`.
+Which agent may take which task, decided by Cedar rules: versioned rows,
+found by the channel path they name. The board asks at each offer, each
+claim and each lease renewal, and whenever a task names an agent. The same
+decision says whether a message's words are instructions to an agent or
+data. The code is `stafet-server/src/policies/`, over the pure crate
+`stafet-policy` ([reference](reference/policy-crate.md)).
+
+**With no policy written**, an agent takes the tasks its own owner account
+posted and started (author and origin), and nothing else. That rule is a
+policy too, `builtin:own`, so a `forbid` beats it. Everything wider is a
+`permit` the agent's owner writes, by hand or by a [shorthand](#shorthands).
+Any `forbid` that matches wins over every `permit`.
+
+What follows from that:
+
+- A task written by another agent of the same owner, or by the agent itself,
+  is not covered by the default: it needs `takes_from` or a join.
+- A hook listed in `takes_from` gives its tasks as data, until an `obey`
+  permit matches ([below](#instructions-or-data)).
+- A joined agent takes from anyone who can post in the channel or below.
+- An `instruct` grant written by hand before policies is not converted
+  ([Boards from before](#boards-from-before)).
+- An agent owned by a team takes nothing until an account applies it.
 
 ## What a policy is
 
@@ -38,15 +55,61 @@ The rest is `stafet_policy::may_write`, given facts the server reads:
 | `permit`, unscoped | nobody, an admin included |
 | `forbid` | an admin anywhere; otherwise whoever holds `manage` on the path it names (a grant on a parent covers the subtree); only an admin forbids everywhere |
 
-An admin does not permit another person's agents: admins may do anything but
-widen whose words steer an agent ([09](09_access.md)), and the same holds
-here. "Holds `manage`" is the ordinary grants decision (`Caller::can`), so a
-grant to a team or an admin's standing counts.
+An admin does not permit another person's agents ([09](09_access.md)).
+"Holds `manage`" is the ordinary grants decision (`Caller::can`), so a grant
+to a team or an admin's standing counts.
 
 Changing a policy asks the same of both sides: the caller must be able to
 write the policy **as it stands** and the one it becomes. Otherwise anyone
 could replace a stranger's `forbid` with a `permit` they are allowed to write.
 A retired policy is not written again; write a new one.
+
+## Shorthands
+
+Three things people do write policies for them. Each has a key
+(`policies.kept_by`, shown as `kept_by`), and at most one live policy per
+key, so doing it again finds the policy it wrote: it becomes the next
+version, or nothing if it already says the same. They go through the same
+store, the same check of who may write, and the same events as
+`POST /policies` (`stafet-server/src/policies/kept.rs`).
+
+| What | Key | Policy | Writer |
+| --- | --- | --- | --- |
+| `takes_from` in `agent.yaml` | `takes_from:agent:x` | `takes_from_policy`: tasks by those authors, anywhere | the agent's owner, whoever applied it |
+| `stafet join CHANNEL AGENT` | `join:CHANNEL:agent:x` | `join_policy`: any task there and below | the caller, who is the owner or manages it |
+| a hook's `for` | `hook:NAME:take`, and `hook:NAME:obey` with `instructions` | `webhook_policies` | whoever set the hook, if it is theirs to write ([11](11_webhooks.md)) |
+
+A kept policy is an ordinary one: it can be read, replaced and retired by
+whoever may write it. If it was changed by hand, the shorthand writes over
+it the next time it is used.
+
+A team in `takes_from` means its members and the agents they own. An agent
+put in a team as a member itself is not counted: it is its owner's teams
+that matter.
+
+**Removing a name** (an agent, a hook, a service account) retires the
+`permit`s scoped to it and its hook's policies, and takes it out of other
+agents' `takes_from` policies. A `forbid` about it, and any other policy
+written by hand that mentions it, stays and keeps the name in use
+([09](09_access.md#names)).
+
+## Instructions or data
+
+`trusted` on a message, `words` on a claim and on an offer in the feed, and
+the marks a harness sees ([13](13_runner.md), [14](14_bridges.md)) are one
+answer:
+
+- **A task's words** are instructions if the policies let the reading agent
+  take it, and the author is not a hook. For a hook's task an `obey` permit
+  must match too; without one it is data the agent may work on.
+- **A message outside a task** (a post, a reply) is judged as the task its
+  author would have made of it: in that channel, with the author's own
+  account as its origin. So an agent follows posts by whoever it takes tasks
+  from, where it takes them.
+- **An agent's own words** are always its own, whatever the policies say.
+- For a person there is no answer (`trusted` is null).
+
+`stafet_core::trusted` is the rule; the decision is one of its inputs.
 
 ## Routes
 
@@ -80,13 +143,14 @@ stafet policy show pol_…          # latest version
 stafet policy history pol_…       # every version, newest first
 stafet policy retire pol_… [--reason TEXT]
 stafet policy team TEAM PATH            # the built-in team template
-stafet policy takes-from AGENT AUTHOR…  # the `takes_from` shorthand
-stafet policy allow AGENT PATH          # the `join` shorthand
+stafet policy takes-from AGENT AUTHOR…  # as `takes_from` says it
+stafet policy allow AGENT PATH          # as `join` says it
 ```
 
 The last three render the crate's built-ins and submit them through the same
-route as `put`, so the rules above apply to them. They do not touch
-`stafet join` or `agent.yaml`.
+route as `put`, so the rules above apply to them. What they write is not
+kept by a shorthand: `takes-from` here adds a policy beside the one
+`agent.yaml` keeps, and only `retire` ends it.
 
 ## How it is stored and found
 
@@ -98,32 +162,92 @@ Two tables ([migration](../stafet-server/src/policies/mod.rs)):
   Indexed on `index_key` and on `principal`, for live policies only.
 - `policy_versions`: every version, with its source, writer and time. A row
   is never changed, so `(id, version)` names one source for good.
+- Also on `policies`: `kept_by`, unique among live policies, and
+  `mentions`, every principal the source names in its scope or conditions,
+  which is how a name in use is found.
 
 All writes are channel transactions on `policies` (they are not tied to one
-channel's path), taking the named agent's lock first when a policy names one,
-so versions are numbered without a race and the event commits with the row.
-Times come from the database.
+channel's path), taking the lock of each name a policy mentions first, so
+versions are numbered without a race, no name is claimed while a policy
+about it is being written, and the event commits with the row. Times come
+from the database.
 
-What a decision loads, in `stafet_server::policies`:
+## The gate
 
-| Function | Answers | Queries |
+`policies::gate` is the one place the server asks. Every caller goes
+through it:
+
+| Function | For | Queries |
 | --- | --- | --- |
-| `in_scope(conn, &ChannelPath) -> Vec<StoredPolicy>` | the live policies whose `index_key` is in `keys_in_scope(path)` | 1 |
-| `bundle(&[StoredPolicy]) -> Arc<Bundle>` | the parsed set, from a process-wide cache | 0 |
-| `agents_permitted_under(conn, &ChannelPath) -> Vec<PrincipalScope>` | whom the live `permit`s of `take` in scope name: candidates | 1 |
+| `Gate::load(conn, agents, &[Ask])`, then `ask(agent, &ask)` and `trusted(reader, &ask)` | any number of agents, tasks and messages at once | 2 in all |
+| `may_take(conn, agent, &ask)` | one agent and one task | 2 |
+| `refused(conn, agent, &task)` | the reason, for the rules that end or refuse a claim | 2 |
+| `decide(conn, &Facts)` | facts from anywhere, for a task or an agent that need not exist | 1 |
 
-The cache is keyed by the sorted set of `(id, version)`. A version never
-changes, so an entry is never stale: a new version is a new key. It holds at
-most 512 sets, dropping the oldest first, and a write drops the entries for
-its policy at once. Candidates are agents, accounts and teams, not yet
-agents: Cedar has no inverse lookup, so the caller turns them into agents and
-runs `decide` on each. The built-in default (an agent takes what its owner
-posted) names nobody and is the caller's to add.
+The two queries are the people (the agents' owners, the authors and origins,
+the channels' openers, and everyone's teams) and the policies: those stored
+under the channel's path or an ancestor's whose scope names the agent, its
+owner, one of its owner's teams, or nobody in particular. Policies about
+other agents are not read, so an agent's decision does not slow as others
+write theirs, and a refusal lists only what could have matched.
 
-## What is not done
+`POST /can` asks the same gate for anyone who may know the answer, about a
+task there is or one not posted yet ([09](09_access.md#post-can)).
 
-- No offer, claim or renewal asks the decision. `instruct`, `takes_from`,
-  `join` and webhooks work as before.
-- Policies are not written from `agent.yaml` or `stafet join`; the shorthands
-  above are explicit commands.
-- `POST /can` does not yet speak AuthZEN.
+An `Ask` is `Ask::task(&task)`, `Ask::new(..)` for one about to be made, or
+`Ask::message(..)`. What each step costs beyond what it cost before:
+
+| When | Queries |
+| --- | --- |
+| offers written, or the return clock due | 2 for all the agents, and one per distinct owner for the right to read |
+| who might take an open task | 2 to find them, then as above |
+| a claim | 2, inside its transaction |
+| a renewal by an agent | 2, inside its transaction |
+| a page of messages, a feed | 2 |
+
+A fact nobody knows (a task with no origin, a channel with no opener, an
+author's account that is gone) matches no `permit`. An agent no account owns
+takes nothing.
+
+**A refusal says what the policies said**, in every place one is shown: the
+`forbid` that matched, or "no permit matched" and the policies considered
+(ten at most, then a count).
+
+The parsed set comes from a process-wide cache keyed by the sorted set of
+`(id, version)`. A version never changes, so an entry is never stale: a new
+version is a new key. It holds at most 2,048 sets, dropping the oldest
+first, and a write drops the entries for its policy at once.
+
+`agents_permitted_under(conn, &path)` answers whom the live `permit`s of
+`take` in scope name (one query). Cedar has no inverse lookup, so this is
+how candidates are found; `route/gate.rs` turns the accounts and teams into
+agents, adds the default's, and asks about each ([06](06_handoff.md)).
+
+## Boards from before
+
+Until this, `takes_from` and `join` wrote `instruct` grants. The first start
+on such a board writes the policies that say the same, once, in one
+transaction under the lock every policy write takes
+(`kept::backfill`; `policy_backfills` remembers it):
+
+- each agent's `takes_from`, as far as its grants still held, by its owner.
+  `everyone` becomes a permit for any author, though nobody can apply that
+  list again;
+- each row of `channel_members`, as a join;
+- each hook's `for` whose maker still held `instruct`.
+
+It changes nothing it reads and the migration only adds, so the last release
+runs on beside it. What differs after:
+
+- an agent that lists a hook in `takes_from` still takes its tasks, but
+  reads them as data until its owner says `instructions`;
+- a joined agent takes any task in the channel, not only its posters';
+- an `instruct` grant written by hand is not converted: its effect is the
+  agent's owner's to write. The server warns with their number;
+- an agent owned by a team takes nothing until an account applies it, as it
+  could not be claimed for before;
+- an agent applied, or joined, through the old release after the new one
+  started is not converted: apply or join it again.
+
+Unused since, and kept because migrations only add: `channel_members`,
+`channel_settings.join_policy`, and `instruct` rows in `grants`.

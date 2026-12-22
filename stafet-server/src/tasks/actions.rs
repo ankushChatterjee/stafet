@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use stafet_core::{self as core, Command};
 use stafet_kernel::{Caller, Ctx, Error, Path, Result, Write, locks};
 use stafet_proto::{
-    ApiError, ErrorCode, Hold, Id, IdKind, Resource, Task, TaskState, Verb,
+    ApiError, ErrorCode, Hold, Id, IdKind, Task, TaskState, Verb,
     api::{
         Reason,
         tasks::{
@@ -30,6 +30,7 @@ use super::{Shared, store};
 use crate::{
     access::tokens,
     log::store::{NewMessage, post_message},
+    policies::gate::{self, Ask},
 };
 
 /// Seconds an attempt token outlives its lease, so a renewal sent just
@@ -38,7 +39,7 @@ pub(super) const TOKEN_GRACE: u64 = 60;
 
 /// Who may see a task at all: readers of its channel, its own attempt,
 /// and the person it is assigned to.
-pub(super) fn visible(caller: &Caller, t: &Task) -> bool {
+pub fn visible(caller: &Caller, t: &Task) -> bool {
     caller.can_on_channel(Verb::Read, &t.channel)
         || caller.attempt.as_ref().is_some_and(|a| a.task == t.id)
         || (caller.principal.is_user() && caller.principal == t.assignee)
@@ -212,7 +213,7 @@ pub(super) async fn act(
         }
     }
     let before = store::load(&mut tx, id).await?.ok_or_else(hidden)?;
-    let c = store::rule_ctx(
+    let mut c = store::rule_ctx(
         &mut tx,
         &before,
         Some(actor(&caller, &before)),
@@ -226,16 +227,19 @@ pub(super) async fn act(
             AssignTo::Principal(p) => Some(p),
             AssignTo::Person => c.channel.person.as_ref(),
         };
-        if let Some(a) = to.filter(|a| a.is_named_agent())
-            && !caller.can(Verb::Instruct, &Resource::agent(a)?)
-        {
-            return Err(
-                Error::forbidden(format!("{} may not instruct {a}", caller.principal))
-                    .with_hint(format!("{a}'s takes_from decides who may give it tasks")),
-            );
+        if let Some(a) = to.filter(|a| a.is_named_agent()) {
+            let d = gate::may_take(&mut tx, a, &Ask::task(&before)).await?;
+            if !d.allowed() {
+                return Err(gate::refusal(a, &d));
+            }
         }
     }
     let renew = matches!(cmd, Command::Renew { .. });
+    // Asked again at every renewal, so a policy written or retired while an
+    // agent works takes effect within a lease.
+    if renew && let Some(h) = before.holder.as_ref().filter(|h| h.agent.is_agent()) {
+        c.refused = gate::refused(&mut tx, &h.agent, &before).await?;
+    }
     // The posts about this task the holder's feed got during the attempt.
     // A completion answers them, so a correction that came while the work
     // was done is in front of the agent as it finishes.
@@ -302,8 +306,9 @@ pub(super) async fn act(
     if !renew {
         return tx.commit_with(StatusCode::OK, &t).await;
     }
-    // A renewal that ended the claim (over budget) is answered like any
-    // refused renewal: 409 `stale_claim` is the one signal to stop.
+    // A renewal that ended the claim (over budget, or refused by a policy)
+    // is answered like any refused renewal: 409 `stale_claim` is the one
+    // signal to stop.
     match t.holder.as_ref().filter(|_| t.state == TaskState::Claimed) {
         Some(h) => {
             let lease_until = h.lease_until;
@@ -317,9 +322,18 @@ pub(super) async fn act(
                 .await
         }
         None => {
+            let ended = tr
+                .events
+                .iter()
+                .map(|e| &e.data)
+                .find(|d| d.ended.is_some());
             let e = ApiError::new(ErrorCode::StaleClaim, "this renewal ended the claim")
                 .with_hint("stop work on the task")
-                .with_data(json!({ "state": t.state, "hold": t.hold }));
+                .with_data(json!({
+                    "state": t.state, "hold": t.hold,
+                    "ended": ended.and_then(|e| e.ended),
+                    "reason": ended.and_then(|e| e.reason.as_ref()),
+                }));
             let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT);
             let r = tx
                 .commit_with(status, &stafet_proto::ErrorBody::from(e))

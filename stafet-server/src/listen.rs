@@ -160,10 +160,11 @@ pub async fn serve(config: Config, features: Vec<Box<dyn Feature>>) -> Result<()
         });
         tracing::info!(%addr, "serving hook deliveries");
     }
+    let store = tokio::spawn(crate::vault::supervise(app.ctx().clone()));
     let addr = main
         .local_addr()
         .map_err(|e| Error::internal(e.to_string()))?;
-    match cert {
+    let served = match cert {
         Some((chain, key)) => {
             let c = stafet_crypto::tls::server_config(chain, key).map_err(tls_error)?;
             let l = TlsListener::new(main, c).map_err(|e| Error::internal(e.to_string()))?;
@@ -174,5 +175,8 @@ pub async fn serve(config: Config, features: Vec<Box<dyn Feature>>) -> Result<()
             tracing::info!(%addr, "serving");
             app.serve(main).await
         }
-    }
+    };
+    // It stops its child before it ends.
+    let _ = store.await;
+    served
 }

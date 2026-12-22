@@ -46,6 +46,11 @@ create index sessions_unseen on sessions (seen_at) where ended_at is null;
         // Per agent, names only: {"agent:web/fixer": ["GITHUB_TOKEN"]}.
         sql: "alter table sessions add column credentials jsonb not null default '{}';",
     },
+    Migration {
+        number: 3,
+        name: "sessions that fetch from the credential store",
+        sql: "alter table sessions add column fetches boolean not null default false;",
+    },
 ];
 
 impl Feature for Sessions {

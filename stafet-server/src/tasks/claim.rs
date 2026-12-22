@@ -31,7 +31,9 @@ use stafet_proto::{
 use super::{Shared, actions::TOKEN_GRACE, store};
 use crate::{
     access::tokens::{self, Mint, TokenKind},
-    directory, sessions,
+    directory,
+    policies::gate::{self, Ask},
+    sessions,
 };
 
 /// Candidates read per round. More than one, so a loss rarely needs
@@ -68,11 +70,13 @@ pub(super) async fn claim(
             deadline,
             |w| {
                 // Any task change but a claim, or word of what runs it, can make one claimable: a
-                // task readied, or a slot freed under the agent's limit.
+                // task readied, or a slot freed under the agent's limit. So can a policy, whatever
+                // channel it is about.
                 w.touched.iter().any(|t| {
-                    t.kind.is_task()
-                        && !matches!(t.kind, EventKind::TaskClaimed | EventKind::TaskRunning)
-                        && under.as_ref().is_none_or(|u| u.covers(&t.channel))
+                    matches!(t.kind, EventKind::PolicyWritten | EventKind::PolicyRetired)
+                        || t.kind.is_task()
+                            && !matches!(t.kind, EventKind::TaskClaimed | EventKind::TaskRunning)
+                            && under.as_ref().is_none_or(|u| u.covers(&t.channel))
                 })
             },
             || try_claim(&ctx, &shared, &caller, &who, &req),
@@ -83,6 +87,7 @@ pub(super) async fn claim(
         token: None,
         agent: None,
         channel: None,
+        words: None,
     })))
 }
 
@@ -94,12 +99,15 @@ struct Claimer {
     session: Option<Id>,
     /// The credential names the session stated, per agent: what it can fill.
     held: BTreeMap<Principal, BTreeSet<String>>,
+    /// The session can also fetch from the credential store.
+    fetches: bool,
 }
 
 /// What one try at a candidate came to.
 enum Outcome {
     Won(Box<ClaimResponse>),
-    /// No longer ready for this agent.
+    /// Not this agent's to take, or no longer ready: it is passed over for
+    /// this agent.
     Gone,
     /// The session cannot fill the agent's declared names (it is dropped
     /// from this claim), or the task's channel needs (the task is passed
@@ -128,6 +136,7 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
                     agents: vec![caller.principal.clone()],
                     session: None,
                     held: BTreeMap::new(),
+                    fetches: false,
                 })
             }
             [] => Err(Error::invalid("name the agents to claim for")),
@@ -136,6 +145,7 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
                     agents: named.to_vec(),
                     session: None,
                     held: BTreeMap::new(),
+                    fetches: false,
                 }),
                 Some(a) => Err(Error::forbidden(format!(
                     "{} may not claim for {a}",
@@ -180,7 +190,18 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
         agents,
         session: Some(sid),
         held: seen.credentials,
+        fetches: seen.fetches,
     })
+}
+
+/// What one claim has already found it cannot take, left out of its next
+/// reads: a page full of these would otherwise be read for ever.
+#[derive(Default)]
+struct Skip {
+    /// For every agent of the claim.
+    tasks: Vec<uuid::Uuid>,
+    /// For one agent.
+    pairs: Vec<(uuid::Uuid, String)>,
 }
 
 struct Candidate {
@@ -197,7 +218,7 @@ async fn candidates(
     ctx: &Ctx,
     agents: &[Principal],
     req: &ClaimRequest,
-    skip: &[uuid::Uuid],
+    skip: &Skip,
 ) -> Result<Vec<Candidate>> {
     let names: Vec<String> = agents.iter().map(ToString::to_string).collect();
     let degraded = super::super::route::timing().degraded_secs as f64;
@@ -230,10 +251,18 @@ async fn candidates(
     if let Some(id) = req.id {
         b.push(" and t.id = ").push_bind(id.uuid());
     }
-    if !skip.is_empty() {
+    if !skip.tasks.is_empty() {
         b.push(" and t.id <> all(")
-            .push_bind(skip.to_vec())
+            .push_bind(skip.tasks.clone())
             .push(")");
+    }
+    if !skip.pairs.is_empty() {
+        let (tasks, agents): (Vec<uuid::Uuid>, Vec<String>) = skip.pairs.iter().cloned().unzip();
+        b.push(" and not exists (select from unnest(")
+            .push_bind(tasks)
+            .push("::uuid[], ")
+            .push_bind(agents)
+            .push("::text[]) s(task, agent) where s.task = t.id and s.agent = c.agent)");
     }
     if let Some(u) = &req.under {
         b.push(" and (t.channel = ")
@@ -281,11 +310,10 @@ async fn try_claim(
     req: &ClaimRequest,
 ) -> Result<Option<ClaimResponse>> {
     let mut agents = who.agents.clone();
-    // Tasks the session cannot fill, left out of the next reads.
-    let mut skip: Vec<uuid::Uuid> = vec![];
+    let mut skip = Skip::default();
     let said = core::ran(req.harness.clone(), req.model.clone()).map_err(store::refused)?;
-    // Each page is either won, lost to claims that others made, or drops
-    // an agent at its limit, so this ends.
+    // Each page is either won, lost to claims that others made, skipped from
+    // now on, or drops an agent at its limit, so this ends.
     loop {
         let found = candidates(ctx, &agents, req, &skip).await?;
         let full = found.len() == CANDIDATES as usize;
@@ -302,9 +330,9 @@ async fn try_claim(
             }
             match claim_one(ctx, shared, caller, who, &c, said.clone()).await {
                 Ok(Outcome::Won(r)) => return Ok(Some(*r)),
-                Ok(Outcome::Gone) => {}
+                Ok(Outcome::Gone) => skip.pairs.push((c.id.uuid(), c.agent.to_string())),
                 Ok(Outcome::Unfilled { agent_wide: true }) => agents.retain(|a| *a != c.agent),
-                Ok(Outcome::Unfilled { agent_wide: false }) => skip.push(c.id.uuid()),
+                Ok(Outcome::Unfilled { agent_wide: false }) => skip.tasks.push(c.id.uuid()),
                 Err(e) if e.code() == ErrorCode::Busy => agents.retain(|a| *a != c.agent),
                 Err(e) => return Err(e),
             }
@@ -374,7 +402,10 @@ async fn claim_one(
     // Through a session, what the claim will run must be fillable by the
     // credentials the runner stated for this agent: the declared version's
     // names first, then the channel's.
-    let stated = who.held.get(&c.agent).cloned().unwrap_or_default();
+    let mut stated = who.held.get(&c.agent).cloned().unwrap_or_default();
+    if who.fetches {
+        stated.extend(crate::credentials::usable_by(&mut tx, &c.agent).await?);
+    }
     if session.is_some()
         && let Some(a) = &agent
         && let Some(run) = &a.run
@@ -388,9 +419,19 @@ async fn claim_one(
     // lock: the claim is held to them, and records the version.
     let known = agent.as_ref().map(directory::rule_ctx).unwrap_or_default();
     let mut rc = store::rule_ctx(&mut tx, &before, Some(by), lease, None, Some(known)).await?;
-    if before.assignee.is_open() {
-        // Whether the board lets the claimer take it now.
-        rc.offered = crate::route::claimable(&mut tx, &before, &c.agent).await?;
+    // Every claim by an agent is asked, one that names it included: what it
+    // may take can have changed since the task was made.
+    let mut words = None;
+    if c.agent.is_agent() {
+        let d = gate::may_take(&mut tx, &c.agent, &Ask::task(&before)).await?;
+        rc.refused = (!d.allowed()).then(|| d.reason());
+        words = Some(gate::words(&d));
+    }
+    if before.assignee.is_open()
+        && rc.refused.is_none()
+        && let Some(a) = &agent
+    {
+        rc.offered = crate::route::claimable(&mut tx, &before, &c.agent, &a.owner).await?;
     }
     if session.is_some()
         && !missing(rc.channel.needs.iter().map(|n| n.name.as_str()), &stated).is_empty()
@@ -434,5 +475,6 @@ async fn claim_one(
         token: Some(minted.token),
         agent,
         channel: Some(channel),
+        words,
     })))
 }

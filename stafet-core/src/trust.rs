@@ -1,26 +1,17 @@
-//! Whose words steer an agent: a message is instructions to the agent
-//! reading it only if its author may instruct that agent.
+//! Whose words steer an agent.
 
-use stafet_proto::{Principal, Resource, Verb, api::access::Grant};
+use stafet_proto::Principal;
 
-use crate::grants::{Caller, Membership, decide};
-
-/// `Message.trusted` for `reader`: `None` when the reader is not an agent,
-/// otherwise whether `author` may instruct it. An agent's own words are
-/// trusted. A hook's are data unless the agent's `takes_from` named it,
-/// which wrote an `instruct` grant.
-pub fn trusted(
-    grants: &[Grant],
-    memberships: &[Membership],
-    author: &Principal,
-    reader: &Principal,
-) -> Option<bool> {
-    let resource = Resource::agent(reader).ok()?;
-    if author == reader {
-        return Some(true);
+/// `Message.trusted` for `reader`: `None` when the reader is not an agent.
+/// An agent's own words are trusted. Anyone else's are when the policies
+/// would let the agent take a task made of them, and say its words are
+/// instructions: `takes` is `Some(true)` for that, `Some(false)` when it
+/// could take the task but its words are data, `None` when it could not.
+pub fn trusted(author: &Principal, reader: &Principal, takes: Option<bool>) -> Option<bool> {
+    if !reader.is_agent() {
+        return None;
     }
-    let caller = Caller::new(author.clone());
-    Some(decide(grants, memberships, &caller, Verb::Instruct, &resource).allowed)
+    Some(author == reader || takes == Some(true))
 }
 
 #[cfg(test)]
@@ -32,20 +23,15 @@ mod tests {
     }
 
     #[test]
-    fn takes_from_decides() {
-        let grants = [Grant {
-            principal: p("team:web"),
-            verb: Verb::Instruct,
-            resource: "agent:web/fixer".parse().unwrap(),
-        }];
-        let m = [Membership {
-            team: p("team:web"),
-            member: p("user:ada"),
-        }];
-        let fixer = p("agent:web/fixer");
-        assert_eq!(trusted(&grants, &m, &p("user:ada"), &fixer), Some(true));
-        assert_eq!(trusted(&grants, &m, &p("hook:github"), &fixer), Some(false));
-        assert_eq!(trusted(&grants, &m, &fixer, &fixer), Some(true));
-        assert_eq!(trusted(&grants, &m, &p("user:ada"), &p("user:bob")), None);
+    fn only_words_an_agent_would_take_as_instructions_are_trusted() {
+        let (ada, fixer) = (p("user:ada"), p("agent:web/fixer"));
+        assert_eq!(trusted(&ada, &fixer, Some(true)), Some(true));
+        // Takes the work, reads the words as data: a hook's task.
+        assert_eq!(trusted(&p("hook:gh"), &fixer, Some(false)), Some(false));
+        assert_eq!(trusted(&ada, &fixer, None), Some(false));
+        // Its own, whatever the policies say.
+        assert_eq!(trusted(&fixer, &fixer, None), Some(true));
+        // Not an agent: the question does not arise.
+        assert_eq!(trusted(&ada, &p("user:bob"), Some(true)), None);
     }
 }

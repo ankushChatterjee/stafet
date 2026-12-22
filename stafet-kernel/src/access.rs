@@ -104,8 +104,7 @@ impl Policy {
     }
 
     /// Loads a principal's own rights: for what is about that principal
-    /// itself, such as whether a message's author may instruct its reader,
-    /// or its teams. For what an agent or a hook may read or post, which is
+    /// itself, such as whether it is one of a channel's posters. For what an agent or a hook may read or post, which is
     /// its account's, use [`Policy::load_acting`].
     pub async fn load_own(conn: &mut PgConnection, principal: &Principal) -> Result<Self> {
         let (teams, grants) = load_rights(conn, principal).await?;
@@ -173,8 +172,8 @@ impl Policy {
         }
     }
 
-    /// An admin may do anything but `instruct`: whose words steer an agent
-    /// is the agent's `takes_from`, and nobody else's to widen. An agent
+    /// An admin may do anything but `instruct`, which no longer decides
+    /// anything (policies do) and is still nobody's by standing. An agent
     /// or a hook has its account's rights to read, post and label, an
     /// admin account's included, and never `manage`, whatever it may be
     /// granted and whoever it acts for.

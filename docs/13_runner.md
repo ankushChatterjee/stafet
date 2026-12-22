@@ -61,10 +61,12 @@ then moves it into place. `dir` looks in configured folders and checks the
 hash only. `worktree` is `git worktree add --detach` from a repo named in the
 config; it is removed after the attempt.
 
-The board holds no value. Each credential is read by the runner from its
-`source` when an attempt starts ([07](07_secrets.md); a walk-through is in
+Each credential is read by the runner when an attempt starts, from its
+`source` in the runner's config or, for a name that is not there, from the
+store beside the board ([07](07_secrets.md); a walk-through is in
 [shared-resources](reference/shared-resources.md)): the union of the agent's
-`run.secrets` and the names its channel needs. A name the runner does
+`run.secrets` and the names its channel needs. It takes from the store only
+with an `isolation` other than `none`, so most runners need no `credentials:`. A name the runner does
 not hold for the agent fails the attempt with a message naming it, never a
 value. Before any claim the runner checks the current declaration of each
 agent it runs and refuses to start if one names a credential it cannot fill.
@@ -129,7 +131,7 @@ for an exposed one, or "not given to you"):
 ```
 
 The thread: each message has a header line that says whose it is and whether it is
-instructions (from someone the agent takes them from) or data, and every
+instructions to the agent or data ([20](20_policies.md#instructions-or-data)), and every
 line of its text is quoted behind `| `, so no text can pass itself off as a
 header:
 
@@ -231,7 +233,7 @@ slots: 2
 isolation: { kind: sandbox, network: board }
 packages: { dirs: { acme/web: /home/ada/src/web }, git_base: "https://github.com/" }
 workspaces: { repos: { acme/web: /home/ada/src/web } }   # `repos` for `worktree`; `dir: PATH` for a `dir` workspace
-credentials:
+credentials:                        # only what must stay on this machine
   GITHUB_TOKEN:
     source: { command: [vault, kv, get, -field=token, kv/github] }
     agents: [agent:web/fixer]       # omitted: all of this runner's

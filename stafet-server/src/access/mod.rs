@@ -1,8 +1,9 @@
 //! Access: grants, teams, `/can`, whoami and revoke, and the tokens other
-//! features mint. The decision itself is the kernel's `can()`; see
+//! features mint. What grants decide is the kernel's `can()`; see
 //! `docs/09_access.md`.
 
 pub mod accounts;
+mod can;
 pub mod grants;
 pub mod names;
 pub mod tokens;
@@ -20,10 +21,7 @@ use stafet_kernel::{
 use stafet_proto::{
     Principal, Resource, Verb,
     api::{
-        access::{
-            CanRequest, CanResponse, DeleteGrant, Grant, Grants, GrantsQuery, PutGrant, PutTeam,
-            Team,
-        },
+        access::{DeleteGrant, Grant, Grants, GrantsQuery, PutGrant, PutTeam, Team},
         identity::{AttemptInfo, WhoAmI},
     },
 };
@@ -51,7 +49,7 @@ impl Feature for Access {
                 "/grants",
                 put(put_grant).delete(delete_grant).get(list_grants),
             )
-            .route("/can", post(can))
+            .route("/can", post(can::can))
             .route("/teams", get(list_teams))
             .route("/teams/{name}", put(put_team).get(get_team))
             .route("/auth/whoami", get(whoami))
@@ -134,37 +132,6 @@ async fn list_grants(
         .filter(|g| g.principal == caller.principal || caller.can(Verb::Manage, &g.resource))
         .collect();
     Ok(Json(Grants { grants }))
-}
-
-async fn can(
-    State(ctx): State<Ctx>,
-    caller: Caller,
-    stafet_kernel::Json(q): stafet_kernel::Json<CanRequest>,
-) -> Result<Json<CanResponse>> {
-    let d = match q.principal.filter(|p| *p != caller.principal) {
-        None => caller.decide(q.verb, &q.resource),
-        Some(p) => {
-            // Who may read what is the ranker's question; it answers nothing
-            // more, and only to the ranker and admins.
-            let ranker =
-                caller.principal == Principal::agent("ranker")? && caller.attempt.is_none();
-            if !(ranker || caller.is_admin()) {
-                return Err(Error::forbidden(
-                    "only agent:ranker and admins may ask about another principal",
-                ));
-            }
-            if q.verb != Verb::Read {
-                return Err(Error::invalid(
-                    "about another principal, only read may be asked",
-                ));
-            }
-            let mut conn = ctx.conn().await?;
-            let account = accounts::account_of(&mut conn, &p).await?;
-            let policy = stafet_kernel::Policy::load_acting(&mut conn, &p, account).await?;
-            policy.can(q.verb, &q.resource)
-        }
-    };
-    Ok(Json(CanResponse { allowed: d.allowed }))
 }
 
 fn team_name(name: &str) -> Result<Principal> {

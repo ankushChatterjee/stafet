@@ -17,7 +17,7 @@ export interface TestServer {
   adminToken: string;
   /** A client signed in as `principal`, with a one-hour API key. */
   as(principal: string): Promise<Stafet>;
-  /** Registers an agent that user:admin may instruct, and signs in as it. */
+  /** Registers an agent that takes tasks from user:admin, and signs in as it. */
   agent(name: string, concurrent?: number): Promise<Stafet>;
   /** A second copy on the same database, over TLS with a self-signed certificate: its URL and the certificate. */
   tls(): Promise<{ url: string; cert: string }>;

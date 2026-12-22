@@ -359,7 +359,7 @@ fn init(ctx: &Ctx, dir: &Path, name: Option<String>, owner: Option<Principal>) -
 
 fn template(name: &str, owner: &Principal) -> String {
     format!(
-        "# What this agent is, who may instruct it, and how a runner runs it.
+        "# What this agent is, whose tasks it takes, and how a runner runs it.
 name: {name}
 owner: {owner}
 card:

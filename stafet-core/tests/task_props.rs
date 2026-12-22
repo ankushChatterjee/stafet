@@ -5,10 +5,11 @@
 
 use proptest::prelude::*;
 use stafet_core::{
-    Actor, AgentCtx, Command, Ctx, NewTask, apply, create, task::DEFAULT_LEASE_SECS,
+    Actor, AgentCtx, Command, Ctx, NewTask, Transition, apply, create, task::DEFAULT_LEASE_SECS,
 };
 use stafet_proto::{
-    DueKind, ErrorCode, Hold, HoldKind, Id, IdKind, Limits, Principal, Task, TaskState, Timestamp,
+    ClaimEnd, DueKind, ErrorCode, Hold, HoldKind, Id, IdKind, Limits, Principal, Task, TaskState,
+    Timestamp,
     api::tasks::{AssignTo, CheckResult},
 };
 
@@ -82,6 +83,8 @@ fn ctx(now: Timestamp, by: Option<Actor>, bits: u16) -> Ctx {
         lease_secs: DEFAULT_LEASE_SECS,
         needs_done: bits >> 5 & 1 == 0,
         offered: bits >> 6 & 1 == 0,
+        // Refused one time in four.
+        refused: (bits >> 7 & 3 == 0).then(|| "forbidden by pol_x".to_string()),
     }
 }
 
@@ -253,6 +256,37 @@ fn check_invariants(old: &Task, new: &Task, cmd: &Command, now: Timestamp, issue
     }
 }
 
+/// What a step did while the policies refused the agent: nothing gives it
+/// a claim, and a renewal takes away the one it has, without costing the
+/// task an attempt or losing it.
+fn check_refused(old: &Task, tr: &Transition, cmd: &Command) {
+    let new = &tr.task;
+    let held = |t: &Task| t.holder.as_ref().is_some_and(|h| h.agent.is_agent());
+    if matches!(cmd, Command::Claim { .. }) {
+        assert!(!held(new), "a refused agent claimed it");
+    }
+    if matches!(cmd, Command::Renew { .. }) && held(old) {
+        assert!(!held(new), "a refused agent's renewal kept the claim");
+        let ended: Vec<_> = tr.events.iter().filter_map(|e| e.data.ended).collect();
+        match new.hold.as_ref().map(|h| h.kind) {
+            // Over budget too: a person clears that, so it wins.
+            Some(HoldKind::Budget) => assert_eq!(ended, [ClaimEnd::Blocked]),
+            hold => {
+                assert_eq!(ended, [ClaimEnd::Refused]);
+                assert_eq!(new.attempts + 1, old.attempts, "the attempt was counted");
+                assert_eq!(new.tried, old.tried, "it did not pass it");
+                if old.assignee.is_open() {
+                    assert_eq!((new.state, hold), (TaskState::Ready, None));
+                } else {
+                    // Not ready for the same agent again: that would loop.
+                    assert_eq!(hold, Some(HoldKind::Returned));
+                    assert!(new.assignee.is_open());
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 
@@ -277,6 +311,9 @@ proptest! {
                         issued.push(tr.task.epoch);
                     }
                     check_invariants(&t, &tr.task, &cmd, now, &issued);
+                    if c.refused.is_some() {
+                        check_refused(&t, &tr, &cmd);
+                    }
                     t = tr.task;
                 }
                 Err(r) => {

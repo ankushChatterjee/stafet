@@ -1,6 +1,7 @@
 //! Channels as the board enforces their settings, on a real server and
 //! Postgres: who may start a thread or a task (`posters`), a description
-//! that one change never clears by accident, and joining an agent.
+//! that one change never clears by accident, and joining an agent, which is
+//! a policy its owner writes.
 
 mod common;
 
@@ -31,6 +32,9 @@ async fn setup() -> (
         .await;
     }
     s.grant("user:lead", Verb::Manage, "channel:swarm").await;
+    // The worker's owner takes part: joining gives no right to read or post.
+    s.grant("user:ada", Verb::Read, "channel:swarm").await;
+    s.grant("user:ada", Verb::Post, "channel:swarm").await;
     let orch = s.caller(ORCH).await;
     let lead = s.caller("user:lead").await;
     (s, orch, lead)
@@ -101,12 +105,7 @@ async fn only_posters_start_threads_and_tasks_and_others_reply() {
 #[tokio::test]
 async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
     let (s, _orch, lead) = setup().await;
-    set(
-        &lead,
-        "swarm/acme",
-        json!({"posters": [ORCH], "join": "open"}),
-    )
-    .await;
+    set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
     let r = set(
         &lead,
         "swarm/acme",
@@ -119,7 +118,6 @@ async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
         json!([ORCH]),
         "the description left them"
     );
-    assert_eq!(r.body["join"], "open");
     assert_eq!(r.body["description"], "Build acme-cart v2.");
 
     let r = set(&lead, "swarm/acme", json!({"posters": []})).await;
@@ -133,8 +131,6 @@ async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
     assert_eq!(set_events[1]["actor"], "user:lead");
 
     // Only a manager changes them: posting there is not enough.
-    s.grant("user:ada", Verb::Read, "channel:swarm").await;
-    s.grant("user:ada", Verb::Post, "channel:swarm").await;
     let ada = s.caller("user:ada").await;
     assert_eq!(
         set(&ada, "swarm/acme", json!({"posters": []})).await.status,
@@ -143,60 +139,50 @@ async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
 }
 
 #[tokio::test]
-async fn a_joined_agent_reads_the_channel_and_takes_work_from_its_posters() {
+async fn a_joined_agent_takes_any_task_under_the_channel_and_its_policy_is_the_join() {
     let (s, orch, lead) = setup().await;
-    set(
-        &lead,
-        "swarm/acme",
-        json!({"posters": [ORCH], "join": "open"}),
-    )
-    .await;
+    set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
     let worker = s.caller(WORKER).await;
+    let ada = s.caller("user:ada").await;
 
-    // Before: the worker can't read the swarm, and the orchestrator can't
-    // give it work.
-    assert_eq!(
-        worker.get("/channels/swarm/acme/messages").await.status,
-        404
-    );
-    let r = orch
-        .post(
-            "/tasks",
-            &json!({"channel": "swarm/acme", "text": "add coupons", "for": WORKER}),
-        )
-        .await;
+    // Before: it takes only what its owner posts and starts, and the
+    // refusal says what was considered.
+    let named = json!({"channel": "swarm/acme/api", "text": "add coupons", "for": WORKER});
+    let r = orch.post("/tasks", &named).await;
     assert_eq!(r.status, 403, "{:?}", r.body);
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("builtin:own"),
+        "{:?}",
+        r.body
+    );
 
     // The worker's owner joins it.
-    let ada = s.caller("user:ada").await;
     let r = join(&ada, "swarm/acme", WORKER).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.body["agent"], WORKER);
     assert_eq!(r.body["by"], "user:ada");
-    assert_eq!(join(&ada, "swarm/acme", WORKER).await.status, 200, "again");
-
+    let policy = r.body["policy"].as_str().unwrap().to_owned();
+    let again = join(&ada, "swarm/acme", WORKER).await;
     assert_eq!(
-        worker.get("/channels/swarm/acme/messages").await.status,
-        200
+        again.body["policy"],
+        policy.as_str(),
+        "one join, one policy"
     );
-    let id = create(&orch, "swarm/acme", WORKER).await;
-    let (t, _) = claim(&s, &worker, json!({})).await.unwrap();
-    assert_eq!(t["id"], id.as_str());
+    let p = ada.get(&format!("/policies/{policy}")).await;
+    assert_eq!(p.body["written_by"], "user:ada", "{:?}", p.body);
+    assert_eq!(p.body["kept_by"], "join:swarm/acme:agent:worker");
+    assert_eq!(p.body["version"], 1);
 
-    // It replies to the orchestrator's threads, and starts none.
-    let plan = orch
-        .post(
-            "/channels/swarm/acme/messages",
-            &json!({"text": "the plan"}),
-        )
-        .await;
-    let r = worker
-        .post(
-            "/channels/swarm/acme/messages",
-            &json!({"text": "a question", "thread": plan.body["id"]}),
-        )
-        .await;
+    // Under the channel too, whoever wrote the task.
+    let r = orch.post("/tasks", &named).await;
     assert_eq!(r.status, 201, "{:?}", r.body);
+    let (t, _) = claim(&s, &worker, json!({})).await.unwrap();
+    assert_eq!(t["id"], r.body["id"]);
+
+    // The channel's posters still say who starts threads: not the worker.
     let r = worker
         .post(
             "/channels/swarm/acme/messages",
@@ -207,36 +193,95 @@ async fn a_joined_agent_reads_the_channel_and_takes_work_from_its_posters() {
 
     let members = orch.get("/channels/swarm/acme/members").await;
     assert_eq!(members.body["members"].as_array().unwrap().len(), 1);
-    let joined = all_events(&s.admin().await, "channel.joined").await;
-    assert_eq!(joined.len(), 1, "joining again logs nothing: {joined:?}");
-    assert_eq!(joined[0]["data"]["posters"], json!([ORCH]));
+    // Retiring the policy ends the join.
+    let r = ada.delete(&format!("/policies/{policy}"), &json!({})).await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    let members = orch.get("/channels/swarm/acme/members").await;
+    assert_eq!(members.body["members"], json!([]));
+    assert_eq!(orch.post("/tasks", &named).await.status, 403);
+    // The old table is not written.
+    let n: i64 = sqlx::query_scalar("select count(*) from channel_members")
+        .fetch_one(s.ctx().pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
 }
 
 #[tokio::test]
-async fn a_join_needs_the_agents_side_and_an_open_channel_or_its_manager() {
-    let (s, _orch, lead) = setup().await;
-    set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
+async fn a_join_is_the_owners_to_write_where_they_may_read() {
+    let (s, orch, lead) = setup().await;
     let ada = s.caller("user:ada").await;
     let bo = s.caller("user:bo").await;
 
-    // Closed by default: the owner alone is not enough, and one who can't
-    // read the channel isn't told it exists.
-    let r = join(&ada, "swarm/acme", WORKER).await;
-    assert_eq!(r.status, 404, "{:?}", r.body);
-    // The manager alone may not volunteer someone else's agent.
-    let r = join(&lead, "swarm/acme", WORKER).await;
-    assert_eq!(r.status, 403, "{:?}", r.body);
-
-    set(&lead, "swarm/acme", json!({"join": "open"})).await;
-    // Someone who doesn't speak for the agent: no.
+    // The channel's manager may not volunteer someone else's agent, nor may
+    // an admin.
+    for c in [&lead, &s.admin().await] {
+        let r = join(c, "swarm/acme", WORKER).await;
+        assert_eq!(r.status, 403, "{:?}", r.body);
+        assert!(
+            r.body["error"]["hint"].as_str().unwrap().contains("owner"),
+            "{:?}",
+            r.body
+        );
+    }
+    // Who can't read the channel isn't told it exists; a reader is told why.
     assert_eq!(join(&bo, "swarm/acme", WORKER).await.status, 404);
+    assert_eq!(join(&ada, "elsewhere", WORKER).await.status, 404);
     s.grant("user:bo", Verb::Read, "channel:swarm").await;
-    let r = join(&bo, "swarm/acme", WORKER).await;
-    assert_eq!(r.status, 403, "a reader is told why: {:?}", r.body);
-    // The agent itself doesn't widen who instructs it.
+    assert_eq!(join(&bo, "swarm/acme", WORKER).await.status, 403);
+    // No agent joins anything: not itself, and not its orchestrator for it.
     let worker = s.caller(WORKER).await;
-    assert_eq!(join(&worker, "swarm/acme", WORKER).await.status, 404);
+    for c in [&worker, &orch] {
+        let r = join(c, "swarm/acme", WORKER).await;
+        assert_eq!(r.status, 403, "{:?}", r.body);
+        assert!(
+            r.body["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("stafet join"),
+            "{:?}",
+            r.body
+        );
+    }
+    assert_eq!(join(&ada, "swarm/acme", "agent:ghost").await.status, 404);
     assert_eq!(join(&ada, "swarm/acme", WORKER).await.status, 200);
+
+    // Whoever manages the service account that owns an agent is its owner
+    // for this.
+    let r = s
+        .admin()
+        .await
+        .put("/service-accounts/ci", &json!({"managers": ["user:ada"]}))
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    agent_of(&s, "builder", "svc:ci", &[], 1).await;
+    assert_eq!(join(&lead, "swarm/acme", "agent:builder").await.status, 403);
+    let r = join(&ada, "swarm/acme", "agent:builder").await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn the_join_setting_is_refused_and_changes_nothing() {
+    let (_s, _orch, lead) = setup().await;
+    for j in ["open", "closed"] {
+        let r = set(
+            &lead,
+            "swarm/acme",
+            json!({"join": j, "description": "changed"}),
+        )
+        .await;
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(
+            r.body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("join is gone"),
+            "{:?}",
+            r.body
+        );
+    }
+    let r = lead.get("/channels/swarm/acme/settings").await;
+    assert_ne!(r.body["description"], "changed", "{:?}", r.body);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -275,12 +320,7 @@ async fn the_ranker_follows_a_channel_made_after_it_started_with_no_grant() {
 #[tokio::test(flavor = "multi_thread")]
 async fn dispatch_is_gone_and_an_open_task_waits_for_its_offer() {
     let (s, orch, lead) = setup().await;
-    set(
-        &lead,
-        "swarm/acme",
-        json!({"posters": [ORCH], "join": "open"}),
-    )
-    .await;
+    set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
     let ada = s.caller("user:ada").await;
     assert_eq!(join(&ada, "swarm/acme", WORKER).await.status, 200);
 
@@ -304,7 +344,11 @@ async fn dispatch_is_gone_and_an_open_task_waits_for_its_offer() {
         );
     }
     let r = orch.get("/channels/swarm/acme/settings").await;
-    assert_eq!(r.body["join"], "open", "a refused put changed nothing");
+    assert_eq!(
+        r.body["posters"],
+        json!([ORCH]),
+        "a refused put changed nothing"
+    );
     assert!(r.body.get("dispatch").is_none(), "{:?}", r.body);
 
     // The one mode: nobody claims an open task until the ranker offers it,
@@ -343,12 +387,7 @@ async fn a_channel_sets_how_many_agents_a_task_is_first_offered_to() {
         )
         .await;
     }
-    set(
-        &lead,
-        "swarm/acme",
-        json!({"posters": [ORCH], "join": "open"}),
-    )
-    .await;
+    set(&lead, "swarm/acme", json!({"posters": [ORCH]})).await;
     let ada = s.caller("user:ada").await;
     for n in &names {
         assert_eq!(
@@ -396,7 +435,6 @@ async fn a_channel_sets_how_many_agents_a_task_is_first_offered_to() {
     let r = set(&lead, "swarm/acme", json!({"wave1_max": 2})).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.body["wave1_max"], 2);
-    assert_eq!(r.body["join"], "open");
     assert_eq!(first_wave("b").await, 2);
     // A child sets its own.
     let r = set(&lead, "swarm/acme/sub", json!({"wave1_max": 7})).await;

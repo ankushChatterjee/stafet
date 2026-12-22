@@ -32,11 +32,14 @@ any open state ─→ canceled
    same hold lets the work go on without it. `reopen` forgets approvals.
 4. **`for` a person** has no start deadline. A person may complete, fail or
    pass a task assigned to them without claiming it.
-5. **`instruct` is checked when the assignee is set**, against whoever sets
-   it: the poster on `POST /tasks`, the assigner on `assign`. An open task
-   (no `for`, assignee `agent:open`) is checked at each offer and claim
-   instead ([06](06_handoff.md)).
-   `to: "person"` is the channel's person, and needs no `instruct`.
+5. **Whether an agent may take a task is asked of the policies**
+   ([20](20_policies.md)): when a task names one (`POST /tasks`, `assign`; a
+   refusal is 403 and names the policies that decided), at each offer, at
+   each claim, and at each renewal. The question is about the task: its
+   channel, its author and its origin. Whoever assigns someone else's task
+   does not become its author. With no policy written, an agent takes only
+   what its owner account posted and started.
+   `to: "person"` is the channel's person, and no policy is asked.
 6. **Concurrency.** An agent holds at most as many claims as the slots of its
    live sessions, and at most `limits.concurrent` when its declaration sets
    that cap ([06](06_handoff.md#capacity)); with no live session, its cap, or
@@ -106,14 +109,14 @@ and in `tasks.origin`; a rule treats "none" as matching nobody. The rule is
 `stafet_core::origin_of`: always an account or nothing, and for an attempt
 exactly its parent's, so it never widens down a chain (property-tested). It
 is on the task in every answer that holds one (`GET /tasks`, the feed, the
-route's task, `stafet task show`) and in `tasks.origin`. Stage 5's policies
-read `owner` (the author), `origin` and the channel's opener as facts.
+route's task, `stafet task show`) and in `tasks.origin`. Policies
+([20](20_policies.md)) read `owner` (the author), `origin` and the channel's opener as facts.
 
 ## Claiming
 
 `POST /tasks/claim` names agents, or none for the caller itself. An agent
 or a person claims for itself; a runner claims, through its session, for the
-session's agents that its account owns or manages
+session's agents that its account owns
 (`stafet_core::may_claim`, see [02_protocol.md](02_protocol.md)). A claim
 records the agent, the account it is for and the session (`holder.via`), and
 `task.claimed` carries the account. An attempt
@@ -126,6 +129,16 @@ opens the transaction for the agent and the channel, loads the task again
 and asks the rule. If someone else won, it tries the next. An agent at its
 limit is dropped from the request. Nothing ready answers `{task: null}`.
 
+Every task an agent would claim, one named for it included, is decided by the
+policies inside that transaction ([20](20_policies.md)); an open one also
+needs a visible offer ([06](06_handoff.md)). A task refused is passed over
+for that agent and added to the claim's skip list, as below, and the answer
+does not say so: a claim by `id` that finds nothing is `{task: null}`,
+whatever the reason. A task named for an agent that may no longer take it
+goes back to its author when its start deadline passes, saying why, even if
+the agent is busy. The answer's `words` says whether the task's text is
+instructions to the agent or data.
+
 A claim through a session also checks what the session's runner holds
 ([07](07_secrets.md)). An agent whose claimed declaration names a credential
 the session did not state is dropped from the request; a task whose channel
@@ -136,8 +149,8 @@ of such tasks cannot hide one the session can take. A claim without a session
 channel's description and needs beside the task.
 
 With `wait` it sleeps on the waker, holding no connection, until a task
-event other than a claim could change the answer: a task readied, or a
-slot freed. A claim ignores `Idempotency-Key`: replaying it would mean
+event other than a claim could change the answer: a task readied, a slot
+freed, or a policy written or retired. A claim ignores `Idempotency-Key`: replaying it would mean
 keeping the token, and a token is stored only as its hash.
 
 **The gate** is one claim at a time per agent in each copy. Many waiters
@@ -148,10 +161,20 @@ a lock at any moment. Without the gate: 5.1 s, and 19 backends waiting on
 locks, nearly both pools. One task readied for 200 waiters costs about two
 plain reads per waiter, and the winner has it 20 ms after the post.
 
-Claims end for seven reasons, and the event says which: `completed`,
-`failed`, `released`, `passed`, `blocked`, `expired`, `preempted`.
+Claims end for eight reasons, and the event says which: `completed`,
+`failed`, `released`, `passed`, `blocked`, `expired`, `preempted`, `refused`.
 An `assign`, `preempt` or `cancel` ends it as `preempted`. `assign` leaves a
 waiting or blocked task as it is.
+
+**`refused`**: each renewal by an agent asks the policies again, so one
+written, replaced or retired while the agent works takes effect within a
+lease (renewals come every third of one). When they no longer let the agent
+have the task, the renewal ends the claim. The attempt is given back, since
+it did not fail. An open task is ready again for whoever else may take it; a
+task named for the agent has nobody else, so it goes back to its author
+(`blocked`, hold `returned`), with the policy's ID in the reason. A renewal
+that is also over budget keeps the budget's hold. The rule is
+`stafet_core::task`'s `renew`, given the decision as a fact.
 
 ## The attempt token
 
@@ -161,8 +184,11 @@ It adds three rules:
 
 - It reads its own task, and reads and replies in its thread, whatever the
   owner's rights. It posts no new root where the owner may not.
-- It manages nothing: no grants, settings, directory changes, tokens,
-  `cancel` or `preempt`, as no agent does, key or token ([09](09_access.md#an-agent-acts-with-its-owners-rights)).
+- It manages nothing: no grants, settings, directory changes or tokens, and
+  no `cancel` or `preempt`, even of a task its agent wrote
+  ([09](09_access.md)). With its own
+  key an agent may cancel or preempt a task it wrote: that is the author's
+  right, not `manage`.
 - On another task it is not the holder, so that task's holder routes refuse
   it with 403, or 404 where its agent cannot read the task.
 
@@ -175,7 +201,9 @@ lasts the lease plus a minute, and each renewal extends it.
 over budget, commits that and answers 409 `stale_claim` with the task's
 `state` and `hold` in `data`. So 409 `stale_claim` on renew is the one
 signal to stop, whatever ended the claim: a preempt, a cancel, a deadline,
-an assign or the budget.
+an assign, the budget or a policy. When this renewal ended it, `data` also
+has `ended` and `reason`. An agent's renewal costs two more queries than the
+rest of it, for the decision.
 
 ## What ran it
 
@@ -236,7 +264,7 @@ newest tasks rather than the word index.
 | `tasks::create(&mut tx, &actor, origin, CreateTask)` | hooks that make tasks; access is the caller's to check; `origin` from `tasks::origin_for(&mut conn, &caller)` or, for a hook, `stafet_core::origin_of` |
 | `tasks::live_claim(&mut conn, id)` | who holds a task now: agent, via, epoch, lease |
 | `tasks::live_claims(&mut conn, &names)` | how many claims each agent holds |
-| `tasks::load(&mut conn, id)`, `tasks::attach(&mut conn, &mut msgs)` | a task; `task` on roots |
+| `tasks::load(&mut conn, id)`, `tasks::load_all(&mut conn, &ids)`, `tasks::attach(&mut conn, &mut msgs)` | a task; `task` on roots |
 
 ## Limits
 

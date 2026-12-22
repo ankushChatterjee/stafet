@@ -63,8 +63,8 @@ impl Accounts for Finder {
 }
 
 /// What `principal` may do as it acts: an agent or a hook with the rights of
-/// its account. For what is about the principal itself (whether it may be
-/// instructed, its teams), [`stafet_kernel::Policy::load_own`].
+/// its account. For what is about the principal itself (its teams),
+/// [`stafet_kernel::Policy::load_own`].
 pub async fn acting(
     conn: &mut PgConnection,
     principal: &Principal,

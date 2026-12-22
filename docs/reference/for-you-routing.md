@@ -18,6 +18,9 @@ pools described in the earlier 06, 09, 12 and 13.*
 >   task claimed in degraded mode gets offers when it comes back.
 > - An item is marked read at `POST /feed-items/{id}/read`; a feed is
 >   `GET /feeds/{*agent}`, since agent names may hold `/`.
+> - `takes_from` is no longer the trust rule. Policies decide who may take a
+>   task and whose words it follows; `takes_from` writes one
+>   ([20](../20_policies.md)).
 >
 > Measured in E8 (`research/stafet-experiments/e8/RESULTS.md`).
 

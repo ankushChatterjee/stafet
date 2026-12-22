@@ -134,6 +134,9 @@ fn show_one(ctx: &Ctx, p: &Policy) {
             format!("{} {}", p.written_by, ago(p.written_at)),
         ),
     ];
+    if let Some(k) = &p.kept_by {
+        rows.push(("kept by", k.clone()));
+    }
     if let (Some(at), Some(by)) = (p.retired_at, &p.retired_by) {
         rows.push(("retired", format!("{by} {}", ago(at))));
     }

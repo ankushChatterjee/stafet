@@ -1,19 +1,29 @@
-//! The gate: who the board lets take a task or read a post. The ranker
-//! scores only these agents, and the board checks the same rule again on
-//! every claim and every feed read, so a ranker can never widen it.
+//! The gate: who the board lets take a task or read a post. The policies
+//! say who may take it ([`crate::policies::gate`]); the agent must also be
+//! able to read where it is, and not have tried it. The ranker scores only
+//! these agents, and the board asks again on every claim and every feed
+//! read, so a ranker can never widen it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::{Json, extract::State};
 use sqlx::{PgConnection, Row};
 use stafet_kernel::{Caller, Ctx, Error, Path, Policy, Result};
+use stafet_policy::PrincipalScope;
 use stafet_proto::{
-    Agent, Id, IdKind, Message, Principal, Resource, Task, TaskState, Verb,
+    Agent, ChannelPath, Id, IdKind, Message, Principal, Resource, Task, TaskState, Verb,
     api::route::{Candidate, Held, PostRoute, TaskRoute},
 };
 
 use super::require_ranker;
-use crate::{directory, log, tasks};
+use crate::{
+    directory, log,
+    policies::{
+        self,
+        gate::{Ask, Gate},
+    },
+    tasks,
+};
 
 /// Characters of a held task's text the scorer reads.
 const HELD_CHARS: usize = 600;
@@ -24,32 +34,152 @@ fn hidden(id: Id) -> Error {
     Error::not_found(format!("no message {id}"))
 }
 
-/// Whether `agent` may read `channel`, by its own grants.
-async fn reads(
-    conn: &mut PgConnection,
-    agent: &Principal,
-    t: &stafet_proto::ChannelPath,
-) -> Result<bool> {
-    let p = crate::access::accounts::acting(conn, agent).await?;
-    Ok(p.can(Verb::Read, &Resource::Channel(t.clone())).allowed)
+/// Who may read one channel: an agent reads what its owner does. Each
+/// owner's rights are loaded once.
+struct Readers<'a> {
+    channel: &'a ChannelPath,
+    owners: HashMap<Principal, bool>,
 }
 
-/// The gate for one agent and one task, in the caller's transaction.
-pub async fn allows(conn: &mut PgConnection, t: &Task, agent: &Principal) -> Result<bool> {
-    if !agent.is_named_agent() || t.tried.contains(agent) {
-        return Ok(false);
+impl<'a> Readers<'a> {
+    fn of(channel: &'a ChannelPath) -> Self {
+        Self {
+            channel,
+            owners: HashMap::new(),
+        }
     }
-    if t.assignee.is_named_agent() && t.assignee != *agent {
-        return Ok(false);
+
+    async fn has(&mut self, conn: &mut PgConnection, owner: Option<&Principal>) -> Result<bool> {
+        let Some(owner) = owner else { return Ok(false) };
+        if let Some(r) = self.owners.get(owner) {
+            return Ok(*r);
+        }
+        let r = Policy::load_own(conn, owner)
+            .await?
+            .can(Verb::Read, &Resource::Channel(self.channel.clone()))
+            .allowed;
+        self.owners.insert(owner.clone(), r);
+        Ok(r)
     }
-    if directory::get(conn, agent).await?.is_none() {
-        return Ok(false);
+}
+
+/// Whether an agent of `owner` may read `channel`.
+pub(super) async fn reads(
+    conn: &mut PgConnection,
+    owner: Option<&Principal>,
+    channel: &ChannelPath,
+) -> Result<bool> {
+    Readers::of(channel).has(conn, owner).await
+}
+
+/// Why each of `agents` may not take `t`, in their order; `None` for one
+/// that may. Two queries for the decisions, and one per owner of those the
+/// policies let take it.
+pub async fn weigh(
+    conn: &mut PgConnection,
+    t: &Task,
+    agents: &[Principal],
+) -> Result<Vec<(Principal, Option<String>)>> {
+    let ask = Ask::task(t);
+    let gate = Gate::load(conn, agents, &[ask]).await?;
+    let mut readers = Readers::of(&t.channel);
+    let mut out = Vec::with_capacity(agents.len());
+    for a in agents {
+        let d = gate.ask(a, &ask)?;
+        let why = if !a.is_named_agent() || (t.assignee.is_named_agent() && t.assignee != *a) {
+            Some("the task is for someone else".to_owned())
+        } else if t.tried.contains(a) {
+            Some("already tried or passed it".to_owned())
+        } else if !d.allowed() {
+            Some(d.reason())
+        } else if !readers.has(conn, gate.owner(a)).await? {
+            Some(format!("its owner may not read #{}", t.channel))
+        } else {
+            None
+        };
+        out.push((a.clone(), why));
     }
-    if !reads(conn, agent, &t.channel).await? {
-        return Ok(false);
+    Ok(out)
+}
+
+/// The agents some policy might let take `t`: those the permits in scope
+/// name, as agents, by their owner or by their owner's team; and the
+/// author's own, when it also started the task (the default). For a task
+/// that names an agent, that one. Two queries. Each is still to be asked.
+async fn found(conn: &mut PgConnection, t: &Task) -> Result<Vec<Principal>> {
+    if t.assignee.is_named_agent() {
+        return Ok(vec![t.assignee.clone()]);
     }
-    let author = Policy::load_own(conn, &t.owner).await?;
-    Ok(author.can(Verb::Instruct, &Resource::agent(agent)?).allowed)
+    let (mut agents, mut owners, mut teams) = (vec![], vec![], vec![]);
+    for scope in policies::agents_permitted_under(conn, &t.channel).await? {
+        match scope {
+            PrincipalScope::Agent(a) => agents.push(a.to_string()),
+            PrincipalScope::Account(a) => owners.push(a.to_string()),
+            PrincipalScope::Team(a) => teams.push(a.to_string()),
+            PrincipalScope::Any => {}
+        }
+    }
+    if t.origin.as_ref() == Some(&t.owner) {
+        owners.push(t.owner.to_string());
+    }
+    let names: Vec<String> = sqlx::query_scalar(
+        "select name from agents
+         where name = any($1) or owner = any($2)
+            or owner in (select member from team_members where 'team:' || team = any($3))
+         order by name",
+    )
+    .bind(&agents)
+    .bind(&owners)
+    .bind(&teams)
+    .fetch_all(conn)
+    .await?;
+    names
+        .iter()
+        .map(|n| {
+            n.parse()
+                .map_err(|e: stafet_proto::Invalid| Error::internal(format!("stored agent: {e}")))
+        })
+        .collect()
+}
+
+/// Reasons shown for a task no agent may take.
+const REASONS: usize = 5;
+
+/// Why no agent may take `t`: what the policies said of each they might
+/// have let take it, or, when there was none, what was considered.
+pub async fn why_nobody(conn: &mut PgConnection, t: &Task) -> Result<String> {
+    let agents = found(conn, t).await?;
+    if agents.is_empty() {
+        let d = policies::gate::nobody(conn, &t.channel).await?;
+        return Ok(format!("no agent may take it: {}", d.reason()));
+    }
+    let weighed = weigh(conn, t, &agents).await?;
+    let may: Vec<String> = weighed
+        .iter()
+        .filter(|(_, why)| why.is_none())
+        .map(|(a, _)| a.to_string())
+        .collect();
+    if may.is_empty() {
+        return Ok(refusals(&weighed));
+    }
+    Ok(format!(
+        "the order named none of those that may take it: {}",
+        may.join(", ")
+    ))
+}
+
+/// What [`weigh`] refused, as one line.
+pub(super) fn refusals(weighed: &[(Principal, Option<String>)]) -> String {
+    let mut why: Vec<String> = weighed
+        .iter()
+        .filter_map(|(a, w)| Some(format!("{a}: {}", w.as_ref()?)))
+        .collect();
+    let more = why.len().saturating_sub(REASONS);
+    why.truncate(REASONS);
+    if more > 0 {
+        why.push(format!("and {more} more"));
+    }
+    format!("no agent may take it: {}", why.join("; "))
 }
 
 fn about(a: &Agent) -> String {
@@ -127,38 +257,27 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
     if !matches!(t.state, TaskState::Ready | TaskState::Waiting) {
         return Ok(vec![]);
     }
-    let author = Policy::load_own(conn, &t.owner).await?;
+    let names = found(conn, t).await?;
+    let names: Vec<String> = weigh(conn, t, &names)
+        .await?
+        .into_iter()
+        .filter(|(_, why)| why.is_none())
+        .map(|(a, _)| a.to_string())
+        .collect();
     let mut out = Vec::new();
-    let all = directory::list(conn).await?;
     // An agent none of whose live sessions can fill the channel's needs is
     // not available for the task, though the claim checks it again.
     let needs = log::settings(conn, &t.channel).await?.needs;
     let fillers = if needs.is_empty() {
         None
     } else {
-        let names: Vec<String> = all.iter().map(|a| a.name.to_string()).collect();
         let wanted: Vec<&str> = needs.iter().map(|n| n.name.as_str()).collect();
         Some(crate::sessions::fillers(conn, &names, &wanted).await?)
     };
-    for a in all {
-        let name = a.name.clone();
-        if !name.is_named_agent() || t.tried.contains(&name) {
-            continue;
-        }
-        if t.assignee.is_named_agent() && t.assignee != name {
-            continue;
-        }
-        if !author.can(Verb::Instruct, &Resource::agent(&name)?).allowed {
-            continue;
-        }
-        if !reads(conn, &name, &t.channel).await? {
-            continue;
-        }
+    for a in directory::some(conn, &names).await? {
+        let name = a.name.to_string();
         let mut c = candidate(conn, a, true).await?;
-        if fillers
-            .as_ref()
-            .is_some_and(|f| !f.contains(&name.to_string()))
-        {
+        if fillers.as_ref().is_some_and(|f| !f.contains(&name)) {
             c.online = false;
         }
         out.push(c);
@@ -168,18 +287,16 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
 
 /// Every agent that may read `m`'s channel, but not its author.
 async fn post_candidates(conn: &mut PgConnection, m: &Message) -> Result<Vec<Candidate>> {
-    let author = Policy::load_own(conn, &m.author).await?;
+    let mut all = directory::list(conn).await?;
+    all.retain(|a| a.name != m.author && a.name.is_named_agent());
+    let ask = Ask::message(m.id, &m.channel, &m.author);
+    let gate = Gate::load(conn, all.iter().map(|a| &a.name), &[ask]).await?;
+    let mut readers = Readers::of(&m.channel);
     let mut out = Vec::new();
-    for a in directory::list(conn).await? {
-        if a.name == m.author || !a.name.is_named_agent() {
-            continue;
-        }
-        if reads(conn, &a.name, &m.channel).await? {
-            let trusts = author
-                .can(Verb::Instruct, &Resource::agent(&a.name)?)
-                .allowed;
-            let c = candidate(conn, a, trusts).await?;
-            out.push(c);
+    for a in all {
+        if readers.has(conn, gate.owner(&a.name)).await? {
+            let trusts = gate.trusted(&a.name, &ask)? == Some(true);
+            out.push(candidate(conn, a, trusts).await?);
         }
     }
     Ok(out)

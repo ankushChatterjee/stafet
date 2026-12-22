@@ -1,40 +1,51 @@
-//! The directory: declarations, the `instruct` grants they write, who may
-//! change them, and `online`.
+//! The directory: declarations, the policy their
+//! `takes_from` is, who may change them, and
+//! `online`.
 
 mod common;
 
 use common::*;
 use serde_json::{Value, json};
-use stafet_proto::Verb;
 use stafet_testkit::TestCaller;
 
 fn decl(owner: &str, takes_from: &[&str]) -> Value {
     json!({"owner": owner, "card": {"description": "fixes CI"}, "takes_from": takes_from})
 }
 
-async fn instructors(admin: &TestCaller, agent: &str) -> Vec<String> {
-    let r = admin.get(&format!("/grants?resource=agent:{agent}")).await;
-    let mut v: Vec<String> = r.body["grants"]
+/// The live policy that is `agent`'s `takes_from`: its ID, version, writer
+/// and source.
+async fn takes(admin: &TestCaller, agent: &str) -> Option<(String, u64, String, String)> {
+    let r = admin.get("/policies").await;
+    let key = format!("takes_from:agent:{agent}");
+    let mut v: Vec<_> = r.body["policies"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|g| g["verb"] == "instruct")
-        .map(|g| g["principal"].as_str().unwrap().to_owned())
+        .filter(|p| p["kept_by"] == key.as_str())
+        .map(|p| {
+            (
+                p["id"].as_str().unwrap().to_owned(),
+                p["version"].as_u64().unwrap(),
+                p["written_by"].as_str().unwrap().to_owned(),
+                p["source"].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
-    v.sort();
-    v
+    assert!(v.len() < 2, "{v:?}");
+    v.pop()
 }
 
 #[tokio::test]
-async fn takes_from_writes_its_grants_and_leaves_hand_written_ones() {
+async fn takes_from_is_one_policy_of_the_owners_and_leaves_hand_written_ones() {
     let s = server(300).await;
     let admin = s.admin().await;
-    s.grant("user:cy", Verb::Instruct, "agent:fixer").await;
-    s.grant("user:ada", Verb::Instruct, "agent:fixer").await;
-    let r = admin
+    let ada = s.caller("user:ada").await;
+    let p = |l: &[&str]| l.iter().map(|p| p.parse().unwrap()).collect::<Vec<_>>();
+    let me = "agent:fixer".parse().unwrap();
+    let r = ada
         .put(
             "/agents/agent:fixer",
-            &decl("user:admin", &["user:ada", "user:bob", "agent:triage"]),
+            &decl("user:ada", &["user:bob", "agent:triage"]),
         )
         .await;
     assert_eq!(r.status, 200, "{:?}", r.body);
@@ -42,43 +53,85 @@ async fn takes_from_writes_its_grants_and_leaves_hand_written_ones() {
         (r.body["version"].as_u64(), r.body["online"].as_bool()),
         (Some(1), Some(false))
     );
+    let (id, version, by, source) = takes(&admin, "fixer").await.unwrap();
+    assert_eq!((version, by.as_str()), (1, "user:ada"));
     assert_eq!(
-        instructors(&admin, "fixer").await,
-        ["agent:triage", "user:ada", "user:bob", "user:cy"]
+        source,
+        stafet_policy::takes_from_policy(&me, &p(&["user:bob", "agent:triage"])).unwrap()
     );
+    // One written by hand is not the shorthand's to touch.
+    let by_hand = stafet_policy::takes_from_policy(&me, &p(&["user:cy"])).unwrap();
+    let r = ada.post("/policies", &json!({"source": by_hand})).await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let hand = r.body["id"].as_str().unwrap().to_owned();
 
-    // Dropping ada and bob removes bob's grant, which the directory wrote,
-    // and keeps ada's and cy's, which someone wrote by hand.
-    let r = admin
-        .put("/agents/fixer", &decl("user:admin", &["agent:triage"]))
+    // Another list is the same policy's next version.
+    let r = ada
+        .put("/agents/fixer", &decl("user:ada", &["agent:triage"]))
         .await;
     assert_eq!(r.body["version"], 2);
-    assert_eq!(
-        instructors(&admin, "fixer").await,
-        ["agent:triage", "user:ada", "user:cy"]
-    );
-    // The same declaration again is no new version.
-    let r = admin
-        .put("/agents/fixer", &decl("user:admin", &["agent:triage"]))
+    let (again, version, _, source) = takes(&admin, "fixer").await.unwrap();
+    assert_eq!((&again, version), (&id, 2));
+    assert!(!source.contains("bob"), "{source}");
+    // The same declaration again is no new version of either.
+    let r = ada
+        .put("/agents/fixer", &decl("user:ada", &["agent:triage"]))
         .await;
     assert_eq!(r.body["version"], 2);
+    assert_eq!(takes(&admin, "fixer").await.unwrap().1, 2);
+    // Retired by hand, it is written again when the same list is applied.
+    let r = ada.delete(&format!("/policies/{id}"), &json!({})).await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    assert!(takes(&admin, "fixer").await.is_none());
+    ada.put("/agents/fixer", &decl("user:ada", &["agent:triage"]))
+        .await;
+    assert_ne!(takes(&admin, "fixer").await.unwrap().0, id);
+    // An empty list ends it.
+    ada.put("/agents/fixer", &decl("user:ada", &[])).await;
+    assert!(takes(&admin, "fixer").await.is_none());
+    let live = |id: String| {
+        let admin = admin.clone();
+        async move { admin.get(&format!("/policies/{id}")).await.body["retired_at"].is_null() }
+    };
+    assert!(live(hand.clone()).await);
+    // `everyone` is not a list: it has no `Principal` a policy may name.
+    let r = ada
+        .put("/agents/fixer", &decl("user:ada", &["everyone"]))
+        .await;
+    assert_eq!(r.status, 400, "{:?}", r.body);
+    assert!(r.body["error"]["hint"].is_string(), "{:?}", r.body);
+    // No grant is written.
+    let n: i64 = sqlx::query_scalar("select count(*) from grants where verb = 'instruct'")
+        .fetch_one(s.ctx().pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
 
-    // Removing ends every grant on the agent, hand-written ones too
-    // (docs/09): registered again, it starts clean.
-    assert_eq!(admin.delete("/agents/fixer", &json!({})).await.status, 200);
-    assert!(instructors(&admin, "fixer").await.is_empty());
+    // Removing ends every policy that is about the agent alone, hand-written
+    // ones too (docs/09): registered again, it starts clean.
+    assert_eq!(ada.delete("/agents/fixer", &json!({})).await.status, 200);
+    assert!(!live(hand).await);
     assert_eq!(admin.get("/agents/fixer").await.status, 404);
-    let r = admin.put("/agents/fixer", &decl("user:admin", &[])).await;
-    assert_eq!(r.body["version"], 3, "history outlives a removal");
+    let r = ada.put("/agents/fixer", &decl("user:ada", &[])).await;
+    assert_eq!(r.body["version"], 4, "history outlives a removal");
     let ev = admin
         .events("cursor=0&kinds=agent.applied,agent.removed")
         .await;
     assert_eq!(
         ev.body["events"].as_array().unwrap().len(),
-        4,
+        5,
         "{:?}",
         ev.body
     );
+
+    // Its manager applies a service account's agent: the account's policy.
+    s.grant("user:ada", stafet_proto::Verb::Manage, "svc:ci")
+        .await;
+    let r = ada
+        .put("/agents/helped", &decl("svc:ci", &["user:bob"]))
+        .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    assert_eq!(takes(&admin, "helped").await.unwrap().2, "svc:ci");
 }
 
 #[tokio::test]

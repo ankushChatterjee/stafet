@@ -39,6 +39,10 @@ pub struct PutHook {
     #[serde(default)]
     pub labels: Labels,
     pub scheme: HookScheme,
+    /// Whether the agent `for` names is to follow what the deliveries say,
+    /// rather than read it as data. Its owner's to give.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instructions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +55,8 @@ pub struct Hook {
     #[serde(default)]
     pub labels: Labels,
     pub scheme: HookScheme,
+    #[serde(default)]
+    pub instructions: bool,
     pub updated_at: Timestamp,
 }
 
@@ -60,6 +66,24 @@ pub struct HookCreated {
     pub hook: Hook,
     pub key: String,
     pub secret: Redacted,
+}
+
+/// What `PUT /hooks/{name}` answers: 201 with the key and secret for a new
+/// hook, 200 with the hook alone for one that was there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HookSet {
+    Created(HookCreated),
+    Changed(Hook),
+}
+
+impl HookSet {
+    pub fn hook(&self) -> &Hook {
+        match self {
+            Self::Created(c) => &c.hook,
+            Self::Changed(h) => h,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

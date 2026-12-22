@@ -107,7 +107,8 @@ pub struct ChannelSettings {
     /// to an agent with each task it claims here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Who may join an agent to the channel ([`JoinPolicy`]).
+    /// Unused: an agent's owner says what it takes, with a policy. A value
+    /// stored before is still shown, and decides nothing.
     #[serde(default)]
     pub join: JoinPolicy,
     /// The most agents the ranker offers a task to at first (wave 1).
@@ -129,7 +130,7 @@ fn default_wave1_max() -> u32 {
     DEFAULT_WAVE1_MAX
 }
 
-/// Who may join an agent to a channel with `POST /channels/{path}/join`.
+/// Who might join an agent to a channel, before policies. Unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JoinPolicy {
@@ -171,7 +172,7 @@ impl Default for ChannelSettings {
 }
 
 /// `PUT /channels/{path}/settings`. `person` and `start_deadline` left
-/// out are inherited. `posters`, `description` and `join` left out keep
+/// out are inherited. `posters` and `description` left out keep
 /// the channel's own value, so changing one setting never clears another;
 /// `posters: []` and `description: ""` clear them, to inherit.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -185,8 +186,11 @@ pub struct PutChannelSettings {
     pub posters: Option<Vec<Principal>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Gone: an agent's owner joins it wherever they may read. Any value is
+    /// refused, with a pointer to policies; read only for that refusal, as
+    /// `dispatch` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub join: Option<JoinPolicy>,
+    pub join: Option<Value>,
     /// Gone: every channel hands its open tasks out as offers. Any value
     /// is refused, with a pointer to sessions; the field is read only so
     /// the refusal can say so, rather than "unknown field".
@@ -201,8 +205,9 @@ pub struct PutChannelSettings {
     pub needs: Option<Vec<Need>>,
 }
 
-/// `POST /channels/{path}/join`: the agent reads the channel and takes
-/// work from its posters.
+/// `POST /channels/{path}/join`: writes the policy that lets the agent take
+/// any task under the path. Only the agent's owner, or whoever acts as the
+/// owner, may.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinRequest {
@@ -215,9 +220,12 @@ pub struct Member {
     pub agent: Principal,
     pub by: Principal,
     pub at: crate::Timestamp,
+    /// The policy the join is. Retiring it ends the join.
+    pub policy: Id,
 }
 
-/// `GET /channels/{path}/members`: the agents joined to the channel itself.
+/// `GET /channels/{path}/members`: the agents joined to the channel itself,
+/// from the live policies that joins wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Members {
     pub members: Vec<Member>,

@@ -134,6 +134,7 @@ test('claim waits for a task, then renew, reply and complete', async () => {
   assert.ok(claim, 'claimed');
   assert.ok(Date.now() - t0 < 3000, 'woken by the new task, not by timeout');
   assert.equal(claim.task.state, 'claimed');
+  assert.equal(claim.words, 'instructions');
   const r = await claim.renew({ spentUsd: 0.5, model: 'm-2' });
   assert.ok(r.lease_until);
   await claim.reply('step one');

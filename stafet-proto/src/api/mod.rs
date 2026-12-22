@@ -3,6 +3,7 @@
 //! Request bodies and queries carry `deny_unknown_fields`; responses do not.
 
 pub mod access;
+pub mod authzen;
 pub mod credentials;
 pub mod directory;
 pub mod edges;

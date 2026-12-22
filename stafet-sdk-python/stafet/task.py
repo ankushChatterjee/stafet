@@ -87,10 +87,14 @@ class TaskRef:
 class Claim(TaskRef):
     """A task this process holds, and the attempt token that proves it."""
 
-    def __init__(self, client: "Stafet", task: dict, token: str | None, agent: dict | None) -> None:
+    def __init__(self, client: "Stafet", task: dict, token: str | None, agent: dict | None,
+                 words: str | None = None) -> None:
         super().__init__(client, task["id"], token, task["channel"])
         self.task = task
         self.agent = agent
+        #: ``instructions`` or ``data``: whether the task's text tells the agent
+        #: what to do, or is only something to read. ``None`` for a person.
+        self.words = words
         #: Set by ``work``: set when the claim is lost or the loop stops.
         self.cancel: "threading.Event | None" = None
         #: True once this process ended the claim itself.

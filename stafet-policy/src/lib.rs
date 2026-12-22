@@ -9,9 +9,6 @@ mod index;
 mod schema;
 mod vet;
 
-pub use authzen::{
-    ActionName, EvaluationRequest, EvaluationResponse, Resource, ResponseContext, Subject,
-};
 pub use builtin::{
     OWN_ID, OWN_VERSION, join_policy, own_policy, takes_from_policy, team_policy, webhook_policies,
 };

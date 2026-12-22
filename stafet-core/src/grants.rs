@@ -104,8 +104,15 @@ pub fn acts_for_account(p: &Principal) -> bool {
 /// Whether a grant of `verb` may be written to `to`. `read`, `post`,
 /// `label` and `manage` go to accounts, teams and `everyone`: an agent or a
 /// hook acts with its account's rights, and no agent manages anything.
-/// (The board's own helpers hold `read` and `post` grants.)
+/// (The board's own helpers hold `read` and `post` grants.) Nobody is
+/// granted `instruct`: policies say whose tasks an agent takes, and the
+/// grants written before them are not read.
 pub fn may_hold(to: &Principal, verb: Verb) -> Result<(), String> {
+    if verb == Verb::Instruct {
+        return Err(
+            "instruct is not granted any more: a policy says whose tasks an agent takes".into(),
+        );
+    }
     let (agent, hook) = (to.is_agent(), to.kind() == PrincipalKind::Hook);
     let refused = match verb {
         Verb::Manage => agent || hook,
@@ -391,8 +398,19 @@ mod tests {
                     assert!(may_hold(&no.parse().unwrap(), v).is_err(), "{no} {v}");
                 }
             }
-            // Instruct is not this stage's.
-            assert!(may_hold(&"agent:fixer".parse().unwrap(), Verb::Instruct).is_ok());
+            // Policies decide what `instruct` did, so nobody is given it.
+            for p in [
+                "user:ada",
+                "team:web",
+                "agent:fixer",
+                "hook:gh",
+                "agent:ranker",
+            ] {
+                assert!(
+                    may_hold(&p.parse().unwrap(), Verb::Instruct).is_err(),
+                    "{p}"
+                );
+            }
             // The board's helpers hold read and post, never manage.
             for h in ["agent:ranker", "agent:sender"] {
                 let h: Principal = h.parse().unwrap();
