@@ -322,11 +322,12 @@ pub async fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                         s.id.to_string(),
                         s.account.to_string(),
                         s.labels.get("host").cloned().unwrap_or_default(),
-                        s.agents
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(","),
+                        if s.all_agents {
+                            format!("all {} agents", s.agents.len())
+                        } else {
+                            let l: Vec<_> = s.agents.iter().map(ToString::to_string).collect();
+                            l.join(",")
+                        },
                         format!("{} slots", s.slots),
                         format!("seen {}", ago(s.seen_at)),
                         state,

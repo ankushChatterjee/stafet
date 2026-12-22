@@ -57,7 +57,11 @@ pub(super) async fn open(
         ));
     }
     let b = &w.body;
-    if b.agents.is_empty()
+    if b.all_agents {
+        if !b.agents.is_empty() {
+            return Err(Error::invalid("give agents, or all_agents, not both"));
+        }
+    } else if b.agents.is_empty()
         || b.agents.len() > MAX_AGENTS
         || b.agents.iter().any(|a| !a.is_named_agent())
     {
@@ -69,8 +73,13 @@ pub(super) async fn open(
         return Err(Error::invalid(format!("slots is 1 to {MAX_SLOTS}")));
     }
     check_labels(&b.labels)?;
+    if b.credentials.len() > MAX_AGENTS {
+        return Err(Error::invalid(format!(
+            "a session states credentials for at most {MAX_AGENTS} agents"
+        )));
+    }
     for (agent, names) in &b.credentials {
-        if !b.agents.contains(agent) {
+        if !b.all_agents && !b.agents.contains(agent) {
             return Err(Error::invalid(format!(
                 "credentials are stated for {agent}, which is not one of the session's agents"
             )));

@@ -225,7 +225,7 @@ fake `docker`; it has not run against a real daemon.
 `runner.yaml` is read strictly: an unknown field is an error.
 
 ```yaml
-agents: [agent:web/fixer]           # each owned by the account it runs as
+agents: [agent:web/fixer]           # each owned by the account it runs as; or `all` it owns
 labels: { zone: eu }                # shown on its session; `host` is added
 state_dir: /var/lib/stafet-runner   # its records; the agent never sees it
 work_dir: /var/tmp/stafet-work
@@ -247,6 +247,12 @@ proxy: { ca_files: [/etc/ssl/private-ca.pem], resolve: { api.internal: "10.0.0.5
 harnesses: { my-agent: [my-agent, --acp] }
 # stafet_bin: /usr/local/bin/stafet   # what `harness:` runs; this binary by default
 ```
+
+**`agents: all`** (`stafet runner init NAME --all-agents`) serves every agent the
+account owns, and each one it registers later, so a new kind of worker needs
+nothing done on any machine. Whoever may apply an agent for that account can
+then run its command on every such machine: isolate them. A credential held in
+`runner.yaml` must then name its `agents`; those in the store need nothing.
 
 `credentials` is explained in [07](07_secrets.md); `slots` is how many tasks
 it holds at once. `harnesses` adds to the table `stafet acp` knows, by name; one named like a

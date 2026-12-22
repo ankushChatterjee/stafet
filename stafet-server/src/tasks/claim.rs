@@ -74,12 +74,25 @@ pub(super) async fn claim(
                 // channel it is about.
                 w.touched.iter().any(|t| {
                     matches!(t.kind, EventKind::PolicyWritten | EventKind::PolicyRetired)
+                        || who.all && t.kind == EventKind::AgentApplied
                         || t.kind.is_task()
                             && !matches!(t.kind, EventKind::TaskClaimed | EventKind::TaskRunning)
                             && under.as_ref().is_none_or(|u| u.covers(&t.channel))
                 })
             },
-            || try_claim(&ctx, &shared, &caller, &who, &req),
+            || async {
+                if !who.all {
+                    return try_claim(&ctx, &shared, &caller, &who, &req).await;
+                }
+                // Its account may have registered another since the last look.
+                let agents =
+                    directory::owned_by(&mut *ctx.conn().await?, &caller.principal).await?;
+                let who = Claimer {
+                    agents,
+                    ..who.clone()
+                };
+                try_claim(&ctx, &shared, &caller, &who, &req).await
+            },
         )
         .await?;
     Ok(Json(found.unwrap_or(ClaimResponse {
@@ -92,8 +105,12 @@ pub(super) async fn claim(
 }
 
 /// Who a claim is for, and through what.
+#[derive(Clone)]
 struct Claimer {
     agents: Vec<Principal>,
+    /// Every agent of the session's account, so `agents` changes as it
+    /// registers and removes them.
+    all: bool,
     /// The runner session claiming, which every agent's owner is the
     /// account of.
     session: Option<Id>,
@@ -134,6 +151,7 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
             {
                 Ok(Claimer {
                     agents: vec![caller.principal.clone()],
+                    all: false,
                     session: None,
                     held: BTreeMap::new(),
                     fetches: false,
@@ -143,6 +161,7 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
             named => match named.iter().find(|a| **a != caller.principal) {
                 None => Ok(Claimer {
                     agents: named.to_vec(),
+                    all: false,
                     session: None,
                     held: BTreeMap::new(),
                     fetches: false,
@@ -187,6 +206,7 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
         }
     }
     Ok(Claimer {
+        all: seen.all && req.agents.is_empty(),
         agents,
         session: Some(sid),
         held: seen.credentials,

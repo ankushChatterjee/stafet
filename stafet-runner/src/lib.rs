@@ -27,7 +27,7 @@ pub use agent_file::{AgentFile, FILE_NAME as AGENT_FILE, pin_from_git};
 pub use attempt::Ended;
 pub use audit::Audit;
 pub use command::agent_command;
-pub use config::RunnerConfig;
+pub use config::{Agents, RunnerConfig};
 pub use credentials::ValueSource;
 pub use error::{Error, Result};
 pub use isolation::Isolation;

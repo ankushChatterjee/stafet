@@ -18,8 +18,9 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
-    /// The agents this runner claims for: its account's own.
-    pub agents: Vec<Principal>,
+    /// The agents this runner claims for: some of its account's own, or
+    /// `all` of them, whichever they are at the moment.
+    pub agents: Agents,
     /// Records of what it started. Never visible to an isolated agent.
     pub state_dir: PathBuf,
     /// Workspaces, temporary homes and fetched packages.
@@ -55,6 +56,64 @@ pub struct RunnerConfig {
     pub harnesses: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub timing: Timing,
+}
+
+/// Written `[agent:web/fixer, ...]`, or `all`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawAgents")]
+pub enum Agents {
+    All,
+    Named(Vec<Principal>),
+}
+
+impl Agents {
+    /// Those named; none for `all`, whose names only the board knows.
+    pub fn named(&self) -> &[Principal] {
+        match self {
+            Self::All => &[],
+            Self::Named(l) => l,
+        }
+    }
+
+    fn may_be(&self, agent: &Principal) -> bool {
+        match self {
+            Self::All => agent.is_agent(),
+            Self::Named(l) => l.contains(agent),
+        }
+    }
+}
+
+impl std::fmt::Display for Agents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::All => f.write_str("all its account owns"),
+            Self::Named(l) => {
+                let l: Vec<_> = l.iter().map(ToString::to_string).collect();
+                f.write_str(&l.join(", "))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawAgents {
+    Word(String),
+    Named(Vec<Principal>),
+}
+
+impl TryFrom<RawAgents> for Agents {
+    type Error = String;
+
+    fn try_from(r: RawAgents) -> std::result::Result<Self, String> {
+        match r {
+            RawAgents::Word(w) if w == "all" => Ok(Self::All),
+            RawAgents::Named(l) if !l.is_empty() && l.iter().all(Principal::is_agent) => {
+                Ok(Self::Named(l))
+            }
+            _ => Err("agents lists the agents to claim for, or is `all`".into()),
+        }
+    }
 }
 
 /// Every interval the runner keeps, in seconds. Tests make them short.
@@ -299,9 +358,6 @@ impl RunnerConfig {
     }
 
     fn check(&self) -> Result<()> {
-        if self.agents.is_empty() || self.agents.iter().any(|a| !a.is_agent()) {
-            return Err(Error::config("agents lists the agents to claim for"));
-        }
         if self.slots == 0 {
             return Err(Error::config("slots is at least 1"));
         }
@@ -316,10 +372,15 @@ impl RunnerConfig {
             let bad = |m: &str| Error::config(format!("credential {name}: {m}"));
             check_name(name).map_err(|e| bad(&e.0))?;
             check_limits(&c.limits()).map_err(|e| bad(&e.0))?;
+            if self.agents == Agents::All && c.agents.is_none() {
+                return Err(bad(
+                    "name its `agents`: this runner serves any its account registers",
+                ));
+            }
             if let Some(a) = c
                 .agents
                 .as_ref()
-                .and_then(|l| l.iter().find(|a| !self.agents.contains(a)))
+                .and_then(|l| l.iter().find(|a| !self.agents.may_be(a)))
             {
                 return Err(bad(&format!("{a} is not one of the runner's agents")));
             }
@@ -345,6 +406,25 @@ impl RunnerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_may_serve_all_agents_and_then_a_credential_names_its_own() {
+        let y = |cred: &str| {
+            format!(
+                "agents: all\nstate_dir: /s\nwork_dir: /w\ncredentials:\n  \
+                 K: {{ source: {{ env: K }}, expose: true{cred} }}\n"
+            )
+        };
+        assert!(RunnerConfig::parse(&y("")).is_err());
+        let c = RunnerConfig::parse(&y(", agents: [agent:web/fixer]")).unwrap();
+        assert_eq!(c.agents, Agents::All);
+        let stated = crate::credentials::stated(&c);
+        assert_eq!(stated.len(), 1);
+        for bad in ["agents: every\n", "agents: []\n", "agents: [user:ada]\n"] {
+            let y = format!("{bad}state_dir: /s\nwork_dir: /w\n");
+            assert!(RunnerConfig::parse(&y).is_err(), "{bad}");
+        }
+    }
 
     const SAMPLE: &str = r#"
 agents: [agent:web/fixer]

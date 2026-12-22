@@ -135,6 +135,22 @@ pub async fn owners(
         .collect()
 }
 
+/// The agents `account` owns, by name.
+pub async fn owned_by(conn: &mut PgConnection, account: &Principal) -> Result<Vec<Principal>> {
+    let names: Vec<String> =
+        sqlx::query_scalar("select name from agents where owner = $1 order by name")
+            .bind(account.to_string())
+            .fetch_all(conn)
+            .await?;
+    names
+        .iter()
+        .map(|n| {
+            n.parse()
+                .map_err(|e| Error::internal(format!("stored agent: {e}")))
+        })
+        .collect()
+}
+
 /// An agent's limits; the defaults for one not registered.
 pub async fn limits(conn: &mut PgConnection, name: &Principal) -> Result<Limits> {
     let decl: Option<serde_json::Value> =

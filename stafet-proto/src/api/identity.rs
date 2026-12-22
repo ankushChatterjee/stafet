@@ -182,7 +182,12 @@ pub struct ServiceAccounts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenSession {
+    #[serde(default)]
     pub agents: Vec<Principal>,
+    /// Instead of `agents`: every agent the account owns, at each moment, so
+    /// one it registers later runs here with nothing changed on the machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_agents: bool,
     pub slots: u32,
     #[serde(default)]
     pub labels: Labels,
@@ -205,7 +210,10 @@ pub struct OpenSession {
 pub struct Session {
     pub id: Id,
     pub account: Principal,
+    /// With `all_agents`, those the account owns now.
     pub agents: Vec<Principal>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_agents: bool,
     pub slots: u32,
     #[serde(default)]
     pub labels: Labels,

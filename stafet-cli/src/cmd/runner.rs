@@ -11,7 +11,7 @@ use clap::{Subcommand, ValueEnum};
 use serde_json::json;
 use stafet_kernel::StopSignal;
 use stafet_proto::Principal;
-use stafet_runner::{Runner, RunnerConfig};
+use stafet_runner::{Agents, Runner, RunnerConfig};
 use tokio::sync::watch;
 
 use crate::{
@@ -26,15 +26,22 @@ use crate::{
 pub enum RunnerCmd {
     /// Write runner.yaml for this machine. It contacts nothing.
     #[command(
-        after_help = "example:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox"
+        after_help = "examples:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox\n  stafet runner init box --all-agents --slots 4 --isolation sandbox"
     )]
     Init {
         /// A name for the folder, such as `mac-mini`.
         name: String,
         /// An agent it claims for, which the account running it owns;
         /// repeat for more.
-        #[arg(long = "agent", value_name = "AGENT", required = true)]
+        #[arg(
+            long = "agent",
+            value_name = "AGENT",
+            required_unless_present = "all_agents"
+        )]
         agents: Vec<Principal>,
+        /// Every agent that account owns, and each one it registers later.
+        #[arg(long, conflicts_with = "agents")]
+        all_agents: bool,
         /// Its folder; `runners/<name>` in the state folder by default.
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -77,6 +84,7 @@ pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
         RunnerCmd::Init {
             name,
             agents,
+            all_agents,
             dir,
             labels,
             slots,
@@ -84,7 +92,11 @@ pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
         } => {
             let e = Init {
                 name,
-                agents,
+                agents: if all_agents {
+                    Agents::All
+                } else {
+                    Agents::Named(agents)
+                },
                 dir,
                 labels: input::labels(&labels)?,
                 slots,
@@ -112,7 +124,7 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 
 struct Init {
     name: String,
-    agents: Vec<Principal>,
+    agents: Agents,
     dir: Option<PathBuf>,
     labels: stafet_proto::Labels,
     slots: u32,
@@ -120,7 +132,7 @@ struct Init {
 }
 
 fn init(ctx: &Ctx, e: Init) -> Result<()> {
-    if let Some(a) = e.agents.iter().find(|a| !a.is_named_agent()) {
+    if let Some(a) = e.agents.named().iter().find(|a| !a.is_named_agent()) {
         return Err(Fail::misuse(format!("{a} is not an agent")));
     }
     let dir = match e.dir {
@@ -162,17 +174,16 @@ fn init(ctx: &Ctx, e: Init) -> Result<()> {
 }
 
 fn runner_yaml(
-    agents: &[Principal],
+    agents: &Agents,
     labels: &stafet_proto::Labels,
     slots: u32,
     dir: &Path,
     iso: Iso,
 ) -> String {
-    let agents = agents
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let agents = match agents {
+        Agents::All => "all".to_owned(),
+        Agents::Named(_) => format!("[{agents}]"),
+    };
     let iso = match iso {
         Iso::None => "{ kind: none }",
         Iso::Sandbox => "{ kind: sandbox, network: board }",
@@ -188,7 +199,7 @@ fn runner_yaml(
     };
     format!(
         "# Written by stafet runner init. docs/13_runner.md says what each field does.
-agents: [{agents}]
+agents: {agents}
 state_dir: {state}
 work_dir: {work}
 slots: {slots}
@@ -204,12 +215,7 @@ async fn start(ctx: &Ctx, path: &Path) -> Result<()> {
         Fail::misuse(e.to_string()).way("stafet runner init NAME --agent AGENT writes one")
     })?;
     super::serve::logs("stafet_runner=info,warn");
-    let agents = cfg
-        .agents
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let agents = cfg.agents.to_string();
     let board = ctx.client()?;
     // Signs in now, so a login the board does not know fails here, and
     // a runner never runs as an agent or an attempt.

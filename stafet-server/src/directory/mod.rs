@@ -10,8 +10,8 @@ use axum::{Router, routing};
 use stafet_kernel::{Ctx, Feature, Migration};
 
 pub use store::{
-    agent_ctx, apply, caps, digest, get, get_version, limits, list, locks, owners, put, remove,
-    rule_ctx, some, versions,
+    agent_ctx, apply, caps, digest, get, get_version, limits, list, locks, owned_by, owners, put,
+    remove, rule_ctx, some, versions,
 };
 
 /// The channel `agent.applied` and `agent.removed` are appended to. Grant

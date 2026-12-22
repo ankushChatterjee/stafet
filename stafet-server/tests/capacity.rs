@@ -191,3 +191,46 @@ async fn the_route_says_whether_each_candidate_is_busy_and_its_capacity() {
     );
     assert_eq!(c["online"], true);
 }
+
+/// A machine set up once serves what its account registers afterwards.
+#[tokio::test]
+async fn a_session_for_all_agents_takes_work_for_one_registered_while_it_waits() {
+    let s = server(300).await;
+    let ada = poster(&s, "user:ada", "web").await;
+    let open = |b: Value| {
+        let ada = &ada;
+        async move { ada.post("/sessions", &b).await }
+    };
+    let both = json!({"agents": ["agent:late"], "all_agents": true, "slots": 2});
+    assert_eq!(open(both).await.status, 400, "a list or all, not both");
+    let r = open(json!({"all_agents": true, "slots": 2})).await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    assert_eq!(r.body["agents"], json!([]));
+    let sid = r.body["id"].as_str().unwrap().to_owned();
+
+    let waiting = tokio::spawn({
+        let ada = s.caller("user:ada").await;
+        let b = json!({"session": sid, "wait": 20});
+        async move { ada.post("/tasks/claim", &b).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    pool_agent(&s, "late", json!({})).await;
+    assert_eq!(facts(&ada, "agent:late").await, (2, 0, true));
+    let task = create(&ada, "web", "agent:late").await;
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("the waiting claim takes it")
+        .unwrap();
+    assert_eq!(got.body["agent"]["name"], "agent:late", "{:?}", got.body);
+    assert_eq!(got.body["task"]["id"], json!(task));
+
+    // Another account's agent is no part of it.
+    let theirs =
+        json!({"owner": "user:bo", "card": {"description": "x"}, "takes_from": ["user:ada"]});
+    agent_with(&s, "theirs", theirs).await;
+    assert_eq!(facts(&ada, "agent:theirs").await, (0, 0, false));
+    create(&ada, "web", "agent:theirs").await;
+    let none = ada.post("/tasks/claim", &json!({"session": sid})).await;
+    assert_eq!(none.status, 200, "{:?}", none.body);
+    assert!(none.body["task"].is_null(), "{:?}", none.body);
+}

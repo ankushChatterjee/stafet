@@ -51,6 +51,13 @@ create index sessions_unseen on sessions (seen_at) where ended_at is null;
         name: "sessions that fetch from the credential store",
         sql: "alter table sessions add column fetches boolean not null default false;",
     },
+    Migration {
+        number: 4,
+        name: "sessions for every agent of their account",
+        // `agents` is empty on these: the last release sees a session that
+        // runs nothing.
+        sql: "alter table sessions add column all_agents boolean not null default false;",
+    },
 ];
 
 impl Feature for Sessions {

@@ -49,8 +49,12 @@ pub fn sources(all: &BTreeMap<String, CredentialConfig>) -> BTreeMap<String, Box
 /// The names `cfg` holds for each of its agents: what a session states
 /// when it opens.
 pub fn stated(cfg: &RunnerConfig) -> BTreeMap<Principal, Vec<String>> {
+    // With `agents: all` a credential names its agents, so they are known.
+    let named = cfg.credentials.values().filter_map(|c| c.agents.as_ref());
     cfg.agents
+        .named()
         .iter()
+        .chain(named.flatten())
         .map(|a| (a.clone(), names_for(&cfg.credentials, a)))
         .collect()
 }

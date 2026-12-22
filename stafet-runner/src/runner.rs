@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use crate::{
     attempt::{self, Ended},
     audit::Audit,
-    config::RunnerConfig,
+    config::{Agents, RunnerConfig},
     credentials::{self, ValueSource},
     error::{Error, Result},
     isolation::{self, Isolation},
@@ -168,7 +168,7 @@ impl Runner {
     /// of that agent, and saying so now beats an idle runner. An agent not
     /// applied yet is passed; the board checks again at every claim.
     async fn check_agents(&self) -> Result<()> {
-        for agent in &self.cfg.agents {
+        for agent in self.cfg.agents.named() {
             let decl = match self.board.agents().get(agent).await {
                 Ok(a) => a,
                 Err(e) if e.code() == Some(ErrorCode::NotFound) => continue,
@@ -205,7 +205,8 @@ impl Runner {
             .entry("host".into())
             .or_insert_with(|| hostname().unwrap_or_else(|| "unknown".into()));
         let req = OpenSession {
-            agents: self.cfg.agents.clone(),
+            agents: self.cfg.agents.named().to_vec(),
+            all_agents: self.cfg.agents == Agents::All,
             slots: self.cfg.slots,
             labels,
             credentials: credentials::stated(&self.cfg),
@@ -267,7 +268,7 @@ impl Runner {
                 break;
             };
             let req = ClaimRequest {
-                agents: self.cfg.agents.clone(),
+                agents: self.cfg.agents.named().to_vec(),
                 session: Some(session),
                 wait: Some(self.cfg.timing.claim_wait),
                 ..Default::default()
