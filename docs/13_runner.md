@@ -59,7 +59,12 @@ claiming for the runner's `agents` with `claim_wait` seconds of long-poll.
 checks that `HEAD` is that commit and that the tree hash matches, and only
 then moves it into place. `dir` looks in configured folders and checks the
 hash only. `worktree` is `git worktree add --detach` from a repo named in the
-config; it is removed after the attempt.
+config; it is removed after the attempt. With `git_base`, any other repo is
+cloned from there with the machine's own git login, so a new repo needs
+nothing done on any machine. The runner keeps a bare mirror in its state
+folder and fetches it before each attempt; the attempt gets a clone of its own
+whose `origin` is the real one. A repo is a plain `owner/name`, so an agent's
+declaration cannot point git anywhere but under the base.
 
 Each credential is read by the runner when an attempt starts, from its
 `source` in the runner's config or, for a name that is not there, from the
@@ -232,7 +237,7 @@ work_dir: /var/tmp/stafet-work
 slots: 2
 isolation: { kind: sandbox, network: board }
 packages: { dirs: { acme/web: /home/ada/src/web }, git_base: "https://github.com/" }
-workspaces: { repos: { acme/web: /home/ada/src/web } }   # `repos` for `worktree`; `dir: PATH` for a `dir` workspace
+workspaces: { repos: { acme/web: /home/ada/src/web } }   # `repos` for `worktree`; `git_base: https://github.com/` for any other repo; `dir: PATH` for a `dir` workspace
 credentials:                        # only what must stay on this machine
   GITHUB_TOKEN:
     source: { command: [vault, kv, get, -field=token, kv/github] }

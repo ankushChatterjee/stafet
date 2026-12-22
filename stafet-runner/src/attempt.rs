@@ -152,7 +152,7 @@ impl Attempt {
                 Some(blocking(move || r.parts.packages.fetch(&pin, &cache)).await?)
             }
         };
-        let ws = crate::workspace::choose(&run, &rt.cfg.workspaces)?;
+        let ws = crate::workspace::choose(&run, &rt.cfg.workspaces, &rt.cfg.state_dir)?;
         let fresh = self.dir.join("work");
         let (ws, path) = blocking(move || ws.prepare(&run, &fresh).map(|p| (ws, p))).await?;
         self.workspace = Some((ws, path.clone()));

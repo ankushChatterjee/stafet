@@ -26,7 +26,7 @@ use crate::{
 pub enum RunnerCmd {
     /// Write runner.yaml for this machine. It contacts nothing.
     #[command(
-        after_help = "examples:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox\n  stafet runner init box --all-agents --slots 4 --isolation sandbox"
+        after_help = "examples:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox\n  stafet runner init box --all-agents --slots 4 --isolation sandbox --git-base https://github.com/"
     )]
     Init {
         /// A name for the folder, such as `mac-mini`.
@@ -51,6 +51,10 @@ pub enum RunnerCmd {
         /// Tasks at once.
         #[arg(long, default_value_t = 1)]
         slots: u32,
+        /// Clone any repo an agent works on from here, such as
+        /// `https://github.com/`, with this machine's own git login.
+        #[arg(long, value_name = "URL")]
+        git_base: Option<String>,
         /// What an agent can reach on this machine.
         #[arg(long, value_enum, default_value_t = Iso::None)]
         isolation: Iso,
@@ -88,6 +92,7 @@ pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
             dir,
             labels,
             slots,
+            git_base,
             isolation,
         } => {
             let e = Init {
@@ -100,6 +105,7 @@ pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
                 dir,
                 labels: input::labels(&labels)?,
                 slots,
+                git_base,
                 isolation,
             };
             init(ctx, e)
@@ -128,6 +134,7 @@ struct Init {
     dir: Option<PathBuf>,
     labels: stafet_proto::Labels,
     slots: u32,
+    git_base: Option<String>,
     isolation: Iso,
 }
 
@@ -135,8 +142,8 @@ fn init(ctx: &Ctx, e: Init) -> Result<()> {
     if let Some(a) = e.agents.named().iter().find(|a| !a.is_named_agent()) {
         return Err(Fail::misuse(format!("{a} is not an agent")));
     }
-    let dir = match e.dir {
-        Some(d) => d,
+    let dir = match &e.dir {
+        Some(d) => d.clone(),
         None => default_dir(&e.name)?,
     };
     let dir = state::private_dir(&dir)?.canonicalize()?;
@@ -145,10 +152,7 @@ fn init(ctx: &Ctx, e: Init) -> Result<()> {
     let wrote = if config.exists() {
         false
     } else {
-        std::fs::write(
-            &config,
-            runner_yaml(&e.agents, &e.labels, e.slots, &dir, e.isolation),
-        )?;
+        std::fs::write(&config, runner_yaml(&e, &dir))?;
         // Read back, so a file this writes is one the runner accepts.
         RunnerConfig::load(&config)?;
         true
@@ -173,18 +177,24 @@ fn init(ctx: &Ctx, e: Init) -> Result<()> {
     Ok(())
 }
 
-fn runner_yaml(
-    agents: &Agents,
-    labels: &stafet_proto::Labels,
-    slots: u32,
-    dir: &Path,
-    iso: Iso,
-) -> String {
+fn runner_yaml(e: &Init, dir: &Path) -> String {
+    let Init {
+        agents,
+        labels,
+        slots,
+        ..
+    } = e;
+    let repos = e.git_base.as_ref().map_or(String::new(), |u| {
+        format!(
+            "workspaces: {{ git_base: {} }}\n",
+            serde_json::Value::String(u.clone())
+        )
+    });
     let agents = match agents {
         Agents::All => "all".to_owned(),
         Agents::Named(_) => format!("[{agents}]"),
     };
-    let iso = match iso {
+    let iso = match e.isolation {
         Iso::None => "{ kind: none }",
         Iso::Sandbox => "{ kind: sandbox, network: board }",
     };
@@ -204,7 +214,7 @@ state_dir: {state}
 work_dir: {work}
 slots: {slots}
 {labels}isolation: {iso}
-",
+{repos}",
         state = dir.join("state").display(),
         work = dir.join("work").display(),
     )

@@ -264,6 +264,10 @@ pub struct WorkspacesConfig {
     /// The local clone a `worktree` workspace is made from, per repo.
     #[serde(default)]
     pub repos: BTreeMap<String, PathBuf>,
+    /// Where any other repo is cloned from, such as `https://github.com/`.
+    /// Without it, a repo not in `repos` is refused.
+    #[serde(default)]
+    pub git_base: Option<String>,
     /// The folder a `dir` workspace is.
     #[serde(default)]
     pub dir: Option<PathBuf>,
