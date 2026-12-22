@@ -102,6 +102,29 @@ async fn only_posters_start_threads_and_tasks_and_others_reply() {
     assert_eq!(r.status, 201, "{:?}", r.body);
 }
 
+/// An orchestrator outside the board (a coding agent, a job in the cloud)
+/// signs in as a service account: it sets up its own channel, and is the
+/// only one to start work there.
+#[tokio::test]
+async fn a_service_account_can_be_the_poster_of_a_channel_it_manages() {
+    let (s, orch, _lead) = setup().await;
+    s.grant("svc:shop-lead", Verb::Manage, "channel:swarm")
+        .await;
+    let svc = s.caller("svc:shop-lead").await;
+    let r = set(&svc, "swarm/shop", json!({"posters": ["svc:shop-lead"]})).await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    assert_eq!(r.body["posters"], json!(["svc:shop-lead"]));
+
+    let plan = json!({"channel": "swarm/shop", "text": "build it"});
+    let r = svc.post("/tasks", &plan).await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let r = orch.post("/tasks", &plan).await;
+    assert_eq!(r.status, 403, "{:?}", r.body);
+
+    let r = set(&svc, "swarm/shop", json!({"posters": ["hook:ci"]})).await;
+    assert_eq!(r.status, 400, "a hook starts no threads: {:?}", r.body);
+}
+
 #[tokio::test]
 async fn changing_one_setting_never_clears_another_and_each_change_is_logged() {
     let (s, _orch, lead) = setup().await;

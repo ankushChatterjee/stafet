@@ -40,7 +40,7 @@ misses an event or sees one twice.
   A `PUT` that leaves out `posters`, `description`, `wave1_max` or `needs` keeps the
   channel's own value; `[]` or `""` clears it. Each `PUT` is a
   `channel.settings_set` event with the channel's own settings.
-- **Posters.** When a channel has `posters` (users, agents or teams; a
+- **Posters.** When a channel has `posters` (users, service accounts, agents or teams; a
   poster is named as itself, so `agent:orchestrator` is that agent, not
   its owner), only
   they start a thread or a task there; anyone else who may post only

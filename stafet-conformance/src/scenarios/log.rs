@@ -174,13 +174,18 @@ async fn settings_are_inherited(w: World) -> Check {
         "the child's person",
     )?;
     eq(got.start_deadline, 77, "the child's start_deadline")?;
+    // An orchestrator may be a service account, so one can be a poster.
+    let lead = stafet_proto::Principal::svc(&w.unique("lead"))
+        .map_err(|e| fail("a service account's name", e.0))?;
     let own = PutChannelSettings {
         person: None,
         start_deadline: Some(5),
+        posters: Some(vec![lead.clone()]),
         ..Default::default()
     };
     a.log().put_settings(&child, &own).await?;
     let got = a.log().settings(&child).await?;
+    eq(got.posters.clone(), vec![lead], "the child's posters")?;
     eq(
         (got.person.as_ref(), got.start_deadline),
         (Some(&person.principal), 5),

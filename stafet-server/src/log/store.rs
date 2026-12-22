@@ -511,10 +511,10 @@ pub async fn put_settings(
         )));
     }
     if let Some(p) = s.posters.iter().flatten().find(|p| {
-        !(p.is_user() || p.is_named_agent() || p.kind() == stafet_proto::PrincipalKind::Team)
+        !(p.is_account() || p.is_named_agent() || p.kind() == stafet_proto::PrincipalKind::Team)
     }) {
         return Err(Error::invalid(format!(
-            "a poster is a user, an agent or a team, not {p}"
+            "a poster is a user, a service account, an agent or a team, not {p}"
         )));
     }
     if let Some(n) = s.wave1_max
