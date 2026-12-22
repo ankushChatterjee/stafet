@@ -1,0 +1,46 @@
+{
+  "a_task_named_for_it_after": 403,
+  "affected": 20,
+  "at": 1797897847.864503,
+  "claims_by_it_after": 0.0,
+  "claims_by_it_before": 104.0,
+  "claims_by_others_after": 404.0,
+  "ended": 20,
+  "ended_after_s": {
+    "max": 9.654623708,
+    "n": 20,
+    "p50": 4.655219917,
+    "p95": 9.15407775,
+    "p99": 9.654623708
+  },
+  "ended_as_refused": 20,
+  "ended_before_the_forbid": 0,
+  "example": {
+    "error": {
+      "code": "stale_claim",
+      "data": {
+        "ended": "refused",
+        "hold": {
+          "kind": "returned",
+          "text": "agent:load/a0 may no longer take it: forbidden by pol_01a29b0fb39974fc94877448f589ede5"
+        },
+        "reason": "agent:load/a0 may no longer take it: forbidden by pol_01a29b0fb39974fc94877448f589ede5",
+        "state": "blocked"
+      },
+      "hint": "stop work on the task",
+      "message": "this renewal ended the claim"
+    }
+  },
+  "load_average": [
+    5.39,
+    7.88
+  ],
+  "offers_to_it_after": 0.0,
+  "offers_to_it_before": 213.0,
+  "offers_to_others_after": 3600.0,
+  "others_ended": 0,
+  "run": 3,
+  "seconds": 33,
+  "still_held_by_it": 0.0,
+  "write_ms": 2.441
+}

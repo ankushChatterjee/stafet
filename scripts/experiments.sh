@@ -8,6 +8,8 @@
 #   scripts/experiments.sh load               E3, on a release build
 #   scripts/experiments.sh theft              E6, kept and expose: env
 #
+# The benchmark against another build is research/stafet-experiments/e19/run.sh.
+#
 # STAFET_BIN overrides the binary under test.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,5 +47,5 @@ case "${1:-}" in
     cargo build -q -p stafet
     "$bin/e6_theft" --mode kept
     "$bin/e6_theft" --mode env ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac

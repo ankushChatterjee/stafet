@@ -1,0 +1,11 @@
+{
+  "failures": 0,
+  "kind": "claims",
+  "live_min": 5000,
+  "pg_connections_max": 20,
+  "pg_cpu_pct": 10.07593574437397,
+  "pg_xacts_per_s": 509.77937406692075,
+  "server_cpu_pct": 7.590096333755395,
+  "server_rss_mb": 215.793664,
+  "waiters": 5000
+}

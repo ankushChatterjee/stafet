@@ -1,0 +1,11 @@
+{
+  "failures": 0,
+  "kind": "streams",
+  "live_min": 5000,
+  "pg_connections_max": 20,
+  "pg_cpu_pct": 4.640460753753326,
+  "pg_xacts_per_s": 181.7569038800454,
+  "server_cpu_pct": 6.248048943446442,
+  "server_rss_mb": 92.061696,
+  "waiters": 5000
+}

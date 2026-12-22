@@ -1,0 +1,69 @@
+{
+  "each": [
+    {
+      "429_without_retry_after": 0,
+      "acked": 24065,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 1,
+      "recovery_s": 0.009926292,
+      "statuses": {
+        "201": 24065,
+        "429": 398
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 24665,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.008337958,
+      "statuses": {
+        "201": 24665,
+        "429": 398
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 24041,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.006977083,
+      "statuses": {
+        "201": 24041,
+        "429": 398
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 24540,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.008023708,
+      "statuses": {
+        "201": 24540,
+        "429": 398
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 23692,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.008057375,
+      "statuses": {
+        "201": 23692,
+        "429": 398
+      },
+      "transport_errors": 0
+    }
+  ]
+}

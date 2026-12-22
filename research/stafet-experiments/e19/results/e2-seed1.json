@@ -1,0 +1,70 @@
+{
+  "faults": {
+    "cut database": 6,
+    "freeze runner": 4,
+    "kill helper": 3,
+    "kill runner": 5,
+    "kill server": 11,
+    "restart postgres": 2
+  },
+  "label": "e2",
+  "report": {
+    "feed_entries": 91,
+    "hook_deliveries": 40,
+    "ledger": {
+      "attempts_started": 385,
+      "epochs_seen": 3,
+      "writes_refused": 17
+    },
+    "modes": {
+      "fail1": 48,
+      "failall": 17,
+      "ok": 122,
+      "pass": 30,
+      "self": 59,
+      "slow": 24
+    },
+    "orphans": 0,
+    "seed": 1,
+    "settled_after_s": 0,
+    "states": {
+      "blocked": 48,
+      "completed": 240,
+      "waiting": 12
+    },
+    "verdicts": {
+      "F1": "pass",
+      "F2": "pass",
+      "F3": "pass",
+      "F4": "pass",
+      "F5": "pass",
+      "F6": "pass",
+      "F7": "pass",
+      "F8": "pass"
+    },
+    "violations": {},
+    "webhooks": {
+      "distinct": 240,
+      "extra": 0,
+      "received": 404,
+      "wanted": 240
+    }
+  },
+  "restarts": {
+    "helpers": [
+      1,
+      4
+    ],
+    "runners": [
+      4,
+      3
+    ],
+    "servers": [
+      7,
+      6
+    ]
+  },
+  "seconds": 205,
+  "seed": 1,
+  "tasks": 300
+}

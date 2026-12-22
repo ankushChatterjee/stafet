@@ -1,0 +1,64 @@
+{
+  "each": [
+    {
+      "429_without_retry_after": 0,
+      "acked": 42777,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.007282125,
+      "statuses": {
+        "201": 42777
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 42045,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.007269583,
+      "statuses": {
+        "201": 42045
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 42014,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.009828125,
+      "statuses": {
+        "201": 42014
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 41429,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.007694209,
+      "statuses": {
+        "201": 41429
+      },
+      "transport_errors": 0
+    },
+    {
+      "429_without_retry_after": 0,
+      "acked": 41622,
+      "doubled": 0,
+      "lost": 0,
+      "present_not_acked": 0,
+      "recovery_s": 0.008897167,
+      "statuses": {
+        "201": 41622
+      },
+      "transport_errors": 0
+    }
+  ]
+}
