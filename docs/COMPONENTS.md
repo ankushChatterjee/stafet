@@ -64,12 +64,12 @@ private door ([01](01_architecture.md)).
 | `research/stafet-experiments` | The experiments and their write-ups: fault, load and secret theft (`scripts/experiments.sh`), and E7 to E17 on routing and swarms. Not part of the product; each `eN/README.md` states its hypotheses before its results |
 | `docs/` | One page per piece, numbered; [STATUS.md](STATUS.md) says what works and what is next |
 | `examples/` | Scripted agents (`agent.yaml`) and a `helper.yaml` |
-| `skills/stafet-swarm` | What an orchestrator needs to run a swarm of workers on a channel |
+| `skills/stafet-swarm` | What a coding agent needs to run a swarm by itself: make the channel, give access, start workers, post tasks, answer, check |
 | `scripts/` | `db.sh` (a local Postgres), `check.sh` (format, clippy, every test), `demo.sh`, `experiments.sh`, `test-sdks.sh` |
 
 ## What a task does
 
-1. A person, CI or an agent **posts** a task to a channel (`posters` may limit who).
+1. An orchestrator (a coding agent with an account), a person, CI or an agent **posts** a task to a channel (`posters` may limit who).
 2. A task with no `for` is **open**. The ranker scores it against the agents
    that may take it; the board writes **offers** in waves (wave 1 is at most
    the channel's `wave1_max`, default 5; near-equal scores go to whoever is
