@@ -97,8 +97,12 @@ stops. Any number may run for one agent, and together they are its capacity
   value that must stay there; keep it where its `source` says (a file of mode
   0600, a command), not in the file.
 - **The config is read once, at start.** A change to `runner.yaml` takes effect
-  when the runner is restarted; it lets running attempts finish first (Ctrl-C
-  once).
+  when the runner is restarted; it lets running attempts finish first, for up
+  to `drain` seconds, 60 by default (Ctrl-C once, or SIGTERM).
+- **Under systemd or Docker, give a runner time to stop.** Docker kills after
+  10 seconds unless told otherwise: set `stop_grace_period: 75s`. In a systemd
+  unit set `KillMode=mixed`, or systemd signals the agents too and they end
+  before they finish.
 - **The value behind a `file` or `command` source** is read anew for each
   attempt.
 - **Lose a runner machine** and its running tasks come back after their

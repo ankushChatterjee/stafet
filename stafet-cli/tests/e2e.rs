@@ -88,6 +88,12 @@ async fn dev_server() -> (TestDb, Machine, Proc) {
     (db, m, p)
 }
 
+async fn server_addr(m: &Machine) -> String {
+    let me = m.run(&["whoami"]).await.ok();
+    let url = me.stdout.split("http://").nth(1).expect("the server's URL");
+    url.lines().next().unwrap().trim().to_owned()
+}
+
 async fn whoami(m: &Machine) -> String {
     let me = m.run(&["--json", "whoami"]).await.ok().json();
     me["principal"].as_str().unwrap().to_owned()
@@ -197,6 +203,165 @@ async fn a_task_for_a_scripted_agent_completes_with_nobody_helping() {
 
 const VALUE: &str = "demo-api-credential-7f3a";
 
+fn signal(p: &Proc, name: &str) {
+    let sent = std::process::Command::new("kill")
+        .args([name, &p.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+}
+
+async fn exit_code(p: &mut Proc, within: Duration) -> Option<i32> {
+    let end = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(s) = p.0.try_wait().unwrap() {
+            return s.code();
+        }
+        assert!(tokio::time::Instant::now() < end, "it is still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A runner in the middle of a task whose agent works for `secs`.
+async fn busy_runner(m: &Machine, secs: u32) -> (Proc, String) {
+    let dir = m.home.path().join("slow");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("agent.yaml"),
+        format!(
+            "name: agent:demo/slow\ncard: {{ description: Takes its time. }}\n\
+             run: {{ command: [sh, -c, \"sleep {secs}; echo finished\"] }}\n"
+        ),
+    )
+    .unwrap();
+    m.run(&["agent", "apply", dir.to_str().unwrap()]).await.ok();
+    m.run(&["runner", "init", "box", "--agent", "agent:demo/slow"])
+        .await
+        .ok();
+    let (runner, _) = start(m, &["runner", "start", "box"], "runner.log").await;
+    let new = [
+        "--json",
+        "task",
+        "new",
+        "demo",
+        "work",
+        "--for",
+        "agent:demo/slow",
+    ];
+    let task = id_of(&m.run(&new).await);
+    for _ in 0..200 {
+        let t = m.run(&["--json", "task", "show", &task]).await.ok().json();
+        if t.to_string().contains("\"claimed\"") {
+            return (runner, task);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("nobody claimed {task}");
+}
+
+/// SIGTERM is how systemd, Docker and a plain `kill` stop a program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_told_to_terminate_finishes_its_task_and_ends_its_session() {
+    let (_db, m, _server) = dev_server().await;
+    let (mut runner, task) = busy_runner(&m, 3).await;
+    signal(&runner, "-TERM");
+    assert_eq!(
+        exit_code(&mut runner, Duration::from_secs(20)).await,
+        Some(0)
+    );
+    let done = m.run(&["task", "wait", &task, "--timeout", "1s"]).await;
+    assert_eq!(done.code, 0, "{}", done.all());
+    let left = m.run(&["session", "list"]).await;
+    assert!(left.all().contains("no sessions"), "{}", left.all());
+}
+
+/// A request whose body is still arriving is answered, not cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_told_to_terminate_answers_the_request_it_is_reading() {
+    let (_db, m, mut server) = dev_server().await;
+    let addr = server_addr(&m).await;
+    let mut c = std::net::TcpStream::connect(&addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let body = r#"{"grant_type":"nothing"}"#;
+    write!(
+        c,
+        "POST /v1/auth/token HTTP/1.1\r\nhost: {addr}\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\n\r\n{}",
+        body.len(),
+        &body[..5]
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    signal(&server, "-TERM");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut answer = String::new();
+    let sent = c.write_all(&body.as_bytes()[5..]);
+    let read = c.read_to_string(&mut answer);
+    assert!(
+        answer.starts_with("HTTP/1.1 4"),
+        "{sent:?} {read:?} {answer}"
+    );
+    assert_eq!(
+        exit_code(&mut server, Duration::from_secs(20)).await,
+        Some(0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_told_to_terminate_stops_as_with_ctrl_c() {
+    let (_db, m, _server) = dev_server().await;
+    let addr = server_addr(&m).await;
+    let key = m.home.path().join("ranker.key");
+    m.run(&[
+        "api-key",
+        "new",
+        "agent:ranker",
+        "--name",
+        "h",
+        "--out",
+        key.to_str().unwrap(),
+    ])
+    .await
+    .ok();
+    let cfg = m.home.path().join("helper.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "url: http://{addr}\nranker: {{ credential: {{ file: {} }}, scorer: rules }}\n",
+            key.display()
+        ),
+    )
+    .unwrap();
+    let args = ["helper", "start", "--config", cfg.to_str().unwrap()];
+    let (mut helper, first) = start(&m, &args, "helper.log").await;
+    assert_eq!(first.trim(), "helper  running");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    signal(&helper, "-TERM");
+    assert_eq!(
+        exit_code(&mut helper, Duration::from_secs(10)).await,
+        Some(0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_signal_stops_a_runner_at_once() {
+    let (_db, m, _server) = dev_server().await;
+    let (mut runner, _) = busy_runner(&m, 15).await;
+    signal(&runner, "-TERM");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        runner.0.try_wait().unwrap().is_none(),
+        "it waits for its task"
+    );
+    signal(&runner, "-TERM");
+    assert_eq!(
+        exit_code(&mut runner, Duration::from_secs(3)).await,
+        Some(130)
+    );
+}
+
+/// An HTTPS server for `api.example.test` that says whether the request
+/// carried the credential, without echoing it.
 fn upstream() -> (u16, String) {
     let c = rcgen::generate_simple_self_signed(vec!["api.example.test".into()]).unwrap();
     let pem = c.cert.pem();

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
 use serde_json::json;
+use stafet_kernel::StopSignal;
 use stafet_proto::Principal;
 use stafet_runner::{Runner, RunnerConfig};
 use tokio::sync::watch;
@@ -221,6 +222,9 @@ async fn start(ctx: &Ctx, path: &Path) -> Result<()> {
         .way("stafet login, or stafet service-account login svc:NAME --invite FILE"));
     }
     let url = board.url().as_str().trim_end_matches('/').to_owned();
+    // Listening before it says it runs, so no stop is missed.
+    let mut stop =
+        StopSignal::listen().map_err(|e| Fail::error("runner", format!("signals: {e}")))?;
     let rt = Runner::from_config(cfg, board)?;
     if ctx.out.json {
         ctx.out
@@ -237,12 +241,12 @@ async fn start(ctx: &Ctx, path: &Path) -> Result<()> {
     let mut run = tokio::spawn(rt.run(rx));
     tokio::select! {
         r = &mut run => return r.map_err(|e| Fail::error("runner", e.to_string()))?.map_err(Fail::from),
-        _ = tokio::signal::ctrl_c() => {}
+        () = stop.recv() => {}
     }
-    eprintln!("stopping: running attempts may finish; Ctrl-C again to stop at once");
+    eprintln!("stopping: running attempts may finish; Ctrl-C or kill again to stop at once");
     let _ = tx.send(true);
     tokio::select! {
         r = run => r.map_err(|e| Fail::error("runner", e.to_string()))?.map_err(Fail::from),
-        _ = tokio::signal::ctrl_c() => Err(Fail::interrupted()),
+        () = stop.recv() => Err(Fail::interrupted()),
     }
 }

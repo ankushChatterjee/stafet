@@ -70,17 +70,19 @@ pub async fn helper(ctx: &Ctx, cmd: HelperCmd) -> Result<()> {
             .way("helper.yaml names the board and, for each part, its credential")
     })?;
     super::serve::logs("stafet_helper=info,warn");
+    let mut told = stafet_kernel::StopSignal::listen()
+        .map_err(|e| Fail::error("helper", format!("signals: {e}")))?;
     let stop = CancellationToken::new();
     let run = stafet_helper::run(cfg, stop.clone());
     tokio::pin!(run);
     ctx.out.say("helper  running\n\nstop with Ctrl-C");
     let ended = tokio::select! {
         r = &mut run => r,
-        _ = tokio::signal::ctrl_c() => {
+        () = told.recv() => {
             stop.cancel();
             tokio::select! {
                 r = &mut run => r,
-                _ = tokio::signal::ctrl_c() => return Err(Fail::interrupted()),
+                () = told.recv() => return Err(Fail::interrupted()),
             }
         }
     };

@@ -136,16 +136,18 @@ impl App {
         Stopper(self.stop.clone())
     }
 
-    /// Serves until `Stopper::stop` or Ctrl-C, then drains and returns.
+    /// Serves until `Stopper::stop` or a [`StopSignal`](crate::StopSignal), then drains and returns.
     /// Any listener will do (a TLS one, say); handlers can read the peer's
     /// address as `ConnectInfo<SocketAddr>`.
     pub async fn serve<L: Listener<Addr = SocketAddr>>(self, listener: L) -> Result<()> {
+        let mut told =
+            crate::StopSignal::listen().map_err(|e| Error::internal(format!("signals: {e}")))?;
         let mut down = self.ctx.shutdown_signal();
         let stop = self.stop.clone();
         let signal = async move {
             tokio::select! {
                 _ = down.wait() => {}
-                _ = tokio::signal::ctrl_c() => { let _ = stop.send(true); }
+                () = told.recv() => { let _ = stop.send(true); }
             }
         };
         // `tap_io` gives any listener axum's peer-address plumbing.

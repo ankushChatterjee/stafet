@@ -107,7 +107,7 @@ nowhere else.
   `stafet acp`. The runner's own variables do not leak.
 - **Output is bounded.** Each stream keeps its last `output_bytes` (16 KB by
   default), however much the agent writes.
-- **On stop**, it claims nothing new, gives running attempts `drain` seconds,
+- **On stop** (Ctrl-C or SIGTERM; a second one stops at once), it claims nothing new, gives running attempts `drain` seconds,
   then stops and releases them. An idle slot drops its long-poll at once,
   which ends the server's wait before it claims anything; it still waits
   300 ms for an answer already on its way, and releases a claim that

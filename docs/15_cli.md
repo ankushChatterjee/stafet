@@ -107,9 +107,10 @@ channel:web` is about you; `can take <task> --agent agent:x`, or `can take
 channel:web --agent agent:x [--author P] [--origin P]` for a task not posted
 yet (by you, unless `--author`), is about an agent, and says which policies
 decided or applied. `--json` prints the answer of
-[`POST /can`](09_access.md#post-can). `serve` and
-`runner start` treat Ctrl-C as the normal way to stop and exit 0; a second
-Ctrl-C stops a runner at once.
+[`POST /can`](09_access.md#post-can). `serve`,
+`helper start` and `runner start` treat Ctrl-C and SIGTERM (a plain `kill`,
+systemd, Docker) as the normal way to stop, finish what they are doing and exit
+0. A second one stops a runner or a helper at once.
 
 ## Tokens and secrets
 
