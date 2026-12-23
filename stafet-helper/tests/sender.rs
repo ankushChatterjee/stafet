@@ -89,7 +89,8 @@ async fn started(me: &Client, name: &str) {
     .await;
 }
 
-async fn posted_ids(admin: &Client) -> Vec<String> {
+async fn posted_ids(s: &stafet_testkit::TestServer, admin: &Client) -> Vec<String> {
+    stafet_testkit::settled(s.ctx().pool()).await;
     let q = EventsQuery {
         under: Some(web()),
         kinds: Some("message.posted".into()),
@@ -112,7 +113,7 @@ async fn posted_ids(admin: &Client) -> Vec<String> {
 async fn two_copies_killed_at_random_deliver_every_event_in_order() {
     let rx = Receiver::start().await;
     rx.mode.store(2, Ordering::SeqCst);
-    let (_s, _keys, admin, me, secret) = setup(&rx.url).await;
+    let (s, _keys, admin, me, secret) = setup(&rx.url).await;
     let dir = tempfile::tempdir().unwrap();
     let stop = CancellationToken::new();
     let chaos = {
@@ -126,7 +127,7 @@ async fn two_copies_killed_at_random_deliver_every_event_in_order() {
         post(&admin, &format!("post {i}")).await;
         tokio::time::sleep(Duration::from_millis(fastrand::u64(0..60))).await;
     }
-    let want = posted_ids(&admin).await;
+    let want = posted_ids(&s, &admin).await;
     assert_eq!(want.len(), 40);
     support::until(60, "every event at the receiver", || async {
         rx.first_seen().len() >= want.len()
@@ -165,7 +166,7 @@ async fn two_copies_killed_at_random_deliver_every_event_in_order() {
 async fn events_before_the_sender_first_looks_are_delivered() {
     let rx = Receiver::start().await;
     rx.mode.store(2, Ordering::SeqCst);
-    let (_s, _keys, admin, me, _secret) = setup(&rx.url).await;
+    let (s, _keys, admin, me, _secret) = setup(&rx.url).await;
     for i in 0..3 {
         post(&admin, &format!("early {i}")).await;
     }
@@ -174,7 +175,7 @@ async fn events_before_the_sender_first_looks_are_delivered() {
     let h = tokio::spawn(sender(&me, dir.path(), true).run(stop.clone()));
     started(&me, "sender/out").await;
     post(&admin, "late").await;
-    let want = posted_ids(&admin).await;
+    let want = posted_ids(&s, &admin).await;
     assert_eq!(want.len(), 4);
     support::until(20, "every event at the receiver", || async {
         rx.first_seen().len() >= want.len()
@@ -189,7 +190,7 @@ async fn events_before_the_sender_first_looks_are_delivered() {
 async fn a_receiver_down_too_long_pauses_until_the_subscription_changes() {
     let rx = Receiver::start().await;
     rx.mode.store(1, Ordering::SeqCst);
-    let (_s, _keys, admin, me, _secret) = setup(&rx.url).await;
+    let (s, _keys, admin, me, _secret) = setup(&rx.url).await;
     let dir = tempfile::tempdir().unwrap();
     let run = |stop: CancellationToken| {
         let mut s = sender(&me, dir.path(), true);
@@ -245,7 +246,7 @@ async fn a_receiver_down_too_long_pauses_until_the_subscription_changes() {
     support::until(20, "the held event", || async { !rx.ids().is_empty() }).await;
     stop.cancel();
     h.await.unwrap();
-    let held = posted_ids(&admin).await;
+    let held = posted_ids(&s, &admin).await;
     assert_eq!(rx.first_seen()[0], held[0]);
 }
 
@@ -253,7 +254,7 @@ async fn a_receiver_down_too_long_pauses_until_the_subscription_changes() {
 async fn the_guard_refuses_inside_addresses_and_redirects() {
     let rx = Receiver::start().await;
     let elsewhere = Receiver::start().await;
-    let (_s, _keys, admin, me, secret) = setup(&rx.url).await;
+    let (s, _keys, admin, me, secret) = setup(&rx.url).await;
     post(&admin, "one").await;
     let ev = admin
         .events()

@@ -372,6 +372,8 @@ async fn a_burst_of_ready_tasks_queues_waiters_in_memory_not_on_locks() {
             }
         });
     }
+    // So claims that all gave up end the test, and do not hang it.
+    drop(tx);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let stop = Arc::new(AtomicBool::new(false));
     let pool = s.db.pool(1).await;
@@ -403,7 +405,7 @@ async fn a_burst_of_ready_tasks_queues_waiters_in_memory_not_on_locks() {
     assert_eq!(r.status, 201);
     let mut ids = std::collections::HashSet::new();
     while ids.len() < 100 {
-        let r = rx.recv().await.unwrap();
+        let r = rx.recv().await.expect("a claim got no answer in time");
         assert_eq!(r.status, 200, "{:?}", r.body);
         assert!(ids.insert(r.body["task"]["id"].as_str().unwrap().to_owned()));
     }
