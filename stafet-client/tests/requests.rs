@@ -9,12 +9,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::json;
 use stafet_client::{
     Client, Error, Retry, StaticToken,
     fake::{FakeBoard, Reply},
     proto::{
         ApiError, ErrorBody, ErrorCode,
-        api::{log::PostMessage, tasks::ClaimRequest},
+        api::{
+            Redacted,
+            credentials::{Pass, PutCredential},
+            log::PostMessage,
+            tasks::ClaimRequest,
+        },
     },
 };
 
@@ -246,4 +252,50 @@ async fn debug_never_shows_the_token() {
     let b = FakeBoard::start().await;
     let s = format!("{:?}", client(&b));
     assert!(!s.contains("stf_a_test"), "{s}");
+}
+
+/// The store stands in at the same address as the board.
+fn with_store(b: &FakeBoard) -> Pass {
+    b.on("POST", "/auth/stafet/login", |_| {
+        Reply::json(200, &json!({ "auth": { "client_token": "t" } }))
+    });
+    Pass {
+        credential: "GH".into(),
+        id: "abc".into(),
+        url: b.url().to_string(),
+        pass: Redacted::new("p"),
+    }
+}
+
+#[tokio::test]
+async fn setting_a_credential_waits_for_a_store_that_is_starting() {
+    let b = FakeBoard::start().await;
+    let pass = with_store(&b);
+    b.on("PUT", "/credentials/GH", move |_| Reply::json(200, &pass));
+    let ok = Reply::json(200, &json!({}));
+    b.on(
+        "POST",
+        "/credentials/data/abc",
+        flaky(2, Reply::raw(503, "text/plain", ""), ok),
+    );
+    let c = client(&b);
+    c.credentials()
+        .set(None, "GH", &PutCredential::default(), &Redacted::new("v"))
+        .await
+        .unwrap();
+    // A pass is good for a minute, so each try asks for its own.
+    assert_eq!(b.requests_to("PUT", "/credentials/GH").len(), 3);
+}
+
+/// The board names a credential just before the store has its value. A
+/// reader in between is told to come back, not that there is none.
+#[tokio::test]
+async fn a_value_not_stored_yet_is_worth_another_try() {
+    let b = FakeBoard::start().await;
+    let pass = with_store(&b);
+    b.on("GET", "/credentials/data/abc", |_| {
+        Reply::json(404, &json!({ "errors": [] }))
+    });
+    let err = client(&b).credentials().read(&pass).await.unwrap_err();
+    assert!(err.is_transient(), "{err}");
 }

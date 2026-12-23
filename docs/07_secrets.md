@@ -38,8 +38,14 @@ stafet credentials set GITHUB_TOKEN --host api.github.com < token
 stafet credentials set GITHUB_TOKEN < new-token
 ```
 
-The second changes the value and keeps the rest. No runner is edited or
-restarted for either.
+The second changes the value and keeps the rest. So does a change to a limit:
+`--path /repos/acme` leaves the hosts and methods as they were, and `--path any`
+lifts it. No runner is edited or restarted for either. If the store is away, `set` waits
+for it up to a minute.
+
+A task already waiting for a credential starts within 30 seconds of it being set or
+shared (a runner's `claim_wait`), not at once: a claim that is waiting is not
+woken by it.
 
 ### Whose a name is, and who may use it
 
@@ -78,7 +84,7 @@ and one thing, read or write. The store checks the signature and opens that one
 path. The board gives a read pass only to the account whose session holds the
 task's live claim, at its current epoch, and only for names the agent declares
 or its channel needs. An attempt token gets none: the agent has it. The runner
-asks at the start of each attempt. If the store does not answer it waits up to
+asks at the start of each attempt. If the store does not answer, or has no value for the name yet (`set` tells the board first), it waits up to
 a minute, then releases the task, which does not count as an attempt.
 
 A value replaced is overwritten, not kept as an old version. A removed one is
@@ -131,7 +137,7 @@ A credential is one or the other, never both. A name is `[A-Za-z0-9_.-]`,
 needs. `STAFET_PROXY_<NAME>` is the name in upper case, other characters as
 `_`. The runner refuses to start on a config where a proxied
 credential has no `hosts`, where `agents` names an agent the runner does not
-run, or where a proxied credential would run with `isolation: none` and
+run, or is left out by a runner of `agents: all`, or where a proxied credential would run with `isolation: none` and
 `allow_unisolated` is not set (checked again when an attempt starts). The
 limits are the runner owner's, never `agent.yaml`'s: whoever edits that file
 could otherwise send the value to a host of their own.
@@ -171,7 +177,7 @@ stops *sooner* than the board would.
 - At session open the runner states, per agent, the names it holds for that
   agent (`credentials` in `POST /sessions`), and whether it takes stored ones
   (`fetches`). Names only, never values. What the store gives an agent is
-  looked up at each claim, so a credential added later counts at once.
+  looked up at each claim, so a credential added later counts from the next one.
 - The runner **refuses to start** when the current declaration of an agent it
   runs names a credential it cannot fill, and says which.
 - The server enforces the same at claim: a claim through a session skips an

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use stafet_proto::{
     Principal,
@@ -12,10 +14,13 @@ use stafet_proto::{
 };
 
 use crate::{
-    Client,
+    Client, Retry,
     client::{Call, route},
     error::{Error, Result, retryable_status, transport},
 };
+
+/// How long to wait for a store that is starting again.
+const AWAY: Duration = Duration::from_secs(60);
 
 /// Credentials: what the store beside the board keeps, and the audit of
 /// use. A value goes between the caller and the store, never the board.
@@ -40,7 +45,8 @@ impl Credentials<'_> {
     }
 
     /// Says what the credential is, then gives the store its value. `owner`
-    /// is a service account the caller manages, or `None` for its own.
+    /// is a service account the caller manages, or `None` for its own. A
+    /// store that is away is waited for, up to a minute.
     pub async fn set(
         &self,
         owner: Option<&Principal>,
@@ -48,12 +54,23 @@ impl Credentials<'_> {
         p: &PutCredential,
         value: &Redacted,
     ) -> Result<()> {
-        let call = Call::put(route(routes::CREDENTIAL, &[name])).query(&Of { owner })?;
-        let pass: Pass = self.0.json(call.json(p)?).await?;
         let body = json!({ "data": { "value": value.expose() } });
-        self.store(&pass, "write", reqwest::Method::POST, Some(body))
-            .await
-            .map(drop)
+        let until = Instant::now() + AWAY;
+        let backoff = Retry::default();
+        let mut tries = 0;
+        loop {
+            // Asked for again each time: a pass is good for a minute.
+            let call = Call::put(route(routes::CREDENTIAL, &[name])).query(&Of { owner })?;
+            let pass: Pass = self.0.json(call.json(p)?).await?;
+            let post = reqwest::Method::POST;
+            match self.store(&pass, "write", post, Some(body.clone())).await {
+                Err(Error::Store(_)) if Instant::now() < until => {
+                    tries += 1;
+                    tokio::time::sleep(backoff.delay(tries)).await;
+                }
+                r => return r.map(drop),
+            }
+        }
     }
 
     /// Forgets it. The server has the store remove the value.
@@ -118,7 +135,7 @@ fn with(r: reqwest::RequestBuilder, body: &Value) -> reqwest::RequestBuilder {
 /// no value.
 async fn answer(r: reqwest::RequestBuilder) -> Result<Value> {
     let r = r
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(Duration::from_secs(15))
         .send()
         .await
         .map_err(|e| Error::Store(transport(&e).to_string()))?;
@@ -134,7 +151,9 @@ async fn answer(r: reqwest::RequestBuilder) -> Result<Value> {
         // A redirect: another copy of the store is taking over.
         Err(Error::Store(status.to_string()))
     } else if status == reqwest::StatusCode::NOT_FOUND {
-        Err(Error::config("the credential store holds no value for it"))
+        // The board has its name before the store has its value: whoever is
+        // setting it is about to finish, or has been told to try again.
+        Err(Error::Store("it holds no value for this one yet".into()))
     } else {
         Err(Error::config(format!(
             "the credential store refused: {status} {}",

@@ -35,10 +35,10 @@ pub enum CredentialsCmd {
         /// Where it may be sent, such as api.github.com or *.acme.com. Repeatable.
         #[arg(long = "host")]
         hosts: Vec<String>,
-        /// The methods it may be used for; any when left out. Repeatable.
+        /// The methods it may be used for, or `any`, as at first. Repeatable.
         #[arg(long = "method")]
         methods: Vec<String>,
-        /// The path prefixes it may be used under; any when left out. Repeatable.
+        /// The path prefixes it may be used under, or `any`, as at first. Repeatable.
         #[arg(long = "path")]
         paths: Vec<String>,
         /// Who else may use it: an agent, an account's agents, or a team's. Repeatable.
@@ -101,16 +101,38 @@ pub async fn run(ctx: &Ctx, cmd: CredentialsCmd) -> Result<()> {
         } => {
             let value = input::secret(from.as_deref(), "value: ")?;
             let given = !(hosts.is_empty() && methods.is_empty() && paths.is_empty());
-            let p = PutCredential {
-                shared_with: (!share.is_empty()).then_some(share),
-                limits: given.then_some(Limits {
+            let client = ctx.client()?;
+            let limits = if given {
+                // The board takes the limits whole.
+                let kept = client.credentials().list().await;
+                let kept = kept.doing("read what the credential is now")?.credentials;
+                let me = match &owner {
+                    Some(o) => o.clone(),
+                    None => {
+                        client
+                            .auth()
+                            .whoami()
+                            .await
+                            .doing("ask who this is")?
+                            .principal
+                    }
+                };
+                let old = kept.into_iter().find(|c| c.name == name && c.owner == me);
+                let asked = Limits {
                     hosts,
                     methods,
                     paths,
-                }),
+                };
+                Some(changed(old.map(|c| c.limits).unwrap_or_default(), asked))
+            } else {
+                None
+            };
+            let p = PutCredential {
+                shared_with: (!share.is_empty()).then_some(share),
+                limits,
                 expose: (given || expose).then_some(expose),
             };
-            ctx.client()?
+            client
                 .credentials()
                 .set(owner.as_ref(), &name, &p, &value)
                 .await
@@ -143,6 +165,21 @@ pub async fn run(ctx: &Ctx, cmd: CredentialsCmd) -> Result<()> {
             task,
             limit,
         } => uses(ctx, account, credential, agent, task, limit).await,
+    }
+}
+
+/// The limits with what was given in place of what was there, so a change
+/// to one never lifts another. `any` lifts one.
+fn changed(old: Limits, asked: Limits) -> Limits {
+    let pick = |old: Vec<String>, new: Vec<String>| match new.as_slice() {
+        [] => old,
+        [any] if any == "any" => vec![],
+        _ => new,
+    };
+    Limits {
+        hosts: pick(old.hosts, asked.hosts),
+        methods: pick(old.methods, asked.methods),
+        paths: pick(old.paths, asked.paths),
     }
 }
 
@@ -242,4 +279,26 @@ async fn uses(
         .collect();
     print_table(&rows);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_one_limit_keeps_the_others() {
+        let l = |h: &[&str], m: &[&str], p: &[&str]| {
+            let v = |x: &[&str]| x.iter().map(ToString::to_string).collect();
+            Limits {
+                hosts: v(h),
+                methods: v(m),
+                paths: v(p),
+            }
+        };
+        let old = || l(&["a.com"], &["GET"], &["/repos"]);
+        let got = changed(old(), l(&["b.com"], &[], &[]));
+        assert_eq!(got, l(&["b.com"], &["GET"], &["/repos"]));
+        let got = changed(old(), l(&[], &["POST"], &["any"]));
+        assert_eq!(got, l(&["a.com"], &["POST"], &[]));
+    }
 }
