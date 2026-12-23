@@ -10,7 +10,7 @@ use std::{
 use serde::Deserialize;
 use stafet_proto::{
     AgentCard, AgentRun, AgentSource, Limits, PERMISSION_KINDS, Permission, Principal,
-    PrincipalKind, RunsOn, Want, api::directory::PutAgent,
+    PrincipalKind, Want, api::directory::PutAgent,
 };
 
 use crate::error::{Error, Result};
@@ -99,14 +99,10 @@ pub struct FileRun {
     /// One file or several.
     #[serde(default)]
     pub tools: Option<OneOrMany>,
-    #[serde(default)]
-    pub workspace: Option<FileWorkspace>,
     /// Names of the credentials the agent needs. The runner that runs it
     /// holds the values (`credentials:` in `runner.yaml`).
     #[serde(default)]
     pub secrets: Vec<String>,
-    #[serde(default)]
-    pub runs_on: Option<RunsOn>,
     /// With `harness`: `allow`, `deny` or `ask` by ACP tool kind, or `default`.
     #[serde(default)]
     pub permissions: BTreeMap<String, Permission>,
@@ -117,18 +113,6 @@ pub struct FileRun {
 pub enum OneOrMany {
     One(String),
     Many(Vec<String>),
-}
-
-/// `worktree`, or `{ mode: worktree, repo: acme/web }`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
-pub enum FileWorkspace {
-    Mode(String),
-    Full {
-        mode: String,
-        #[serde(default)]
-        repo: Option<String>,
-    },
 }
 
 impl AgentFile {
@@ -213,17 +197,6 @@ impl FileRun {
                 PERMISSION_KINDS.join(", ")
             )));
         }
-        let mut runs_on = self.runs_on.clone();
-        let workspace = match &self.workspace {
-            None => None,
-            Some(FileWorkspace::Mode(m)) => Some(m.clone()),
-            Some(FileWorkspace::Full { mode, repo }) => {
-                if let Some(r) = repo {
-                    runs_on.get_or_insert_with(RunsOn::default).repo = Some(r.clone());
-                }
-                Some(mode.clone())
-            }
-        };
         Ok(AgentRun {
             command: self.command.clone(),
             harness: self.harness.clone(),
@@ -234,9 +207,9 @@ impl FileRun {
                 Some(OneOrMany::One(t)) => vec![t.clone()],
                 Some(OneOrMany::Many(ts)) => ts.clone(),
             },
-            workspace,
+            workspace: None,
             secrets: self.secrets.clone(),
-            runs_on,
+            runs_on: None,
             permissions: self.permissions.clone(),
         })
     }
@@ -309,9 +282,7 @@ run:
   model: sonnet
   instructions: AGENT.md
   tools: .mcp.json
-  workspace: { repo: acme/warehouse, mode: worktree }
   secrets: [GITHUB_TOKEN, WAREHOUSE_URL]
-  runs_on: { pool: data-team }
 "#;
 
     #[test]
@@ -324,10 +295,6 @@ run:
         let run = put.run.unwrap();
         assert_eq!(run.harness.as_deref(), Some("claude-code"));
         assert_eq!(run.tools, [".mcp.json"]);
-        assert_eq!(run.workspace.as_deref(), Some("worktree"));
-        let on = run.runs_on.unwrap();
-        assert_eq!(on.pool.as_deref(), Some("data-team"));
-        assert_eq!(on.repo.as_deref(), Some("acme/warehouse"));
         assert_eq!(run.secrets, ["GITHUB_TOKEN", "WAREHOUSE_URL"]);
     }
 

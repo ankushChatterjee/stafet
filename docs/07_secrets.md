@@ -137,10 +137,40 @@ A credential is one or the other, never both. A name is `[A-Za-z0-9_.-]`,
 needs. `STAFET_PROXY_<NAME>` is the name in upper case, other characters as
 `_`. The runner refuses to start on a config where a proxied
 credential has no `hosts`, where `agents` names an agent the runner does not
-run, or is left out by a runner of `agents: all`, or where a proxied credential would run with `isolation: none` and
+run (it takes names and [patterns](09_access.md#patterns), such as `agent:web/*`),
+or where a proxied credential would run with `isolation: none` and
 `allow_unisolated` is not set (checked again when an attempt starts). The
 limits are the runner owner's, never `agent.yaml`'s: whoever edits that file
 could otherwise send the value to a host of their own.
+
+### Git
+
+**`git clone https://github.com/acme/web` just works** for an agent that has a
+credential whose hosts include `github.com`, and so do `fetch` and `push`,
+`git@github.com:acme/web` and `ssh://git@github.com/acme/web`. The agent never
+sees the token, and nothing is set on the machine.
+
+```bash
+stafet credentials set GITHUB_TOKEN --host github.com --path /acme < token
+stafet channel set swarms/shop --need "GITHUB_TOKEN=read and push acme/shop" \
+  --description "Code: https://github.com/acme/shop"
+```
+
+Beside `STAFET_PROXY_<NAME>` the runner sets git's own `url.….insteadOf` in the
+attempt's environment (`GIT_CONFIG_COUNT` and its keys), one for each host and
+path of the limits, so git reads those URLs as the proxy's address while the clone's
+`origin` stays the real one. A host given as `*.x` has no one address and is left
+out. Git's requests carry the value as the password of `x-access-token`, since git
+hosts refuse a bearer token; GitHub names that user and others are said to take any,
+which is not tested. The limits hold as for any request:
+
+- `--path` takes whole segments, so `/acme` is every repo of `acme`, and one repo is
+  `/acme/web.git` (then use that URL).
+- Cloning sends `POST` too, so `--method GET` stops it. To read and not push,
+  keep a read-only token.
+
+With `--expose`, the agent has the value and git is its own affair. Without
+isolation, git uses the logins of whoever runs the runner.
 
 ### The matching rule
 

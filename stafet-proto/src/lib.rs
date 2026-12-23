@@ -12,6 +12,7 @@ mod event;
 mod id;
 mod invalid;
 mod objects;
+mod pattern;
 mod principal;
 mod timestamp;
 
@@ -31,6 +32,7 @@ pub use objects::{
     HoldKind, Holder, Labels, Limits, Message, Outcome, PERMISSION_KINDS, Permission, Ran, RunsOn,
     Skill, Task, TaskState, Want,
 };
+pub use pattern::AgentPattern;
 pub use principal::{Principal, PrincipalKind, Resource, Verb};
 pub use timestamp::Timestamp;
 

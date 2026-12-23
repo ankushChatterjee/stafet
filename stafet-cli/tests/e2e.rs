@@ -201,6 +201,39 @@ async fn a_task_for_a_scripted_agent_completes_with_nobody_helping() {
     panic!("the unclear task was never blocked");
 }
 
+/// A machine set up once with a pattern serves agents registered later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_set_up_by_pattern_serves_agents_registered_later() {
+    let (_db, m, _server) = dev_server().await;
+    let me = whoami(&m).await;
+    m.run(&["team", "demo", "--member", &me]).await.ok();
+    m.run(&["runner", "init", "box", "--agent", "agent:demo/*"])
+        .await
+        .ok();
+    let (_runner, _) = start(&m, &["runner", "start", "box"], "runner.log").await;
+
+    for name in ["one", "two"] {
+        let dir = m.home.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let yaml = format!(
+            "name: agent:demo/{name}\ncard: {{ description: Says its name. }}\n\
+             run: {{ command: [echo, {name}] }}\n"
+        );
+        std::fs::write(dir.join("agent.yaml"), yaml).unwrap();
+        m.run(&["agent", "apply", dir.to_str().unwrap()]).await.ok();
+        let agent = format!("agent:demo/{name}");
+        let new = ["--json", "task", "new", "demo", "speak", "--for", &agent];
+        let task = id_of(&m.run(&new).await.ok());
+        let done = m
+            .run(&["--json", "task", "wait", &task, "--timeout", "30s"])
+            .await;
+        assert_eq!(done.code, 0, "{}", done.all());
+        assert_eq!(done.json()["outcome"]["text"], format!("{name}\n"));
+    }
+    let list = m.run(&["session", "list"]).await;
+    assert!(list.ok().stdout.contains("agent:demo/* (2 now)"));
+}
+
 const VALUE: &str = "demo-api-credential-7f3a";
 
 fn signal(p: &Proc, name: &str) {

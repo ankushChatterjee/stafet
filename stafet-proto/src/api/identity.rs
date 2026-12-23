@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::Redacted;
-use crate::{Id, Labels, Principal, Timestamp};
+use crate::{AgentPattern, Id, Labels, Principal, Timestamp};
 
 /// `POST /auth/token`, by `grant`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,21 +182,19 @@ pub struct ServiceAccounts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenSession {
-    #[serde(default)]
-    pub agents: Vec<Principal>,
-    /// Instead of `agents`: every agent the account owns, at each moment, so
-    /// one it registers later runs here with nothing changed on the machine.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub all_agents: bool,
+    /// Agents, or patterns of them such as `agent:web/*`. A pattern means
+    /// those the account owns at each moment, so one it registers later runs
+    /// here with nothing changed on the machine.
+    pub agents: Vec<AgentPattern>,
     pub slots: u32,
     #[serde(default)]
     pub labels: Labels,
-    /// For each agent, the names of the credentials the runner holds for
+    /// For each agent or pattern, the names of the credentials the runner holds for
     /// it: names only, never a value. A session claims for an agent only
     /// if its names cover the agent's `run.secrets`, and only in channels
     /// whose needs they cover.
     #[serde(default)]
-    pub credentials: BTreeMap<Principal, Vec<String>>,
+    pub credentials: BTreeMap<AgentPattern, Vec<String>>,
     /// The runner can also fetch what the credential store holds for its
     /// agents: it keeps them away from its own memory and files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -210,16 +208,18 @@ pub struct OpenSession {
 pub struct Session {
     pub id: Id,
     pub account: Principal,
-    /// With `all_agents`, those the account owns now.
+    /// Those it runs now: the ones it named, and the account's own that a
+    /// pattern matches.
     pub agents: Vec<Principal>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub all_agents: bool,
+    /// The patterns it was opened with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<AgentPattern>,
     pub slots: u32,
     #[serde(default)]
     pub labels: Labels,
     /// As opened: the credential names held for each agent.
     #[serde(default)]
-    pub credentials: BTreeMap<Principal, Vec<String>>,
+    pub credentials: BTreeMap<AgentPattern, Vec<String>>,
     pub started_at: Timestamp,
     pub seen_at: Timestamp,
     pub ended_at: Option<Timestamp>,

@@ -11,19 +11,15 @@
 //! channel needs are not (`docs/04_tasks.md`). With `wait`, the request sleeps on the
 //! waker, holding no connection, until a task event could change the answer.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use axum::{Extension, Json, extract::State};
 use sqlx::{Postgres, QueryBuilder, Row};
 use stafet_core::{self as core, Command};
 use stafet_kernel::{Attempt, Caller, Ctx, Error, Result};
 use stafet_proto::{
-    Agent, ChannelPath, ErrorCode, EventKind, Id, IdKind, MAX_WAIT_SECS, Principal, PrincipalKind,
-    Ran,
+    Agent, AgentPattern, ChannelPath, ErrorCode, EventKind, Id, IdKind, MAX_WAIT_SECS, Principal,
+    PrincipalKind, Ran,
     api::tasks::{ClaimRequest, ClaimResponse, ClaimedChannel},
     credentials::missing,
 };
@@ -71,22 +67,25 @@ pub(super) async fn claim(
             |w| {
                 // Any task change but a claim, or word of what runs it, can make one claimable: a
                 // task readied, or a slot freed under the agent's limit. So can a policy, whatever
-                // channel it is about.
+                // channel it is about, and an agent registered or declared anew.
                 w.touched.iter().any(|t| {
-                    matches!(t.kind, EventKind::PolicyWritten | EventKind::PolicyRetired)
-                        || who.all && t.kind == EventKind::AgentApplied
-                        || t.kind.is_task()
-                            && !matches!(t.kind, EventKind::TaskClaimed | EventKind::TaskRunning)
-                            && under.as_ref().is_none_or(|u| u.covers(&t.channel))
+                    matches!(
+                        t.kind,
+                        EventKind::PolicyWritten
+                            | EventKind::PolicyRetired
+                            | EventKind::AgentApplied
+                    ) || t.kind.is_task()
+                        && !matches!(t.kind, EventKind::TaskClaimed | EventKind::TaskRunning)
+                        && under.as_ref().is_none_or(|u| u.covers(&t.channel))
                 })
             },
             || async {
-                if !who.all {
+                if who.patterns.is_empty() {
                     return try_claim(&ctx, &shared, &caller, &who, &req).await;
                 }
                 // Its account may have registered another since the last look.
-                let agents =
-                    directory::owned_by(&mut *ctx.conn().await?, &caller.principal).await?;
+                let owned = directory::owned_by(&mut *ctx.conn().await?, &caller.principal).await?;
+                let agents = sessions::select(&who.named, &who.patterns, owned);
                 let who = Claimer {
                     agents,
                     ..who.clone()
@@ -108,14 +107,16 @@ pub(super) async fn claim(
 #[derive(Clone)]
 struct Claimer {
     agents: Vec<Principal>,
-    /// Every agent of the session's account, so `agents` changes as it
-    /// registers and removes them.
-    all: bool,
+    /// The session's patterns, if the claim is for all it runs: `agents`
+    /// then changes as its account registers and removes agents.
+    patterns: Vec<AgentPattern>,
+    /// Those of `agents` that hold whatever the patterns match.
+    named: Vec<Principal>,
     /// The runner session claiming, which every agent's owner is the
     /// account of.
     session: Option<Id>,
     /// The credential names the session stated, per agent: what it can fill.
-    held: BTreeMap<Principal, BTreeSet<String>>,
+    held: sessions::Stated,
     /// The session can also fetch from the credential store.
     fetches: bool,
 }
@@ -151,9 +152,10 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
             {
                 Ok(Claimer {
                     agents: vec![caller.principal.clone()],
-                    all: false,
+                    patterns: vec![],
+                    named: vec![],
                     session: None,
-                    held: BTreeMap::new(),
+                    held: sessions::Stated::default(),
                     fetches: false,
                 })
             }
@@ -161,9 +163,10 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
             named => match named.iter().find(|a| **a != caller.principal) {
                 None => Ok(Claimer {
                     agents: named.to_vec(),
-                    all: false,
+                    patterns: vec![],
+                    named: vec![],
                     session: None,
-                    held: BTreeMap::new(),
+                    held: sessions::Stated::default(),
                     fetches: false,
                 }),
                 Some(a) => Err(Error::forbidden(format!(
@@ -206,7 +209,12 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
         }
     }
     Ok(Claimer {
-        all: seen.all && req.agents.is_empty(),
+        patterns: if req.agents.is_empty() {
+            seen.patterns
+        } else {
+            vec![]
+        },
+        named: seen.named,
         agents,
         session: Some(sid),
         held: seen.credentials,
@@ -422,7 +430,7 @@ async fn claim_one(
     // Through a session, what the claim will run must be fillable by the
     // credentials the runner stated for this agent: the declared version's
     // names first, then the channel's.
-    let mut stated = who.held.get(&c.agent).cloned().unwrap_or_default();
+    let mut stated = who.held.of(&c.agent);
     if who.fetches {
         stated.extend(crate::credentials::usable_by(&mut tx, &c.agent).await?);
     }

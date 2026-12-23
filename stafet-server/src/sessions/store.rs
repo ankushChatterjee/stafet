@@ -8,7 +8,7 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_core::{SESSION_TIMEOUT_SECS, session_is_live};
 use stafet_kernel::{Error, Result};
 use stafet_proto::{
-    ErrorCode, Id, IdKind, Principal, Timestamp,
+    AgentPattern, ErrorCode, Id, IdKind, Principal, Timestamp,
     api::identity::{OpenSession, Session},
 };
 use time::OffsetDateTime;
@@ -24,23 +24,53 @@ fn stored<E: std::fmt::Display>(e: E) -> Error {
     Error::internal(format!("stored session: {e}"))
 }
 
-/// The agents a session runs: those it named, or whatever its account owns
-/// at this moment.
+/// What [`runs`] reads: the agents a session named, its patterns, and what
+/// its account owns at this moment, if there is a pattern to match.
 macro_rules! runs {
     () => {
-        "case when all_agents
-              then coalesce((select array_agg(a.name order by a.name) from agents a
-                             where a.owner = sessions.account), '{}')
-              else agents end"
+        "agents, patterns,
+         case when patterns = '{}' then '{}'
+              else coalesce((select array_agg(a.name order by a.name) from agents a
+                             where a.owner = sessions.account), '{}') end as owned"
     };
 }
 
-/// Whether a session may run one of the agents in `$1`.
+/// Whether a session could run one of the agents in `$1`; [`runs`] tells.
 macro_rules! runs_any {
     () => {
-        "(agents && $1 or (all_agents and account in
+        "(agents && $1 or (patterns <> '{}' and account in
                            (select a.owner from agents a where a.name = any($1))))"
     };
+}
+
+fn parsed<T: std::str::FromStr<Err: std::fmt::Display>>(r: &PgRow, column: &str) -> Result<Vec<T>> {
+    let l = r.get::<Vec<String>, _>(column);
+    l.iter()
+        .map(|a| a.parse())
+        .collect::<Result<_, _>>()
+        .map_err(stored)
+}
+
+/// The agents a session runs: those it named, and those of `owned` that one
+/// of its patterns matches.
+pub fn select(
+    named: &[Principal],
+    patterns: &[AgentPattern],
+    owned: Vec<Principal>,
+) -> Vec<Principal> {
+    let mut out = named.to_vec();
+    out.extend(
+        owned
+            .into_iter()
+            .filter(|a| !named.contains(a) && patterns.iter().any(|p| p.matches(a))),
+    );
+    out
+}
+
+/// The agents the session in `r` runs now.
+fn runs(r: &PgRow) -> Result<Vec<Principal>> {
+    let (named, patterns) = (parsed(r, "agents")?, parsed(r, "patterns")?);
+    Ok(select(&named, &patterns, parsed(r, "owned")?))
 }
 
 macro_rules! columns {
@@ -48,7 +78,7 @@ macro_rules! columns {
         concat!(
             "id, account, ",
             runs!(),
-            " as agents, all_agents, slots, labels, credentials, started_at, seen_at, ended_at, ended,
+            ", slots, labels, credentials, started_at, seen_at, ended_at, ended,
          extract(epoch from now() - seen_at)::float8 as idle"
         )
     };
@@ -60,13 +90,8 @@ fn from_row(r: &PgRow) -> Result<Session> {
     Ok(Session {
         id: Id::from_uuid(IdKind::Session, r.get("id")).map_err(stored)?,
         account: r.get::<String, _>("account").parse().map_err(stored)?,
-        agents: r
-            .get::<Vec<String>, _>("agents")
-            .iter()
-            .map(|a| a.parse())
-            .collect::<Result<_, _>>()
-            .map_err(stored)?,
-        all_agents: r.get("all_agents"),
+        agents: runs(r)?,
+        patterns: parsed(r, "patterns")?,
         slots: u32::try_from(r.get::<i32, _>("slots")).unwrap_or(0),
         labels: serde_json::from_value(r.get("labels"))?,
         credentials: serde_json::from_value(r.get("credentials"))?,
@@ -85,21 +110,22 @@ pub async fn open(
     req: &OpenSession,
 ) -> Result<Session> {
     let id = Uuid::now_v7();
-    let agents: Vec<String> = req.agents.iter().map(ToString::to_string).collect();
+    let (named, patterns): (Vec<_>, Vec<_>) = req.agents.iter().partition(|p| p.exact().is_some());
+    let text = |l: Vec<&AgentPattern>| l.iter().map(ToString::to_string).collect::<Vec<_>>();
     let row = sqlx::query(concat!(
-        "insert into sessions (id, account, agents, slots, labels, credentials, fetches, all_agents)
+        "insert into sessions (id, account, agents, slots, labels, credentials, fetches, patterns)
          values ($1, $2, $3, $4, $5, $6, $7, $8)
          returning ",
         columns!()
     ))
     .bind(id)
     .bind(account.to_string())
-    .bind(&agents)
+    .bind(text(named))
     .bind(i32::try_from(req.slots).unwrap_or(i32::MAX))
     .bind(serde_json::to_value(&req.labels)?)
     .bind(serde_json::to_value(&req.credentials)?)
     .bind(req.fetches)
-    .bind(req.all_agents)
+    .bind(text(patterns))
     .fetch_one(conn)
     .await?;
     from_row(&row)
@@ -139,16 +165,33 @@ pub async fn list(
     rows.iter().map(from_row).collect()
 }
 
+/// The credential names a runner stated, by the agents they are for.
+#[derive(Debug, Clone, Default)]
+pub struct Stated(BTreeMap<AgentPattern, Vec<String>>);
+
+impl Stated {
+    fn read(r: &PgRow) -> Result<Self> {
+        Ok(Self(serde_json::from_value(r.get("credentials"))?))
+    }
+
+    pub fn of(&self, agent: &Principal) -> BTreeSet<String> {
+        let mine = self.0.iter().filter(|(p, _)| p.matches(agent));
+        mine.flat_map(|(_, names)| names.iter().cloned()).collect()
+    }
+}
+
 /// What a sighting found.
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub account: Principal,
+    /// Those it runs now.
     pub agents: Vec<Principal>,
-    /// `agents` is what the account owned when this was read.
-    pub all: bool,
+    /// Those it named, whatever the account owns.
+    pub named: Vec<Principal>,
+    pub patterns: Vec<AgentPattern>,
     pub slots: u32,
     /// The credential names the runner stated, per agent.
-    pub credentials: BTreeMap<Principal, BTreeSet<String>>,
+    pub credentials: Stated,
     /// It can also fetch from the credential store.
     pub fetches: bool,
 }
@@ -163,7 +206,7 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
            and (ended_at is not null or seen_at < now() - make_interval(secs => $3))
          returning ",
         runs!(),
-        " as agents, all_agents, slots, credentials, fetches"
+        ", slots, credentials, fetches"
     ))
     .bind(id.uuid())
     .bind(account.to_string())
@@ -176,7 +219,7 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
         None => match sqlx::query(concat!(
             "select ",
             runs!(),
-            " as agents, all_agents, slots, credentials, fetches from sessions
+            ", slots, credentials, fetches from sessions
              where id = $1 and account = $2 and ended_at is null"
         ))
         .bind(id.uuid())
@@ -190,21 +233,12 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
     };
     Ok(Some(Seen {
         account: account.clone(),
-        agents: row
-            .get::<Vec<String>, _>("agents")
-            .iter()
-            .map(|a| a.parse())
-            .collect::<Result<_, _>>()
-            .map_err(stored)?,
-        all: row.get("all_agents"),
+        agents: runs(&row)?,
+        named: parsed(&row, "agents")?,
+        patterns: parsed(&row, "patterns")?,
         slots: u32::try_from(row.get::<i32, _>("slots")).unwrap_or(0),
         fetches: row.get("fetches"),
-        credentials: serde_json::from_value::<BTreeMap<Principal, Vec<String>>>(
-            row.get("credentials"),
-        )?
-        .into_iter()
-        .map(|(a, names)| (a, names.into_iter().collect()))
-        .collect(),
+        credentials: Stated::read(&row)?,
     }))
 }
 
@@ -219,7 +253,7 @@ pub async fn fillers(
     let rows = sqlx::query(concat!(
         "select credentials, fetches, ",
         runs!(),
-        " as agents, extract(epoch from now() - seen_at)::float8 as idle
+        ", extract(epoch from now() - seen_at)::float8 as idle
          from sessions where ended_at is null and ",
         runs_any!()
     ))
@@ -231,14 +265,10 @@ pub async fn fillers(
         if !session_is_live(false, r.get("idle"), SESSION_TIMEOUT_SECS) {
             continue;
         }
-        let held: BTreeMap<String, Vec<String>> = serde_json::from_value(r.get("credentials"))?;
-        for agent in r.get::<Vec<String>, _>("agents") {
-            let mut stated: BTreeSet<String> = held
-                .get(&agent)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
+        let held = Stated::read(r)?;
+        for agent in runs(r)? {
+            let mut stated = held.of(&agent);
+            let agent = agent.to_string();
             if r.get::<bool, _>("fetches") {
                 stated.extend(stored.get(&agent).into_iter().flatten().cloned());
             }
@@ -263,7 +293,7 @@ pub async fn capacities(
     let rows = sqlx::query(concat!(
         "select ",
         runs!(),
-        " as agents, slots, extract(epoch from now() - seen_at)::float8 as idle
+        ", slots, extract(epoch from now() - seen_at)::float8 as idle
          from sessions where ended_at is null and ",
         runs_any!()
     ))
@@ -272,14 +302,8 @@ pub async fn capacities(
     .await?;
     let mut loaded = Vec::with_capacity(rows.len());
     for r in &rows {
-        let agents = r
-            .get::<Vec<String>, _>("agents")
-            .iter()
-            .map(|a| a.parse::<Principal>())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(stored)?;
         loaded.push((
-            agents,
+            runs(r)?,
             u32::try_from(r.get::<i32, _>("slots")).unwrap_or(0),
             r.get::<f64, _>("idle"),
         ));

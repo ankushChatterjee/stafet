@@ -3,11 +3,12 @@
 //! a channel's person is a person; and docs/02: a thread is read in pages to its end.
 
 use stafet_proto::{
-    AgentCard, ErrorCode, Principal, Verb,
+    AgentCard, AgentPattern, ErrorCode, Principal, Verb,
     api::{
         access::GrantsQuery,
         directory::PutAgent,
         edges::{HookMakes, HookScheme, PutHook},
+        identity::OpenSession,
         log::{PutChannelSettings, ThreadQuery},
         policies::PoliciesQuery,
     },
@@ -255,8 +256,59 @@ async fn person_is_a_user(w: World) -> Check {
     Ok(())
 }
 
+async fn session_by_pattern(w: World) -> Check {
+    let u = w.user("runner").await?;
+    let other = w.user("other").await?;
+    let group = w.unique("group");
+    let named = |n: &str| Principal::agent(n).map_err(|e| fail("an agent name", e.0));
+    let pattern: AgentPattern = format!("agent:{group}/*")
+        .parse()
+        .map_err(|e: stafet_proto::Invalid| fail("a pattern", e.0))?;
+    let s = ok(
+        u.client
+            .sessions()
+            .open(&OpenSession {
+                agents: vec![pattern.clone()],
+                slots: 1,
+                labels: Default::default(),
+                credentials: Default::default(),
+                fetches: false,
+            })
+            .await,
+        "opening a session with a pattern that matches nothing yet",
+    )?;
+    eq(s.patterns, vec![pattern], "the session's patterns")?;
+    eq(
+        s.agents,
+        vec![],
+        "the agents it runs before any is registered",
+    )?;
+
+    let mine = named(&format!("{group}/late"))?;
+    let theirs = named(&format!("{group}/theirs"))?;
+    let outside = named(&format!("{group}-outside"))?;
+    for (who, a) in [(&u, &mine), (&u, &outside), (&other, &theirs)] {
+        w.remove_later(a);
+        let put = who.client.agents().put(a, &decl(&who.principal)).await;
+        ok(put, "registering an agent")?;
+    }
+    let now = ok(u.client.sessions().get(&s.id).await, "reading the session")?;
+    eq(
+        now.agents,
+        vec![mine],
+        "the account's own agent that matches, registered since, and no other",
+    )?;
+    ok(u.client.sessions().end(&s.id).await, "ending the session")
+}
+
 pub(super) fn all() -> Vec<Scenario> {
     vec![
+        Scenario::new(
+            "names_a_session_by_pattern",
+            "docs/02 Sessions: a pattern is the account's own agents that match it, at each moment",
+            &[],
+            session_by_pattern,
+        ),
         Scenario::new(
             "names_claimed_need_an_admin",
             "docs/09 Names: a name something refers to, and the helper's, need an admin to register",

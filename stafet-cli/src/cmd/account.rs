@@ -322,11 +322,20 @@ pub async fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                         s.id.to_string(),
                         s.account.to_string(),
                         s.labels.get("host").cloned().unwrap_or_default(),
-                        if s.all_agents {
-                            format!("all {} agents", s.agents.len())
-                        } else {
-                            let l: Vec<_> = s.agents.iter().map(ToString::to_string).collect();
-                            l.join(",")
+                        {
+                            // A pattern may stand for hundreds.
+                            let named = s
+                                .agents
+                                .iter()
+                                .filter(|a| !s.patterns.iter().any(|p| p.matches(a)));
+                            let mut l: Vec<_> =
+                                s.patterns.iter().map(ToString::to_string).collect();
+                            l.extend(named.map(ToString::to_string));
+                            if s.patterns.is_empty() {
+                                l.join(",")
+                            } else {
+                                format!("{} ({} now)", l.join(","), s.agents.len())
+                            }
                         },
                         format!("{} slots", s.slots),
                         format!("seen {}", ago(s.seen_at)),

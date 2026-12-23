@@ -85,7 +85,6 @@ pub async fn run(
         channel,
         epoch,
         dir,
-        workspace: None,
         proxy: None,
         gate: None,
         relay: None,
@@ -122,7 +121,6 @@ struct Attempt {
     channel: Option<ClaimedChannel>,
     epoch: u64,
     dir: PathBuf,
-    workspace: Option<(Box<dyn crate::workspace::Workspace>, PathBuf)>,
     proxy: Option<Proxy>,
     /// Shut when the claim ends or is lost, so the proxy serves no more.
     gate: Option<Gate>,
@@ -141,6 +139,11 @@ impl Attempt {
             .run
             .clone()
             .ok_or_else(|| Error::config(format!("{} has no run recipe", self.agent.name)))?;
+        if run.workspace.as_deref().is_some_and(|w| w != "none") {
+            return Err(Error::config(
+                "its declaration has a workspace, which is gone: clone in the command, and apply it again",
+            ));
+        }
         let argv = agent_command(&run, &rt.stafet_bin)?;
         let acp = crate::prepare::acp_vars(&run, &rt.cfg.harnesses)?;
         let home = self.dir.join("home");
@@ -158,16 +161,8 @@ impl Attempt {
                 Some(patiently(AWAY, step).await?)
             }
         };
-        let fresh = self.dir.join("work");
-        let (ws, path) = patiently(AWAY, || {
-            let (rt, run, fresh) = (rt.clone(), run.clone(), fresh.clone());
-            blocking(move || {
-                let ws = crate::workspace::choose(&run, &rt.cfg.workspaces, &rt.cfg.state_dir)?;
-                ws.prepare(&run, &fresh).map(|p| (ws, p))
-            })
-        })
-        .await?;
-        self.workspace = Some((ws, path.clone()));
+        let path = self.dir.join("work");
+        std::fs::create_dir_all(&path)?;
 
         let iso = rt.parts.isolation.as_ref();
         // What the agent declares, and what its channel needs: the runner
@@ -514,14 +509,8 @@ impl Attempt {
             let _ = tokio::time::timeout(Duration::from_secs(5), self.rt.audit.flush()).await;
         }
         self.relay = None;
-        if let Some((ws, path)) = self.workspace.take() {
-            let _ = blocking(move || {
-                ws.remove(&path);
-                Ok(())
-            })
-            .await;
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let dir = self.dir.clone();
+        let _ = blocking(move || Ok(std::fs::remove_dir_all(dir)?)).await;
     }
 }
 

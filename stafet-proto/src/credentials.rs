@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Invalid, Principal};
+use crate::{AgentPattern, Invalid, Principal};
 
 /// Longest credential or need name.
 pub const MAX_NAME: usize = 64;
@@ -205,8 +205,8 @@ impl Refusal {
 
 /// Whether `agent` is one the credential serves: `agents` lists them, or
 /// is `None` for every agent the runner serves.
-pub fn serves(agents: Option<&[Principal]>, agent: &Principal) -> bool {
-    agents.is_none_or(|a| a.contains(agent))
+pub fn serves(agents: Option<&[AgentPattern]>, agent: &Principal) -> bool {
+    agents.is_none_or(|l| l.iter().any(|p| p.matches(agent)))
 }
 
 /// Whether `host` (any case) is one of `allowed`, by the rules of
@@ -233,7 +233,7 @@ pub fn path_under(path: &str, prefix: &str) -> bool {
 /// May this agent, for this request, use this credential? The one rule
 /// the proxy applies to every request it is asked to make.
 pub fn may_use(
-    agents: Option<&[Principal]>,
+    agents: Option<&[AgentPattern]>,
     limits: &Limits,
     agent: &Principal,
     req: &Request<'_>,
@@ -308,10 +308,10 @@ mod tests {
         };
         assert_eq!(may_use(None, &l, &me, &ok), Ok(()));
         assert_eq!(
-            may_use(Some(&[p("agent:other")]), &l, &me, &ok),
+            may_use(Some(&["agent:other/*".parse().unwrap()]), &l, &me, &ok),
             Err(Refusal::Agent)
         );
-        let bad = |r: Request<'_>| may_use(Some(std::slice::from_ref(&me)), &l, &me, &r);
+        let bad = |r: Request<'_>| may_use(Some(&["agent:*".parse().unwrap()]), &l, &me, &r);
         assert_eq!(
             bad(Request {
                 host: "evil.com",

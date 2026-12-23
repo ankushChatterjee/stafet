@@ -2,59 +2,23 @@
 //! to the agent hashes to the pin's SHA-256, or the attempt does not start.
 
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use stafet_proto::AgentSource;
 
-use crate::{
-    config::PackagesConfig,
-    error::{Error, Result, git_is_away},
-};
+use crate::error::{Error, Result, git_is_away};
 
 pub trait PackageSource: Send + Sync {
     /// The folder for `pin`, checked. `cache` is the runner's to use.
     fn fetch(&self, pin: &AgentSource, cache: &Path) -> Result<PathBuf>;
 }
 
-/// Local folders, by repo: `acme/web: ~/src/web`. Checked against the
-/// SHA-256 only, since a folder need not be a checkout.
-#[derive(Debug, Default)]
-pub struct DirSource {
-    pub dirs: BTreeMap<String, PathBuf>,
-}
-
-impl PackageSource for DirSource {
-    fn fetch(&self, pin: &AgentSource, _: &Path) -> Result<PathBuf> {
-        let root = self
-            .dirs
-            .get(&pin.repo)
-            .ok_or_else(|| Error::Package(format!("no local folder for {}", pin.repo)))?;
-        let dir = root.join(&pin.path);
-        verify(&dir, pin)?;
-        Ok(dir)
-    }
-}
-
 /// A clone at the pinned commit, kept by the tree's SHA-256 so the next
 /// attempt at the same pin does not fetch again.
 #[derive(Debug, Default)]
-pub struct GitSource {
-    /// Put in front of a repo that is not a URL or a path.
-    pub base: Option<String>,
-}
-
-impl GitSource {
-    fn url(&self, repo: &str) -> String {
-        let is_url = repo.contains("://") || repo.starts_with('/') || repo.contains('@');
-        match &self.base {
-            Some(b) if !is_url => format!("{}/{repo}.git", b.trim_end_matches('/')),
-            _ => repo.to_owned(),
-        }
-    }
-}
+pub struct GitSource;
 
 impl PackageSource for GitSource {
     fn fetch(&self, pin: &AgentSource, cache: &Path) -> Result<PathBuf> {
@@ -79,14 +43,7 @@ impl PackageSource for GitSource {
             git(&tmp, &["init", "-q"])?;
             git(
                 &tmp,
-                &[
-                    "fetch",
-                    "-q",
-                    "--depth",
-                    "1",
-                    &self.url(&pin.repo),
-                    &pin.commit,
-                ],
+                &["fetch", "-q", "--depth", "1", "--", &pin.repo, &pin.commit],
             )?;
             git(&tmp, &["checkout", "-q", "--detach", "FETCH_HEAD"])?;
             let head = git(&tmp, &["rev-parse", "HEAD"])?;
@@ -105,34 +62,6 @@ impl PackageSource for GitSource {
         let _ = std::fs::remove_dir_all(&checkout);
         std::fs::rename(&tmp, &checkout)?;
         Ok(dir)
-    }
-}
-
-/// One source for both: a local folder if the config names the repo, a
-/// clone otherwise.
-pub fn from_config(c: &PackagesConfig) -> Box<dyn PackageSource> {
-    Box::new(Either {
-        dir: DirSource {
-            dirs: c.dirs.clone(),
-        },
-        git: GitSource {
-            base: c.git_base.clone(),
-        },
-    })
-}
-
-struct Either {
-    dir: DirSource,
-    git: GitSource,
-}
-
-impl PackageSource for Either {
-    fn fetch(&self, pin: &AgentSource, cache: &Path) -> Result<PathBuf> {
-        if self.dir.dirs.contains_key(&pin.repo) {
-            self.dir.fetch(pin, cache)
-        } else {
-            self.git.fetch(pin, cache)
-        }
     }
 }
 
@@ -219,41 +148,27 @@ mod tests {
     fn git_fetches_the_pin_and_checks_it() {
         let (_repo, pin) = repo();
         let cache = tempfile::tempdir().unwrap();
-        let dir = GitSource::default().fetch(&pin, cache.path()).unwrap();
+        let dir = GitSource.fetch(&pin, cache.path()).unwrap();
         assert!(dir.join("agent.yaml").is_file());
         // Again, from the cache.
-        assert_eq!(GitSource::default().fetch(&pin, cache.path()).unwrap(), dir);
+        assert_eq!(GitSource.fetch(&pin, cache.path()).unwrap(), dir);
 
         let wrong = AgentSource {
             sha256: "0".repeat(64),
             ..pin.clone()
         };
         let other = tempfile::tempdir().unwrap();
-        let err = GitSource::default()
-            .fetch(&wrong, other.path())
-            .unwrap_err();
+        let err = GitSource.fetch(&wrong, other.path()).unwrap_err();
         assert!(err.to_string().contains("not the pinned"), "{err}");
         let short = AgentSource {
             commit: "abc".into(),
-            ..pin
+            ..pin.clone()
         };
-        assert!(GitSource::default().fetch(&short, other.path()).is_err());
-    }
-
-    #[test]
-    fn a_dir_is_checked_by_its_hash() {
-        let (repo, pin) = repo();
-        let src = DirSource {
-            dirs: BTreeMap::from([(pin.repo.clone(), repo.path().to_path_buf())]),
-        };
-        let cache = tempfile::tempdir().unwrap();
-        assert!(src.fetch(&pin, cache.path()).is_ok());
-        std::fs::write(repo.path().join("agents/fixer/extra"), "x").unwrap();
-        assert!(src.fetch(&pin, cache.path()).is_err());
+        assert!(GitSource.fetch(&short, other.path()).is_err());
         let escape = AgentSource {
             path: "../x".into(),
             ..pin
         };
-        assert!(src.fetch(&escape, cache.path()).is_err());
+        assert!(GitSource.fetch(&escape, other.path()).is_err());
     }
 }

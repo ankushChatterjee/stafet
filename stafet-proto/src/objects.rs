@@ -319,11 +319,11 @@ pub struct Limits {
     pub budget_usd: Option<f64>,
 }
 
+/// Unused (there are no pools, and a repo is a shared resource like any
+/// other): read from old declarations, refused when one is applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RunsOn {
-    /// Unused since the identity rework (there are no pools): read from
-    /// old declarations, refused when one is applied.
     #[serde(default)]
     pub pool: Option<String>,
     #[serde(default)]
@@ -344,6 +344,8 @@ pub struct AgentRun {
     pub instructions: Option<String>,
     #[serde(default)]
     pub tools: Vec<String>,
+    /// Unused: an agent starts in an empty folder. Read from old
+    /// declarations, refused when one is applied.
     #[serde(default)]
     pub workspace: Option<String>,
     /// Names of the credentials the agent needs. The runner holds the

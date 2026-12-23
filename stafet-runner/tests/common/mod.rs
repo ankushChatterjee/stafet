@@ -20,7 +20,7 @@ use stafet_client::{
     proto::{ErrorCode, Id, IdKind, api::identity::OpenSession},
 };
 use stafet_runner::{
-    Ended, Parts, Runner, RunnerConfig, isolation::NoIsolation, package::DirSource,
+    Ended, Parts, Runner, RunnerConfig, isolation::NoIsolation, package::GitSource,
     spend::SpendFile,
 };
 
@@ -359,7 +359,7 @@ pub const FAST: &str =
 
 pub fn parts() -> Parts {
     Parts {
-        packages: Box::new(DirSource::default()),
+        packages: Box::new(GitSource),
         isolation: Box::new(NoIsolation),
         sources: Default::default(),
         spend: Box::new(SpendFile),

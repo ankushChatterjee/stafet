@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use stafet_client::Client;
 use stafet_proto::{
-    Principal, Task,
+    AgentPattern, Principal, Task,
     api::{Redacted, credentials::AskPasses},
     credentials::{Limits, missing, serves},
 };
@@ -31,7 +31,7 @@ pub struct Held {
     /// name) instead of a proxy.
     pub expose: bool,
     pub limits: Limits,
-    pub agents: Option<Vec<Principal>>,
+    pub agents: Option<Vec<AgentPattern>>,
     /// May sit beside an agent that is not isolated, when proxied.
     pub allow_unisolated: bool,
 }
@@ -43,17 +43,16 @@ pub fn sources(all: &BTreeMap<String, CredentialConfig>) -> BTreeMap<String, Box
         .collect()
 }
 
-/// The names `cfg` holds for each of its agents: what a session states
+/// The names `cfg` holds, by the agents they are for: what a session states
 /// when it opens.
-pub fn stated(cfg: &RunnerConfig) -> BTreeMap<Principal, Vec<String>> {
-    // With `agents: all` a credential names its agents, so they are known.
-    let named = cfg.credentials.values().filter_map(|c| c.agents.as_ref());
-    cfg.agents
-        .named()
-        .iter()
-        .chain(named.flatten())
-        .map(|a| (a.clone(), names_for(&cfg.credentials, a)))
-        .collect()
+pub fn stated(cfg: &RunnerConfig) -> BTreeMap<AgentPattern, Vec<String>> {
+    let mut out = BTreeMap::<_, Vec<_>>::new();
+    for (name, c) in &cfg.credentials {
+        for a in c.agents.as_ref().unwrap_or(&cfg.agents) {
+            out.entry(a.clone()).or_default().push(name.clone());
+        }
+    }
+    out
 }
 
 /// The credentials in `all` that serve `agent`, by name.

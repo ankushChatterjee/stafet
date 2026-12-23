@@ -306,18 +306,29 @@ async fn a_pinned_agent_finds_its_package_folder() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("prompt.md"), "fix it\n").unwrap();
     let sha256 = stafet_crypto::tree::hash_tree(&folder).unwrap();
-    let mut parts = parts();
-    parts.packages = Box::new(stafet_runner::package::DirSource {
-        dirs: [("acme/web".to_owned(), checkout.clone())].into(),
-    });
-    let rt = runner(&board, dirs.config(FAST), parts);
+    let git = |args: &[&str]| {
+        let mut c = std::process::Command::new("git");
+        let o = c.arg("-C").arg(&checkout).args(args).output().unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(&[&who[..], &["commit", "-qm", "x"]].concat());
+    let rt = runner(&board, dirs.config(FAST), parts());
     let mut a = agent("cat \"$STAFET_PACKAGE/prompt.md\"; echo \"$STAFET_PACKAGE\"");
-    a["source"] = json!({"repo": "acme/web", "commit": "0".repeat(40),
+    a["source"] = json!({"repo": checkout, "commit": git(&["rev-parse", "HEAD"]),
         "path": "agents/fixer", "sha256": sha256});
     board.push(task_json(&new_id(), 30, None), a);
     assert_eq!(run_one(&rt).await, Ended::Completed);
     let out = board.settled()[0].1["text"].as_str().unwrap().to_owned();
-    assert_eq!(out.trim_end(), format!("fix it\n{}", folder.display()));
+    assert!(out.starts_with("fix it\n"), "{out}");
+    assert!(
+        out.trim_end()
+            .ends_with(&format!("packages/{sha256}/agents/fixer")),
+        "{out}"
+    );
 }
 
 #[tokio::test]

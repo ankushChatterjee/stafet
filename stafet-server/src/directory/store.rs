@@ -243,8 +243,14 @@ fn check(name: &Principal, d: &PutAgent) -> Result<()> {
         for s in &run.secrets {
             stafet_proto::credentials::check_name(s)?;
         }
-        if run.runs_on.as_ref().is_some_and(|r| r.pool.is_some()) {
-            return bad("runs_on.pool is gone: a runner is a session of the agent's owner".into());
+        if run.runs_on.is_some() {
+            return bad("runs_on is gone: a runner is a session of the agent's owner".into());
+        }
+        if run.workspace.is_some() {
+            return bad(
+                "workspace is gone: an agent starts in an empty folder, and clones what it needs"
+                    .into(),
+            );
         }
     }
     Ok(())

@@ -9,7 +9,7 @@ use std::{
 
 use serde::Deserialize;
 use stafet_proto::{
-    Labels, Principal,
+    AgentPattern, Labels,
     credentials::{Limits, check_limits, check_name},
 };
 
@@ -18,9 +18,10 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
-    /// The agents this runner claims for: some of its account's own, or
-    /// `all` of them, whichever they are at the moment.
-    pub agents: Agents,
+    /// The agents this runner claims for, by name or by pattern
+    /// (`agent:web/*`): those of its account's own, whichever they are at
+    /// the moment.
+    pub agents: Vec<AgentPattern>,
     /// Records of what it started. Never visible to an isolated agent.
     pub state_dir: PathBuf,
     /// Workspaces, temporary homes and fetched packages.
@@ -31,10 +32,6 @@ pub struct RunnerConfig {
     pub labels: Labels,
     #[serde(default)]
     pub isolation: IsolationConfig,
-    #[serde(default)]
-    pub packages: PackagesConfig,
-    #[serde(default)]
-    pub workspaces: WorkspacesConfig,
     /// The credentials this runner holds, by name. The board stores no value
     /// and releases none: the values come from here, and only to an attempt
     /// of an agent that names the credential and that the entry serves.
@@ -57,64 +54,6 @@ pub struct RunnerConfig {
     pub harnesses: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub timing: Timing,
-}
-
-/// Written `[agent:web/fixer, ...]`, or `all`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawAgents")]
-pub enum Agents {
-    All,
-    Named(Vec<Principal>),
-}
-
-impl Agents {
-    /// Those named; none for `all`, whose names only the board knows.
-    pub fn named(&self) -> &[Principal] {
-        match self {
-            Self::All => &[],
-            Self::Named(l) => l,
-        }
-    }
-
-    fn may_be(&self, agent: &Principal) -> bool {
-        match self {
-            Self::All => agent.is_agent(),
-            Self::Named(l) => l.contains(agent),
-        }
-    }
-}
-
-impl std::fmt::Display for Agents {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::All => f.write_str("all its account owns"),
-            Self::Named(l) => {
-                let l: Vec<_> = l.iter().map(ToString::to_string).collect();
-                f.write_str(&l.join(", "))
-            }
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawAgents {
-    Word(String),
-    Named(Vec<Principal>),
-}
-
-impl TryFrom<RawAgents> for Agents {
-    type Error = String;
-
-    fn try_from(r: RawAgents) -> std::result::Result<Self, String> {
-        match r {
-            RawAgents::Word(w) if w == "all" => Ok(Self::All),
-            RawAgents::Named(l) if !l.is_empty() && l.iter().all(Principal::is_agent) => {
-                Ok(Self::Named(l))
-            }
-            _ => Err("agents lists the agents to claim for, or is `all`".into()),
-        }
-    }
 }
 
 /// Every interval the runner keeps, in seconds. Tests make them short.
@@ -234,18 +173,6 @@ pub enum Network {
     Open,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PackagesConfig {
-    /// A local folder per repo, instead of a clone: `acme/web: ~/src/web`.
-    #[serde(default)]
-    pub dirs: BTreeMap<String, PathBuf>,
-    /// Put in front of a repo that is not a URL or a path, such as
-    /// `https://github.com/`.
-    #[serde(default)]
-    pub git_base: Option<String>,
-}
-
 /// For an API on a private network or a private CA, and for tests.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,30 +186,15 @@ pub struct ProxyConfig {
     pub resolve: BTreeMap<String, std::net::SocketAddr>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspacesConfig {
-    /// The local clone a `worktree` workspace is made from, per repo.
-    #[serde(default)]
-    pub repos: BTreeMap<String, PathBuf>,
-    /// Where any other repo is cloned from, such as `https://github.com/`.
-    /// Without it, a repo not in `repos` is refused.
-    #[serde(default)]
-    pub git_base: Option<String>,
-    /// The folder a `dir` workspace is.
-    #[serde(default)]
-    pub dir: Option<PathBuf>,
-}
-
 /// One credential the runner holds: where its value comes from, which
 /// agents may use it, and what the proxy lets a request do with it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialConfig {
     pub source: CredentialSource,
-    /// The agents that may use it; left out, every agent of `agents`.
+    /// The agents that may use it, by name or pattern; left out, every agent of `agents`.
     #[serde(default)]
-    pub agents: Option<Vec<Principal>>,
+    pub agents: Option<Vec<AgentPattern>>,
     /// Whether the agent's process gets the value itself, as an environment
     /// variable of the credential's name. Default no: the agent gets only
     /// a proxy that adds the value to requests it allows.
@@ -363,6 +275,9 @@ impl RunnerConfig {
     }
 
     fn check(&self) -> Result<()> {
+        if self.agents.is_empty() {
+            return Err(Error::config("agents names at least one, or a pattern"));
+        }
         if self.slots == 0 {
             return Err(Error::config("slots is at least 1"));
         }
@@ -377,16 +292,10 @@ impl RunnerConfig {
             let bad = |m: &str| Error::config(format!("credential {name}: {m}"));
             check_name(name).map_err(|e| bad(&e.0))?;
             check_limits(&c.limits()).map_err(|e| bad(&e.0))?;
-            if self.agents == Agents::All && c.agents.is_none() {
-                return Err(bad(
-                    "name its `agents`: this runner serves any its account registers",
-                ));
-            }
-            if let Some(a) = c
-                .agents
-                .as_ref()
-                .and_then(|l| l.iter().find(|a| !self.agents.may_be(a)))
-            {
+            if let Some(a) = c.agents.as_ref().and_then(|l| {
+                l.iter()
+                    .find(|a| !self.agents.iter().any(|b| b.overlaps(a)))
+            }) {
                 return Err(bad(&format!("{a} is not one of the runner's agents")));
             }
             if c.expose {
@@ -413,21 +322,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_runner_may_serve_all_agents_and_then_a_credential_names_its_own() {
-        let y = |cred: &str| {
+    fn agents_are_names_and_patterns_and_a_credential_stays_within_them() {
+        let y = |agents: &str, cred: &str| {
             format!(
-                "agents: all\nstate_dir: /s\nwork_dir: /w\ncredentials:\n  \
+                "agents: {agents}\nstate_dir: /s\nwork_dir: /w\ncredentials:\n  \
                  K: {{ source: {{ env: K }}, expose: true{cred} }}\n"
             )
         };
-        assert!(RunnerConfig::parse(&y("")).is_err());
-        let c = RunnerConfig::parse(&y(", agents: [agent:web/fixer]")).unwrap();
-        assert_eq!(c.agents, Agents::All);
+        let web = "[agent:web/*, agent:*/reviewer]";
+        for ok in ["", ", agents: [agent:web/fixer]", ", agents: [agent:ops/*]"] {
+            RunnerConfig::parse(&y(web, ok)).expect(ok);
+        }
+        assert!(RunnerConfig::parse(&y(web, ", agents: [agent:ops/fixer]")).is_err());
+        let c = RunnerConfig::parse(&y("['agent:*']", ", agents: [agent:web/*]")).unwrap();
         let stated = crate::credentials::stated(&c);
-        assert_eq!(stated.len(), 1);
-        for bad in ["agents: every\n", "agents: []\n", "agents: [user:ada]\n"] {
-            let y = format!("{bad}state_dir: /s\nwork_dir: /w\n");
-            assert!(RunnerConfig::parse(&y).is_err(), "{bad}");
+        assert_eq!(
+            stated.keys().map(ToString::to_string).collect::<Vec<_>>(),
+            ["agent:web/*"]
+        );
+        for bad in ["all", "[]", "[user:ada]", "[agent:web*]"] {
+            assert!(RunnerConfig::parse(&y(bad, "")).is_err(), "{bad}");
         }
     }
 

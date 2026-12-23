@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use clap::{Subcommand, ValueEnum};
 use serde_json::json;
 use stafet_kernel::StopSignal;
-use stafet_proto::Principal;
-use stafet_runner::{Agents, Runner, RunnerConfig};
+use stafet_proto::AgentPattern;
+use stafet_runner::{Runner, RunnerConfig};
 use tokio::sync::watch;
 
 use crate::{
@@ -26,22 +26,16 @@ use crate::{
 pub enum RunnerCmd {
     /// Write runner.yaml for this machine. It contacts nothing.
     #[command(
-        after_help = "examples:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox\n  stafet runner init box --all-agents --slots 4 --isolation sandbox --git-base https://github.com/"
+        after_help = "examples:\n  stafet runner init mac-mini --agent agent:web/fixer --isolation sandbox\n  stafet runner init box --agent 'agent:web/*' --slots 4 --isolation sandbox"
     )]
     Init {
         /// A name for the folder, such as `mac-mini`.
         name: String,
-        /// An agent it claims for, which the account running it owns;
-        /// repeat for more.
-        #[arg(
-            long = "agent",
-            value_name = "AGENT",
-            required_unless_present = "all_agents"
-        )]
-        agents: Vec<Principal>,
-        /// Every agent that account owns, and each one it registers later.
-        #[arg(long, conflicts_with = "agents")]
-        all_agents: bool,
+        /// An agent it claims for, or a pattern of them: `agent:web/*`, or
+        /// `agent:*` for all. It takes in those that the account running it
+        /// owns, and each one registered later. Repeat for more.
+        #[arg(long = "agent", value_name = "AGENT", required = true)]
+        agents: Vec<AgentPattern>,
         /// Its folder; `runners/<name>` in the state folder by default.
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -51,10 +45,6 @@ pub enum RunnerCmd {
         /// Tasks at once.
         #[arg(long, default_value_t = 1)]
         slots: u32,
-        /// Clone any repo an agent works on from here, such as
-        /// `https://github.com/`, with this machine's own git login.
-        #[arg(long, value_name = "URL")]
-        git_base: Option<String>,
         /// What an agent can reach on this machine.
         #[arg(long, value_enum, default_value_t = Iso::None)]
         isolation: Iso,
@@ -88,24 +78,17 @@ pub async fn run(ctx: &Ctx, cmd: RunnerCmd) -> Result<()> {
         RunnerCmd::Init {
             name,
             agents,
-            all_agents,
             dir,
             labels,
             slots,
-            git_base,
             isolation,
         } => {
             let e = Init {
                 name,
-                agents: if all_agents {
-                    Agents::All
-                } else {
-                    Agents::Named(agents)
-                },
+                agents,
                 dir,
                 labels: input::labels(&labels)?,
                 slots,
-                git_base,
                 isolation,
             };
             init(ctx, e)
@@ -130,18 +113,14 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 
 struct Init {
     name: String,
-    agents: Agents,
+    agents: Vec<AgentPattern>,
     dir: Option<PathBuf>,
     labels: stafet_proto::Labels,
     slots: u32,
-    git_base: Option<String>,
     isolation: Iso,
 }
 
 fn init(ctx: &Ctx, e: Init) -> Result<()> {
-    if let Some(a) = e.agents.named().iter().find(|a| !a.is_named_agent()) {
-        return Err(Fail::misuse(format!("{a} is not an agent")));
-    }
     let dir = match &e.dir {
         Some(d) => d.clone(),
         None => default_dir(&e.name)?,
@@ -152,9 +131,10 @@ fn init(ctx: &Ctx, e: Init) -> Result<()> {
     let wrote = if config.exists() {
         false
     } else {
-        std::fs::write(&config, runner_yaml(&e, &dir))?;
-        // Read back, so a file this writes is one the runner accepts.
-        RunnerConfig::load(&config)?;
+        let yaml = runner_yaml(&e, &dir);
+        // Read first, so a file this writes is one the runner accepts.
+        RunnerConfig::parse(&yaml).map_err(|e| Fail::misuse(e.to_string()))?;
+        std::fs::write(&config, yaml)?;
         true
     };
     if ctx.out.json {
@@ -184,16 +164,8 @@ fn runner_yaml(e: &Init, dir: &Path) -> String {
         slots,
         ..
     } = e;
-    let repos = e.git_base.as_ref().map_or(String::new(), |u| {
-        format!(
-            "workspaces: {{ git_base: {} }}\n",
-            serde_json::Value::String(u.clone())
-        )
-    });
-    let agents = match agents {
-        Agents::All => "all".to_owned(),
-        Agents::Named(_) => format!("[{agents}]"),
-    };
+    // Quoted: YAML reads a bare `*` as its own.
+    let agents = json!(agents);
     let iso = match e.isolation {
         Iso::None => "{ kind: none }",
         Iso::Sandbox => "{ kind: sandbox, network: board }",
@@ -214,7 +186,7 @@ state_dir: {state}
 work_dir: {work}
 slots: {slots}
 {labels}isolation: {iso}
-{repos}",
+",
         state = dir.join("state").display(),
         work = dir.join("work").display(),
     )
@@ -225,7 +197,8 @@ async fn start(ctx: &Ctx, path: &Path) -> Result<()> {
         Fail::misuse(e.to_string()).way("stafet runner init NAME --agent AGENT writes one")
     })?;
     super::serve::logs("stafet_runner=info,warn");
-    let agents = cfg.agents.to_string();
+    let agents: Vec<_> = cfg.agents.iter().map(ToString::to_string).collect();
+    let agents = agents.join(", ");
     let board = ctx.client()?;
     // Signs in now, so a login the board does not know fails here, and
     // a runner never runs as an agent or an attempt.

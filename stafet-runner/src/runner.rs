@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use stafet_client::{Client, Retry};
 use stafet_proto::{
-    ErrorCode, Id,
+    AgentPattern, ErrorCode, Id,
     api::{
         Reason,
         identity::OpenSession,
@@ -17,12 +17,12 @@ use tokio::sync::watch;
 use crate::{
     attempt::{self, Ended},
     audit::Audit,
-    config::{Agents, RunnerConfig},
+    config::RunnerConfig,
     credentials::{self, ValueSource},
     error::{Error, Result},
     isolation::{self, Isolation},
     orphans::Records,
-    package::{self, PackageSource},
+    package::{GitSource, PackageSource},
     spend::{Spend, SpendFile},
 };
 
@@ -44,7 +44,7 @@ pub struct Parts {
 impl Parts {
     pub fn from_config(c: &RunnerConfig) -> Result<Self> {
         Ok(Self {
-            packages: package::from_config(&c.packages),
+            packages: Box::new(GitSource),
             isolation: isolation::from_config(&c.isolation, stafet_bin(c)?)?,
             sources: credentials::sources(&c.credentials),
             spend: Box::new(SpendFile),
@@ -172,7 +172,13 @@ impl Runner {
     /// of that agent, and saying so now beats an idle runner. An agent not
     /// applied yet is passed; the board checks again at every claim.
     async fn check_agents(&self) -> Result<()> {
-        for agent in self.cfg.agents.named() {
+        for agent in &self
+            .cfg
+            .agents
+            .iter()
+            .filter_map(AgentPattern::exact)
+            .collect::<Vec<_>>()
+        {
             let decl = match self.board.agents().get(agent).await {
                 Ok(a) => a,
                 Err(e) if e.code() == Some(ErrorCode::NotFound) => continue,
@@ -209,8 +215,7 @@ impl Runner {
             .entry("host".into())
             .or_insert_with(|| hostname().unwrap_or_else(|| "unknown".into()));
         let req = OpenSession {
-            agents: self.cfg.agents.named().to_vec(),
-            all_agents: self.cfg.agents == Agents::All,
+            agents: self.cfg.agents.clone(),
             slots: self.cfg.slots,
             labels,
             credentials: credentials::stated(&self.cfg),
@@ -272,7 +277,6 @@ impl Runner {
                 break;
             };
             let req = ClaimRequest {
-                agents: self.cfg.agents.named().to_vec(),
                 session: Some(session),
                 wait: Some(self.cfg.timing.claim_wait),
                 ..Default::default()

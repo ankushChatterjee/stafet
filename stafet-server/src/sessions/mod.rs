@@ -14,7 +14,8 @@ use stafet_core::SESSION_TIMEOUT_SECS;
 use stafet_kernel::{BoxFuture, Ctx, Feature, Migration, Result, Sweep};
 
 pub use store::{
-    Seen, capacities, end_account, ended, fillers, get as get_session, open, see, touch,
+    Seen, Stated, capacities, end_account, ended, fillers, get as get_session, open, see, select,
+    touch,
 };
 
 pub struct Sessions;
@@ -57,6 +58,13 @@ create index sessions_unseen on sessions (seen_at) where ended_at is null;
         // `agents` is empty on these: the last release sees a session that
         // runs nothing.
         sql: "alter table sessions add column all_agents boolean not null default false;",
+    },
+    Migration {
+        number: 5,
+        name: "sessions that choose agents by pattern",
+        // `agents` keeps the names alone. `all_agents` is unused from here.
+        sql: "alter table sessions add column patterns text[] not null default '{}';
+              update sessions set patterns = '{agent:*}' where all_agents;",
     },
 ];
 

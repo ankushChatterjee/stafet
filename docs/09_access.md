@@ -118,12 +118,34 @@ author and holder decide who may close, block or reply on it, and a file's
 uploader may read it. None of them reads `manage` for an agent any more
 than another route does.
 
-**Prefixes only.** Where a path or a name is matched, it is a whole-segment
-prefix (`web` covers `web/x`, never `web-eu`) or the explicit `channel:*`.
-No glob, no `*` inside a path. Three other matches exist and are not about
-Stafet paths: a trust rule's `subject` (an external token's subject; ends
+**Rights go by prefix only.** Where a right is given, a path or a name covers
+itself and what is under it, by whole segments (`web` covers `web/x`, never
+`web-eu`), or is the explicit `channel:*`. Three other matches exist and are
+not about Stafet paths: a trust rule's `subject` (an external token's subject; ends
 in `*` at a `:` or `/`, [08](08_identity.md)), a want's label value
 ([06](06_handoff.md)), and the host of a runner credential ([07](07_secrets.md)).
+
+### Patterns
+
+**A pattern chooses; it never gives a right.** Where someone picks some of what
+is already theirs by name, there is one rule for it (`stafet-proto/src/pattern.rs`,
+property-tested). A name is parts between `/`, and a part may be `*`: exactly
+one part in the middle, everything below at the end.
+
+| Pattern | Is | Is not |
+| --- | --- | --- |
+| `agent:web/fixer` | that agent | |
+| `agent:web/*` | `agent:web/fixer`, `agent:web/eu/fixer` | `agent:web`, `agent:web-eu/fixer` |
+| `agent:*/reviewer` | `agent:web/reviewer` | `agent:web/eu/reviewer` |
+| `agent:*` | every agent | `agent:open`, which is none |
+
+Part of a name (`web-*`) is refused. It is used for the agents a runner serves
+and the credentials it holds for them: always the account's own agents that
+match at each moment.
+
+Grants, `--share` of a credential and policies take no pattern. Anyone may
+register a free name, so a pattern there would hand the right to whoever takes
+a name that matches it; a team says the same thing with a list its owner keeps.
 
 ### POST /can
 

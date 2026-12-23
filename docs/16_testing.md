@@ -740,3 +740,30 @@ it in the default place, under the user's home. The last two have tests in
 
 Not shown: a real coding agent, a real API or credential, repos behind a login, a slow or lossy network,
 a cut between the computers, hours of running, or more than one server copy.
+
+## Agents by pattern, a repo as a shared resource
+
+Hypothesis: runners set up once by a pattern of agents, before any agent,
+channel, repo or credential exists, all work on one private repo after a single
+`stafet credentials set` and a channel that says where the repo is; a runner whose
+pattern does not match an agent never runs it. On one Mac: a server with its
+store, a git server over TLS (`git http-backend`) that answers 401 without the
+credential, and 20 sandboxed runner processes with 2 slots each, 10 for
+`agent:web/*` and 10 for `agent:*`. Then the credential (a fake value), the channel and
+two scripted agents were made, with 30 tasks each: clone, commit, push a branch
+named for the task. One counted run:
+
+| Agent | Done | By `agent:web/*` runners | By `agent:*` runners |
+| --- | --- | --- | --- |
+| `agent:web/dev` | 30 of 30 | 18 | 12 |
+| `agent:ops/dev` | 30 of 30 | 0 | 30 |
+
+All 60 at the first attempt in 11.9 s; the repo then had 60 new branches, one per
+task; no runner warning, and the value was in no file of the server, the
+runners or the attempts. The runners were told where the stand-in for `github.com`
+was (`proxy.resolve`); with the real one nothing is set. `tests/git.rs` holds
+clone and push of 3 MB each way, the three forms of URL and the path limit.
+
+Not shown: the real GitHub or another host, large repos, LFS or submodules. The
+two-computer runs above cloned by a runner setting that is gone since, and were not
+repeated.

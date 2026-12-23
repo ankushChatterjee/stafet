@@ -38,7 +38,7 @@ never asks the board for the agent again, so a version applied while the attempt
 ## One slot
 
 ```
-claim (long-poll) → fetch the package → workspace → credentials and proxy
+claim (long-poll) → fetch the pinned package → empty folder → credentials and proxy
   → start the command → renew while it lives and makes progress
   → check → settle → flush the audit, remove the workspace
 ```
@@ -49,28 +49,30 @@ claiming for the runner's `agents` with `claim_wait` seconds of long-poll.
 
 | Trait | Job | Comes with |
 | --- | --- | --- |
-| `PackageSource` | the agent's folder at its pin | `dir`, `git` (checked against commit and SHA-256) |
-| `Workspace` | where it works | `none` (an empty folder), `worktree`, `dir` |
+| `PackageSource` | the agent's folder at its pin | git by the pin's URL, checked against its commit and SHA-256 |
 | `Isolation` | what it can reach on the machine | `none`, `sandbox` (Seatbelt on macOS, bubblewrap on Linux), `container` (Docker or Podman) |
 | `ValueSource` | where a credential's value comes from | `env`, `file`, `command` (so Vault is `vault kv get …`) |
 | `Spend` | what the attempt has spent, sent with each renewal | `SpendFile`: a number in `$HOME/.stafet-spend` |
 
-`git` fetches the one commit into `packages/<sha256>` under the work folder,
-checks that `HEAD` is that commit and that the tree hash matches, and only
-then moves it into place. `dir` looks in configured folders and checks the
-hash only. `worktree` is `git worktree add --detach` from a repo named in the
-config; it is removed after the attempt. With `git_base`, any other repo is
-cloned from there with the machine's own git login, so a new repo needs
-nothing done on any machine. The runner keeps a bare mirror in its state
-folder and fetches it before each attempt; the attempt gets a clone of its own
-whose `origin` is the real one. A repo is a plain `owner/name`, so an agent's
-declaration cannot point git anywhere but under the base.
+**An attempt starts in a new empty folder**, removed when it ends. There is no
+setting for where its work comes from. A repo is a shared resource like any
+other: the channel's description or the task says where it is, a credential in
+the store opens it, and the agent runs `git clone`
+([07](07_secrets.md#git)). So a new repo needs nothing done on any machine, and
+neither would anything that is not git. The cost is that each attempt clones
+over the network; `--depth 1` keeps it small.
 
-**A git host that is away costs no attempt.** Like the credential store, it
+A pinned agent's own folder (`stafet agent apply --pin`) is the one thing the
+runner fetches: the one commit, from the URL in the pin with the machine's own
+git login, into `packages/<sha256>` under the work folder. It checks that `HEAD`
+is that commit and that the tree hash matches before moving it into place.
+
+**A git host that is away costs a pinned agent no attempt.** Like the credential store, it
 is waited for, for a minute; then the task is given back uncounted, and is
 claimed again. Which failures mean "away" is read from git's own words
 (`error.rs`): no connection, no such host, a 429 or a 50x. Any other, such as a repo that does
-not exist, fails the attempt.
+not exist, fails the attempt. For an agent's own `git clone` it is the command
+that decides: `git clone … || exit 75` gives the task back uncounted.
 
 Each credential is read by the runner when an attempt starts, from its
 `source` in the runner's config or, for a name that is not there, from the
@@ -138,7 +140,7 @@ for an exposed one, or "not given to you"):
 
 ```
 --- credentials this channel's tasks need
-| GITHUB_TOKEN: read access to acme's repositories on GitHub (send plain HTTP to $STAFET_PROXY_GITHUB_TOKEN/HOST/PATH and the proxy adds it)
+| GITHUB_TOKEN: read access to acme's repositories on GitHub (git uses it by itself; for anything else, send plain HTTP to $STAFET_PROXY_GITHUB_TOKEN/HOST/PATH and the proxy adds it)
 ```
 
 The thread: each message has a header line that says whose it is and whether it is
@@ -252,18 +254,16 @@ real Docker, where there is one with the image.
 `runner.yaml` is read strictly: an unknown field is an error.
 
 ```yaml
-agents: [agent:web/fixer]           # each owned by the account it runs as; or `all` it owns
+agents: ["agent:web/*"]             # names or patterns, of the account's own
 labels: { zone: eu }                # shown on its session; `host` is added
 state_dir: /var/lib/stafet-runner   # its records; the agent never sees it
 work_dir: /var/tmp/stafet-work
 slots: 2
 isolation: { kind: sandbox, network: board }
-packages: { dirs: { acme/web: /home/ada/src/web }, git_base: "https://github.com/" }
-workspaces: { repos: { acme/web: /home/ada/src/web } }   # `repos` for `worktree`; `git_base: https://github.com/` for any other repo; `dir: PATH` for a `dir` workspace
 credentials:                        # only what must stay on this machine
   GITHUB_TOKEN:
     source: { command: [vault, kv, get, -field=token, kv/github] }
-    agents: [agent:web/fixer]       # omitted: all of this runner's
+    agents: [agent:web/fixer]       # names or patterns; omitted: all of this runner's
     hosts: [api.github.com]
     methods: [GET]
     paths: [/repos/acme]
@@ -275,11 +275,13 @@ harnesses: { my-agent: [my-agent, --acp] }
 # stafet_bin: /usr/local/bin/stafet   # what `harness:` runs; this binary by default
 ```
 
-**`agents: all`** (`stafet runner init NAME --all-agents`) serves every agent the
-account owns, and each one it registers later, so a new kind of worker needs
-nothing done on any machine. Whoever may apply an agent for that account can
-then run its command on every such machine: isolate them. A credential held in
-`runner.yaml` must then name its `agents`; those in the store need nothing.
+**`agents` with a pattern** (`stafet runner init NAME --agent 'agent:web/*'`)
+serves the agents of the account that match, and each one it registers later, so
+a new kind of worker needs nothing done on any machine. Give machines different
+patterns to split a fleet: `agent:gpu/*` here, `agent:web/*` there. Whoever
+may apply a matching agent for that account can then run its command on those
+machines: isolate them. In a shell, quote it: a bare `*` is
+the shell's.
 
 `credentials` is explained in [07](07_secrets.md); `slots` is how many tasks
 it holds at once. `harnesses` adds to the table `stafet acp` knows, by name; one named like a

@@ -194,18 +194,21 @@ async fn the_route_says_whether_each_candidate_is_busy_and_its_capacity() {
 
 /// A machine set up once serves what its account registers afterwards.
 #[tokio::test]
-async fn a_session_for_all_agents_takes_work_for_one_registered_while_it_waits() {
+async fn a_session_by_pattern_takes_work_for_one_registered_while_it_waits() {
     let s = server(300).await;
     let ada = poster(&s, "user:ada", "web").await;
     let open = |b: Value| {
         let ada = &ada;
         async move { ada.post("/sessions", &b).await }
     };
-    let both = json!({"agents": ["agent:late"], "all_agents": true, "slots": 2});
-    assert_eq!(open(both).await.status, 400, "a list or all, not both");
-    let r = open(json!({"all_agents": true, "slots": 2})).await;
+    for bad in [json!([]), json!(["agent:web*"]), json!(["user:*"])] {
+        assert_eq!(open(json!({"agents": bad, "slots": 2})).await.status, 400);
+    }
+    pool_agent(&s, "fixed", json!({})).await;
+    let r = open(json!({"agents": ["agent:fixed", "agent:pool/*"], "slots": 2})).await;
     assert_eq!(r.status, 201, "{:?}", r.body);
-    assert_eq!(r.body["agents"], json!([]));
+    assert_eq!(r.body["agents"], json!(["agent:fixed"]));
+    assert_eq!(r.body["patterns"], json!(["agent:pool/*"]));
     let sid = r.body["id"].as_str().unwrap().to_owned();
 
     let waiting = tokio::spawn({
@@ -214,22 +217,31 @@ async fn a_session_for_all_agents_takes_work_for_one_registered_while_it_waits()
         async move { ada.post("/tasks/claim", &b).await }
     });
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    pool_agent(&s, "late", json!({})).await;
-    assert_eq!(facts(&ada, "agent:late").await, (2, 0, true));
-    let task = create(&ada, "web", "agent:late").await;
+    pool_agent(&s, "pool/late", json!({})).await;
+    assert_eq!(facts(&ada, "agent:pool/late").await, (2, 0, true));
+    let task = create(&ada, "web", "agent:pool/late").await;
     let got = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
         .await
         .expect("the waiting claim takes it")
         .unwrap();
-    assert_eq!(got.body["agent"]["name"], "agent:late", "{:?}", got.body);
+    assert_eq!(
+        got.body["agent"]["name"], "agent:pool/late",
+        "{:?}",
+        got.body
+    );
     assert_eq!(got.body["task"]["id"], json!(task));
 
-    // Another account's agent is no part of it.
+    // Ada's own, outside the pattern.
+    pool_agent(&s, "other", json!({})).await;
+    assert_eq!(facts(&ada, "agent:other").await, (0, 0, false));
+    create(&ada, "web", "agent:other").await;
+
+    // Another account's agent is no part of it, whatever its name.
     let theirs =
         json!({"owner": "user:bo", "card": {"description": "x"}, "takes_from": ["user:ada"]});
-    agent_with(&s, "theirs", theirs).await;
-    assert_eq!(facts(&ada, "agent:theirs").await, (0, 0, false));
-    create(&ada, "web", "agent:theirs").await;
+    agent_with(&s, "pool/theirs", theirs).await;
+    assert_eq!(facts(&ada, "agent:pool/theirs").await, (0, 0, false));
+    create(&ada, "web", "agent:pool/theirs").await;
     let none = ada.post("/tasks/claim", &json!({"session": sid})).await;
     assert_eq!(none.status, 200, "{:?}", none.body);
     assert!(none.body["task"].is_null(), "{:?}", none.body);

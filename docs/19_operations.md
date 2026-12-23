@@ -141,7 +141,7 @@ stafet api-key new svc:lead --name fleet --ttl 90d --out fleet.key
 On each machine, with `STAFET_URL` and `STAFET_TOKEN` (the key) set:
 
 ```bash
-stafet runner init box --all-agents --slots 4 --isolation sandbox --git-base https://github.com/
+stafet runner init box --agent 'agent:*' --slots 4 --isolation sandbox
 ```
 ```bash
 stafet runner start box

@@ -11,8 +11,6 @@ pub enum Error {
     Config(String),
     #[error("package: {0}")]
     Package(String),
-    #[error("workspace: {0}")]
-    Workspace(String),
     #[error("isolation: {0}")]
     Isolation(String),
     #[error("credential {name}: {why}")]
@@ -126,7 +124,7 @@ mod tests {
         let away = || Error::Away("git".into());
         assert!(matches!(run(5000, 2, away).await, (Ok(()), 3)));
         assert!(matches!(run(0, 9, away).await, (Err(Error::Away(_)), 1)));
-        let wrong = || Error::Workspace("no such repo".into());
+        let wrong = || Error::Package("no such repo".into());
         assert!(matches!(run(5000, 1, wrong).await, (Err(_), 1)));
     }
 }

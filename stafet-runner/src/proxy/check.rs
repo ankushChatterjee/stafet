@@ -6,7 +6,7 @@
 
 use hyper::{HeaderMap, Method, Uri, header};
 use stafet_proto::{
-    Principal,
+    AgentPattern, Principal,
     credentials::{Limits, Request, may_use},
 };
 
@@ -25,7 +25,7 @@ pub struct Route<'a> {
     pub password: &'a str,
     pub limits: &'a Limits,
     /// The agents it serves; `None`: every agent of the runner.
-    pub agents: Option<&'a [Principal]>,
+    pub agents: Option<&'a [AgentPattern]>,
 }
 
 /// Checks the request line and headers, and answers where it goes or why

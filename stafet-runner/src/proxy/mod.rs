@@ -17,6 +17,7 @@ use std::{
     time::Instant,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures::StreamExt;
 use http_body_util::{BodyExt, StreamBody, combinators::BoxBody};
@@ -28,7 +29,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use stafet_proto::{
-    Id, Principal,
+    AgentPattern, Id, Principal,
     api::{Redacted, credentials::ReportedUse},
     credentials::Limits,
 };
@@ -43,7 +44,7 @@ pub struct Kept {
     pub value: Redacted,
     pub limits: Limits,
     /// The agents it serves; `None`: every agent of the runner.
-    pub agents: Option<Vec<Principal>>,
+    pub agents: Option<Vec<AgentPattern>>,
     /// The header the value goes in, and what comes before it there.
     pub header: HeaderName,
     pub prefix: String,
@@ -218,20 +219,71 @@ impl Proxy {
         Ok(Self { addr, shared, task })
     }
 
-    /// `STAFET_PROXY_<NAME>` and its address, for each secret.
+    /// `STAFET_PROXY_<NAME>` and its address, for each secret; then what
+    /// makes git use them by itself.
     pub fn env(&self) -> Vec<(String, String)> {
-        self.shared
-            .secrets
+        let at = |s: &Secret| format!("http://{}/{}", self.addr, s.password);
+        let secrets = &self.shared.secrets;
+        let mut env: Vec<_> = secrets
             .iter()
-            .map(|s| {
-                (
-                    env_name(&s.kept.name),
-                    format!("http://{}/{}", self.addr, s.password),
-                )
-            })
-            .collect()
+            .map(|s| (env_name(&s.kept.name), at(s)))
+            .collect();
+        let git: Vec<_> = secrets
+            .iter()
+            .flat_map(|s| git_urls(&at(s), &s.kept.limits))
+            .collect();
+        if !git.is_empty() {
+            env.push(("GIT_CONFIG_COUNT".into(), git.len().to_string()));
+        }
+        for (i, (proxied, url)) in git.into_iter().enumerate() {
+            env.push((
+                format!("GIT_CONFIG_KEY_{i}"),
+                format!("url.{proxied}.insteadOf"),
+            ));
+            env.push((format!("GIT_CONFIG_VALUE_{i}"), url));
+        }
+        env
     }
 }
+
+/// What git is to read as the proxy's address, so `git clone` of a repo's
+/// usual URL goes through it and its remote stays that URL. A credential
+/// limited to paths takes only those, so two for one host both work. A
+/// wildcard host has no one address to write.
+fn git_urls(proxy: &str, l: &Limits) -> Vec<(String, String)> {
+    let all = [String::from("/")];
+    let paths = if l.paths.is_empty() {
+        &all[..]
+    } else {
+        &l.paths
+    };
+    let mut out = vec![];
+    for h in l.hosts.iter().filter(|h| !h.contains('*')) {
+        for p in paths {
+            let bare = p.strip_prefix('/').unwrap_or(p);
+            for url in [
+                format!("https://{h}/{bare}"),
+                format!("ssh://git@{h}/{bare}"),
+                format!("git@{h}:{bare}"),
+            ] {
+                out.push((format!("{proxy}/{h}/{bare}"), url));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a request is git's own protocol over HTTP.
+fn is_git(t: &Target) -> bool {
+    let query = t.query.as_deref().unwrap_or_default();
+    t.path.ends_with("/git-upload-pack")
+        || t.path.ends_with("/git-receive-pack")
+        || (t.path.ends_with("/info/refs") && query.starts_with("service=git-"))
+}
+
+/// The user git hosts expect beside a token as the password. GitHub names
+/// it; others take any.
+const GIT_USER: &str = "x-access-token";
 
 /// `STAFET_PROXY_` and the name, upper case, other characters as `_`.
 pub fn env_name(secret: &str) -> String {
@@ -342,11 +394,14 @@ async fn forward(
     // The credential is the proxy's to set; one the agent sent is dropped.
     headers.remove(header::AUTHORIZATION);
     headers.remove(&secret.kept.header);
-    let mut cred = match HeaderValue::from_str(&format!(
-        "{}{}",
-        secret.kept.prefix,
-        secret.kept.value.expose()
-    )) {
+    let value = secret.kept.value.expose();
+    let text = if is_git(t) {
+        // Git hosts take a token as a password, and not as a bearer.
+        format!("Basic {}", STANDARD.encode(format!("{GIT_USER}:{value}")))
+    } else {
+        format!("{}{value}", secret.kept.prefix)
+    };
+    let mut cred = match HeaderValue::from_str(&text) {
         Ok(v) => v,
         Err(_) => return refuse(StatusCode::BAD_GATEWAY, "the secret is not a header value"),
     };

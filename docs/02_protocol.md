@@ -57,7 +57,7 @@ replaced against this page and the conformance suite. Types are in
 // Agent
 { "name": "agent:web/web-fixer", "owner": "user:ada", "card": { "description", "skills": [] },
   "takes_from": [], "limits": { "concurrent"?, "attempt"?, "budget_usd"? },
-  "run": { "command" | "harness", "model", "instructions", "tools", "workspace", "secrets" (credential names), "runs_on" (unused: `pool` is refused), "permissions"? } | null,
+  "run": { "command" | "harness", "model", "instructions", "tools", "secrets" (credential names), "permissions"? } | null,
   "source": { "repo", "commit", "path", "sha256" } | null, "version", "digest": "sha256:…",
   "online", "claimed", "capacity", "updated_at" }
 // `limits.concurrent` is an optional cap below the slots of the sessions that run the agent;
@@ -138,7 +138,7 @@ of the claim, current epoch, lease not run out. Otherwise 409 `stale_claim`. The
 | `POST /invites` `{principal, ttl}` | admin; manage on the agent; manage on the `svc:` | A single-use join token |
 | `POST /api-keys` `{principal, ttl, name}`, `GET /api-keys?principal=`, `DELETE /{id}` | manage on the principal | Shown once |
 | `PUT /service-accounts/{name}` `{managers: []}`, `GET`, `DELETE`, `GET /service-accounts` | admin to make, change or remove; a manager or an admin to read | `svc:NAME`; its `managers` (users, teams) hold `manage` on it. A new name must be free ([09](09_access.md#names)). Removing ends its sessions, keys, tokens and trust rules |
-| `POST /sessions` `{agents or all_agents: true, slots, labels, credentials?, fetches?}`, `GET /sessions?account=&all=&ended=`, `GET /sessions/{id}`, `DELETE /sessions/{id}` | an account opens its own; it, its managers and admins list, read and end | Answers `{id: "ses_…", account, agents, slots, labels, started_at, seen_at, ended_at, ended, live}`. With `all_agents` the session runs whatever its account owns at each moment: `agents` in the answer is those now, and one registered during a claim's wait is claimed for in that wait. Ending revokes the attempt tokens that came through it `credentials` maps each agent to the credential names the runner holds for it (names only; keys must be among `agents`, at most 100 names each); `fetches` (default false) says it also takes credentials from the store. |
+| `POST /sessions` `{agents, slots, labels, credentials?, fetches?}`, `GET /sessions?account=&all=&ended=`, `GET /sessions/{id}`, `DELETE /sessions/{id}` | an account opens its own; it, its managers and admins list, read and end | `agents` holds 1 to 100 names or [patterns](09_access.md#patterns) (`agent:web/*`). Answers `{id: "ses_…", account, agents, patterns?, slots, labels, started_at, seen_at, ended_at, ended, live}`. A pattern means those of its account's own agents that match at each moment: `agents` in the answer is all it runs now, `patterns` what it was opened with, and one registered during a claim's wait is claimed for in that wait. Ending revokes the attempt tokens that came through it. `credentials` maps an agent or a pattern to the credential names the runner holds for it (names only; each key must overlap `agents`, at most 100 names each; an agent has the names of every key that matches it); `fetches` (default false) says it also takes credentials from the store. |
 | **Credentials** | | |
 | `GET /credentials` | an account: what it keeps, what the service accounts it manages keep, and what its agents may use; an admin, all | `{credentials: [{name, owner, shared_with, limits, expose, used_by, updated_at}]}`; `used_by` names the caller's agents that get this one. Never a value |
 | `PUT /credentials/{name}?owner=` `{shared_with?, limits?, expose?}` | an account, for itself or a `svc:` it manages | What is left out stays as it was. Answers a pass `{credential, id, url, pass}` to write the value at the store, for 60 seconds. 404 on a server with no store, as for passes |
@@ -167,7 +167,7 @@ ended session answers 409 `session_ended`.
 
 ## The run contract
 
-The command starts in the workspace with `STAFET_URL`, `STAFET_TOKEN` (the
+The command starts in a new empty folder with `STAFET_URL`, `STAFET_TOKEN` (the
 attempt token), `STAFET_TASK`, `STAFET_AGENT`, and `STAFET_PROXY_<NAME>` or the value itself
 per credential, and `STAFET_PACKAGE`, the agent's package folder, when it has a
 `source`. The task's thread, with each message marked as instructions or

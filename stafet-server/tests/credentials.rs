@@ -141,6 +141,48 @@ async fn a_session_states_names_only_for_its_own_agents() {
     }
 }
 
+/// A version that needs less makes a waiting task claimable: the claim
+/// that waits looks again at once.
+#[tokio::test]
+async fn an_agent_declared_anew_wakes_a_waiting_claim() {
+    let (s, ada) = setup().await;
+    worker(&s, "w", json!(["GH", "NPM"])).await;
+    create(&ada, "web", "agent:w").await;
+    let sid = session_with(&ada, "agent:w", &["GH"]).await;
+    let waiting = tokio::spawn({
+        let ada = ada.clone();
+        let b = json!({"session": sid, "wait": 20});
+        async move { ada.post("/tasks/claim", &b).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    worker(&s, "w", json!(["GH"])).await;
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("the waiting claim takes it")
+        .unwrap();
+    assert_eq!(got.body["agent"]["name"], "agent:w", "{:?}", got.body);
+}
+
+/// What is stated for a pattern holds for each agent it matches, and adds
+/// to what is stated for the agent itself.
+#[tokio::test]
+async fn names_may_be_stated_by_pattern() {
+    let (s, ada) = setup().await;
+    worker(&s, "web/w", json!(["GH", "NPM"])).await;
+    create(&ada, "web", "agent:web/w").await;
+    let open = async |held: Value| {
+        let b = json!({"agents": ["agent:*"], "slots": 1, "credentials": held});
+        let r = ada.post("/sessions", &b).await;
+        assert_eq!(r.status, 201, "{:?}", r.body);
+        r.body["id"].as_str().unwrap().to_owned()
+    };
+    let elsewhere = open(json!({"agent:ops/*": ["GH", "NPM"], "agent:web/w": ["GH"]})).await;
+    let both = open(json!({"agent:web/*": ["NPM"], "agent:web/w": ["GH"]})).await;
+    assert!(take(&ada, &elsewhere, "agent:web/w").await["task"].is_null());
+    let got = take(&ada, &both, "agent:web/w").await;
+    assert_eq!(got["task"]["state"], "claimed", "{got:?}");
+}
+
 /// A session claims for an agent only if it states every name in the
 /// declaration of the version being claimed.
 #[tokio::test]

@@ -177,6 +177,8 @@ async fn only_the_owner_account_or_its_manager_changes_an_agent() {
         json!({"owner": "user:admin", "card": {"description": "x"}, "takes_from": ["runner:mbp"]}),
         json!({"owner": "user:admin", "card": {"description": "x"},
                "run": {"command": ["a"], "runs_on": {"pool": "gpu"}}}),
+        json!({"owner": "user:admin", "card": {"description": "x"},
+               "run": {"command": ["a"], "workspace": "worktree"}}),
     ] {
         assert_eq!(admin.put("/agents/other", &bad).await.status, 400, "{bad}");
     }

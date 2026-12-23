@@ -107,7 +107,7 @@ pub fn channel_note(channel: &ClaimedChannel, held: &[Held]) -> String {
             let how = match held.iter().find(|h| h.name == n.name) {
                 Some(h) if h.expose => format!("the environment variable {}", n.name),
                 Some(_) => format!(
-                    "send plain HTTP to ${}/HOST/PATH and the proxy adds it",
+                    "git uses it by itself; for anything else, send plain HTTP to ${}/HOST/PATH and the proxy adds it",
                     crate::proxy::env_name(&n.name)
                 ),
                 None => "not given to you".into(),

@@ -158,13 +158,18 @@ async fn lease_expiry(w: World) -> Check {
         ErrorCode::StaleClaim,
         "a renewal after the lease ran out",
     )?;
-    let ev = expired(&w, &t.channel, t.id).await?;
-    ensure(
-        ev.iter()
-            .any(|e| e["clock"] == "lease" && e["ended"] == "expired"),
+    eventually(
         "a task.expired with clock lease and the claim ended expired",
-        ev,
+        SLACK,
+        || async {
+            let ev = expired(&w, &t.channel, t.id).await?;
+            Ok(ev
+                .into_iter()
+                .find(|e| e["clock"] == "lease" && e["ended"] == "expired"))
+        },
     )
+    .await?;
+    Ok(())
 }
 
 async fn renew_keeps_it(w: World) -> Check {

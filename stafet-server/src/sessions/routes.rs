@@ -57,17 +57,11 @@ pub(super) async fn open(
         ));
     }
     let b = &w.body;
-    if b.all_agents {
-        if !b.agents.is_empty() {
-            return Err(Error::invalid("give agents, or all_agents, not both"));
-        }
-    } else if b.agents.is_empty()
-        || b.agents.len() > MAX_AGENTS
-        || b.agents.iter().any(|a| !a.is_named_agent())
-    {
+    if b.agents.is_empty() || b.agents.len() > MAX_AGENTS {
         return Err(Error::invalid(format!(
-            "a session runs 1 to {MAX_AGENTS} named agents"
-        )));
+            "a session names 1 to {MAX_AGENTS} agents or patterns"
+        ))
+        .with_hint("agent:web/fixer, agent:web/*, or agent:* for all the account owns"));
     }
     if !(1..=MAX_SLOTS).contains(&b.slots) {
         return Err(Error::invalid(format!("slots is 1 to {MAX_SLOTS}")));
@@ -79,7 +73,7 @@ pub(super) async fn open(
         )));
     }
     for (agent, names) in &b.credentials {
-        if !b.all_agents && !b.agents.contains(agent) {
+        if !b.agents.iter().any(|a| a.overlaps(agent)) {
             return Err(Error::invalid(format!(
                 "credentials are stated for {agent}, which is not one of the session's agents"
             )));

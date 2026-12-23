@@ -87,7 +87,8 @@ First see whether machines are already waiting for work:
 stafet session list
 ```
 
-If a live one says `all N agents`, it runs any worker you own, in any channel.
+A live one that shows `agent:*` runs any worker you own, in any channel; one
+that shows `agent:shop/*` runs those whose name starts with `agent:shop/`.
 Then you only `apply` the worker (below) and post. **No joining, no grants and
 no runner to start.** If there is none, start one yourself, also below.
 
@@ -99,13 +100,13 @@ card: { description: Writes and tests code. }
 limits: { attempt: 45m }
 run:
   harness: opencode        # or command: [prog, arg]
-  workspace: { mode: worktree, repo: acme/shop }
   permissions: { edit: allow, execute: allow, default: ask }
 ```
 
-Only `name`, `card` and one of `harness` and `command` are needed. A worker that
-is a program and uses no repository is as short as this. It starts in an empty
-folder, so give its path in full:
+Only `name`, `card` and one of `harness` and `command` are needed. Every task
+starts in a new empty folder: say in the channel's description which repository to
+clone, and see below for a private one. A worker that is a program is as short as
+this; give its path in full:
 
 ```yaml
 name: agent:shop/worker
@@ -120,15 +121,14 @@ stafet agent apply worker
 Only if no fleet is running:
 
 ```bash
-stafet runner init box --all-agents --slots 3 --isolation sandbox --git-base https://github.com/
+stafet runner init box --agent 'agent:*' --slots 3 --isolation sandbox
 stafet runner start box
 ```
 
 - `runner start` keeps running. Start it in the background, on a machine that
   stays up as long as the work does. It serves every worker you
-  apply later too, so never start one per swarm. `--git-base` is where it
-  clones a worker's `repo` from, with that machine's git login. On Linux,
-  `--isolation sandbox` needs the `bubblewrap` package.
+  apply later too, so never start one per swarm. Keep the quotes around
+  `agent:*`. On Linux, `--isolation sandbox` needs the `bubblewrap` package.
 - **Start it before you post.** A task for a named worker goes back to you
   (`returned`) if nobody starts it within 2 minutes. `--start-deadline 30m` on
   the channel makes that longer.
@@ -163,8 +163,16 @@ post. Keep it for your workers, from a file you were given:
 stafet credentials set GITHUB_TOKEN --host api.github.com --from ./token
 ```
 
-and name it under `run.secrets` in `agent.yaml`. For other people's workers,
-say that it is needed: `stafet channel set swarms/shop --need GITHUB_TOKEN="read acme's repositories"`.
+and tell the channel, so that every worker there gets it and reads what it is for:
+
+```bash
+stafet channel set swarms/shop --need "GITHUB_TOKEN=read acme's repositories"
+```
+
+**If the work is in a git repository**, it is the same: `--host github.com` (repeat
+`--host` for the API too), and the address in the channel's `--description`. Workers
+then run plain `git clone https://github.com/acme/shop` and `git push`. The token
+is added on the way and they never see it.
 
 ## 5. Post the tasks
 
