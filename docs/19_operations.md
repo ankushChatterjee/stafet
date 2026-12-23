@@ -147,7 +147,7 @@ stafet runner init box --all-agents --slots 4 --isolation sandbox --git-base htt
 stafet runner start box
 ```
 
-That is all, for good: a new channel, a new kind of worker and a new
+On Linux the sandbox needs the `bubblewrap` package. That is all, for good: a new channel, a new kind of worker and a new
 repository each need nothing done on any machine. The account owns the workers
 and writes the tasks, so no policy or join is needed. A rolling set of machines
 can share one image with these two lines.

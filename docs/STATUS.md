@@ -21,14 +21,14 @@ tested. The identity and access rework (stages 1 to 5 below) is on the branch
 | 6 | Who may take a task (identity rework, stage 5): Cedar policies by channel path decide it at each offer, claim and renewal, and whether words are instructions or data; with none, an agent takes its own owner's tasks; `takes_from`, `stafet join` and a hook's `for` write policies; a renewal the policies refuse ends the claim (`refused`) ([20](20_policies.md), [06](06_handoff.md#the-gate-code), [04](04_tasks.md#claiming), [11](11_webhooks.md)) | built 2026-12-22; tested in `stafet-policy`, `stafet-core` (properties), `tests/gate.rs`, `tests/policies.rs`, `tests/can.rs` (`POST /can` in the AuthZEN shape, [09](09_access.md#post-can)) and the conformance suite |
 | 6 | Credential store: `stafet serve` runs OpenBao on its own database and master key, sets it up and keeps it running; a credential is set once with `stafet credentials set` and used by every isolated runner from its next attempt; names belong to accounts ([07](07_secrets.md#the-store)) | built 2026-12-22; tested in `tests/stored_credentials.rs`, `tests/vault.rs` (a real OpenBao) and `scripts/try-credentials.sh` on macOS |
 | 6 | An orchestrator outside the board: a coding agent with an account (`svc:`) makes its channel, gives access, registers and runs its workers, posts tasks and answers them, all with the CLI; a service account can be a channel's poster, and `stafet tail --wait` tells it what its workers did ([15](15_cli.md), [`skills/stafet-swarm`](../skills/stafet-swarm/SKILL.md)) | built 2026-12-22; tested in `tests/channels.rs` and `stafet-cli/tests/errors.rs`, and run whole twice: with scripts, and by a Claude Sonnet agent that had only the skill (scripted workers, one run) |
-| 6 | A fleet with no step per swarm: a runner serves every agent of its account (`agents: all`) and clones any repo from `git_base`; channels are closed when their work is over (`stafet channel close`); each ID has a request rate ([19](19_operations.md#rate-per-id)). With 100 runner processes set up first, every task of new swarms, a new kind of worker and a new repository was done with nothing run on or for any runner; 40 channels were made and closed in a minute (190 tasks done, 10 canceled by closing, no runner error) | done; one machine only |
+| 6 | A fleet with no step per swarm: a runner serves every agent of its account (`agents: all`) and clones any repo from `git_base`; channels are closed when their work is over (`stafet channel close`); each ID has a request rate ([19](19_operations.md#rate-per-id)). With 100 runner processes set up first, every task of new swarms, a new kind of worker and a new repository was done with nothing run on or for any runner; 40 channels were made and closed in a minute (190 tasks done, 10 canceled by closing, no runner error) | done; on two computers too ([16](16_testing.md#on-linux-and-across-two-computers)) |
 | 7 | SDKs, web view | done; [17](17_sdks.md), [18](18_web_view.md) |
 | 8 | Conformance (83 scenarios) and the run against Vercel's board (300 sequences) | done; [16](16_testing.md) |
 | 8 | Fault, load and secret-theft tests (`scripts/experiments.sh`) | done; [16](16_testing.md) |
 | 8 | Benchmark after the identity rework, against `main` the same day (E19): no measurable loss in completions up to 400 tasks a second, 24 to 32% fewer past saturation; 2 to 4 µs a policy weighed; a `forbid` ends claims within one renewal; faults F1 to F8 pass. Two causes of the extra cost are named, not fixed | done 2026-12-22, on a machine with other work on it; [`e19/README.md`](../research/stafet-experiments/e19/README.md), [16](16_testing.md) |
 | 9 | Independent review | done; 8 defects found and fixed, each with a test (`tests/review_*.rs`) |
-| 10 | Linux: the sandbox limits the network to the board and the proxy as on macOS, containers run as the runner's user, a server takes all the open files it may | tested on Ubuntu 26.04 (x86-64) with `tests/sandbox.rs` and `tests/container.rs`; the first run of every suite there passed 613 and failed 6, and the whole has not passed there since the fixes ([16](16_testing.md#on-linux)) |
-| 10 | Operations page, Dockerfile, compose, CI | the image builds and the compose file serves over TLS; its credential store with TLS is fixed but not seen working in Docker yet; the CI workflow has not run |
+| 10 | Linux: the sandbox limits the network to the board and the proxy as on macOS, containers run as the runner's user, a server takes all the open files it may, a git host that is away costs no attempt | done; every Rust suite, and swarms shared with a Mac, on Ubuntu 26.04 ([16](16_testing.md#on-linux-and-across-two-computers)) |
+| 10 | Operations page, Dockerfile, compose, CI | the image and the compose file run on Ubuntu, with TLS and the credential store; the CI workflow has not run |
 
 `scripts/demo.sh` works: a server, a runner, scripted agents, and the helper
 routing a task and filling a feed, with no model.
@@ -39,8 +39,7 @@ Nothing here blocks a trial with a few people and tens of agents.
 
 1. Try it with a real coding agent through `stafet acp` ([14](14_bridges.md)).
    Ask the owner first.
-2. Finish the Linux run: the whole suite after the fixes, the compose file's
-   store, and a swarm across two computers. Run the CI workflow once.
+2. Run the CI workflow once.
 3. Idle listeners cost Postgres reads: 5,000 waiting claims are 508
    transactions a second, where the goal was under 50 ([16](16_testing.md#load)).
    One read shared by a copy's streams removes part of it; claims that come
@@ -74,12 +73,12 @@ the scripted harness.
 - A real coding agent through `stafet acp`. Ask the owner before running one.
 - The CI workflow. A runner with container isolation against a real board.
 - The credential store with copies on separate machines, over days, behind a
-  TLS proxy, through an OpenBao upgrade, or with a runner on Linux; its effect
+  TLS proxy, or through an OpenBao upgrade; its effect
   on the log's delay.
 - Login against a real identity provider. One that drops the nonce in its
   device flow will be refused.
 - The S3 file store, and TLS to Postgres.
-- More than two copies, separate machines, full disks, and runs over a few
+- More than two copies, copies on separate machines, full disks, and runs over a few
   minutes.
 - ML-DSA and AES-GCM against NIST's vectors.
 

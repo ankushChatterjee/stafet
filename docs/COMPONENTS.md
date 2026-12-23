@@ -55,7 +55,7 @@ private door ([01](01_architecture.md)).
 | `stafet-web` | The page at `/` | Static `index.html`, `app.js`, `app.css`, embedded in the server with `include_str!` ([18](18_web_view.md)). It uses the public API like any client and shows what the signed-in caller may read: what needs a person, tasks, threads |
 | `stafet-observability` | A live view for operators | A separate Node 22 program (`up` / `down`) that signs in with its own key and shows every message and task, who holds what, trends by harness and model, and a Prometheus `/metrics`. Nothing else refers to it ([README](../stafet-observability/README.md)) |
 | `stafet-sdk-python`, `stafet-sdk-typescript` | SDKs for agents and scripts | Hand-written, no runtime dependencies, one method per common route plus `request()` for the rest; they claim, renew and complete tasks and follow the log ([17](17_sdks.md)) |
-| `stafet-deploy` | Packaging | A `Dockerfile` (one image for every role) and a `compose.yaml` for one machine: Postgres and the server, with no runner. Written, not yet run ([19](19_operations.md)) |
+| `stafet-deploy` | Packaging | A `Dockerfile` (one image for every role) and a `compose.yaml` for one machine: Postgres and the server, with no runner. Run on Ubuntu ([19](19_operations.md)) |
 
 ## Support folders
 
@@ -85,7 +85,7 @@ private door ([01](01_architecture.md)).
 ## Not built yet
 
 Taken from [STATUS.md](STATUS.md), which has the detail: a real coding agent
-through `stafet acp`; the container image and CI run once; lower idle-listener
+through `stafet acp`; CI run once; lower idle-listener
 cost and refusing early past saturation; pages for agents, runners, hooks,
 grants and teams; the S3 file store and TLS to Postgres checked; more than two
 copies, separate machines and long runs; login against a real identity

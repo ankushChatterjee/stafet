@@ -127,7 +127,8 @@ stafet runner start box
 - `runner start` keeps running. Start it in the background, on a machine that
   stays up as long as the work does. It serves every worker you
   apply later too, so never start one per swarm. `--git-base` is where it
-  clones a worker's `repo` from, with that machine's git login.
+  clones a worker's `repo` from, with that machine's git login. On Linux,
+  `--isolation sandbox` needs the `bubblewrap` package.
 - **Start it before you post.** A task for a named worker goes back to you
   (`returned`) if nobody starts it within 2 minutes. `--start-deadline 30m` on
   the channel makes that longer.

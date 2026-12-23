@@ -8,8 +8,8 @@ run, and were not changed after it.
 
 The machine for every number on this page: an Apple M2 laptop, 8 cores,
 8 GB of memory, macOS 26.1, with Postgres 17.0 on the same machine. The
-numbers are for this machine. Except [on Linux](#on-linux), nothing here ran on Linux or across a real
-network.
+numbers are for this machine. Only the
+[last section](#on-linux-and-across-two-computers) is about Linux and a real network.
 
 ## Conformance
 
@@ -663,28 +663,51 @@ because POST was not granted. Nothing is smuggled: the proxy frames what
 it sends, and `a_length_beside_chunked_smuggles_nothing` shows only one
 request reaches the upstream. docs/13 says so now.
 
-Not shown: Linux (bubblewrap) and containers; a model, which would try
+Not shown: Linux (bubblewrap; its sandbox tests are [below](#on-linux-and-across-two-computers)) and containers; a model, which would try
 things no script lists; side channels such as timing; a reflecting host
 that splits or encrypts the value.
 
-## On Linux
+## On Linux, and across two computers
 
-2026-12-23, Ubuntu 26.04, 12 cores, 14 GB; tests built in a `rust:1-bookworm`
-container and run on the machine, Postgres 17 in Docker. First run: 613
-passed, 6 failed.
+2026-12-23. Ubuntu 26.04, x86-64, 12 cores, 14 GB, a laptop; tests built in a
+`rust:1-bookworm` container and run on the machine, Postgres 17 in Docker.
+First run of every Rust suite: 613 passed, 6 failed. After the fixes: 623 passed, 0 failed.
 
 | Failure | Cause | Now |
 | --- | --- | --- |
-| `longpoll`, 3 in `claims` | 1,024 open files, Linux's default: the server refused connections and lost its database | the server raises its own limit; `longpoll` not yet rerun there |
+| `longpoll`, 3 in `claims` | 1,024 open files, Linux's default: the server refused connections and lost its database | the server raises its own limit |
 | `needs_race` | the scenario's first claims ran out while it made forty one by one | it claims them together |
 | `the_environment_is_built_up_not_passed_on` | the script that ran the tests lacked a variable cargo sets | the script |
+| `sender`, once | it read the log before it was settled | it waits |
+
+During an image build, on a nearly empty battery, `claims` failed once and once
+hung; it has passed in every run since without that load. Its burst of 100 tasks
+to 200 waiters of one agent takes 8 s there.
 
 Found by running it, not by a test: `runner init --isolation sandbox` wrote a
 config that no Linux runner accepted; the compose file's server could not read
 its master key; and with TLS in Docker it never started its credential store, taking
-Docker's forwarded port for another store.
+Docker's forwarded port for another store. `scripts/try-credentials.sh` passes there.
 
-Open: in a second run, during an image build on the same machine, `claims` failed
-once and once did not end (its burst of 100 tasks got no answer in 20 s). On
-macOS with a Postgres that waits for the disk (2.3 ms a flush), the burst took 2.9 s and all
-five passed.
+**Two computers.** Hypothesis: runners set up once on two computers share the
+work of channels, workers and repos made later, and a fault on one side loses
+nothing. The server ran from `stafet-deploy/compose.yaml` on the laptop, over TLS with a
+CA of its own; the orchestrator and half the runners were on the M2 Mac, over Wi-Fi.
+Every agent was a shell script in the sandbox, in a clone of a repo served from the
+laptop. Two slots a runner. One run each:
+
+| Run | Runners | Done | Took | On the Mac, on Ubuntu | Attempts |
+| --- | --- | --- | --- | --- | --- |
+| two swarms, one with a new worker kind and repo | 5 + 5 | 60 and 40 | 6.0 and 4.7 s | 47, 53 | 1 each |
+| the same | 50 + 50 | 60 and 40 | 5.6 and 3.9 s | 48, 52 | 1 each |
+| the git host away for 20 s | 20 + 20 | 60 of 60 | 31.2 s | 31, 29 | 1 each |
+| the server's container restarted | 20 + 20 | 40 of 40 | 6.4 s | 18, 22 | 1 each |
+| all Ubuntu runners killed with `kill -9`, 60 tasks running | 20 + 20 | 60 of 60 | 312 s | 60, 0 | 33 ran twice |
+
+- The kill waits for the lease, 300 s by default; `STAFET_LEASE_SECS` shortens
+  it. No sandboxed process outlived its runner.
+- Before the fix, a git host that was away blocked every task (160 of 160 in
+  two accidental runs): three attempts were gone within a second.
+
+Not shown: a real coding agent, repos behind a login, a slow or lossy network,
+a cut between the computers, hours of running, or more than one server copy.
