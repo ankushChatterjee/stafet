@@ -15,12 +15,7 @@ use stafet_client::{
     fake::{FakeBoard, Reply},
     proto::{
         ApiError, ErrorBody, ErrorCode,
-        api::{
-            Redacted,
-            credentials::{Pass, PutCredential},
-            log::PostMessage,
-            tasks::ClaimRequest,
-        },
+        api::{Redacted, credentials::Pass, log::PostMessage, tasks::ClaimRequest},
     },
 };
 
@@ -267,24 +262,36 @@ fn with_store(b: &FakeBoard) -> Pass {
     }
 }
 
+/// A secret goes to the store with the pass the board answers, which is
+/// waited for; the board gets a mark in its place.
 #[tokio::test]
-async fn setting_a_credential_waits_for_a_store_that_is_starting() {
+async fn sharing_a_secret_waits_for_a_store_that_is_starting() {
     let b = FakeBoard::start().await;
     let pass = with_store(&b);
-    b.on("PUT", "/credentials/GH", move |_| Reply::json(200, &pass));
+    let at = "/channels/web/resources";
+    let answer = json!({ "resources": {}, "from": {}, "passes": [pass] });
+    b.on("POST", at, move |_| Reply::json(200, &answer));
     let ok = Reply::json(200, &json!({}));
+    let stored = "/credentials/data/abc";
     b.on(
         "POST",
-        "/credentials/data/abc",
+        stored,
         flaky(2, Reply::raw(503, "text/plain", ""), ok),
     );
+    let secrets = [("GH".to_owned(), Redacted::new("fake-value"))].into();
+    let web = "web".parse().unwrap();
     let c = client(&b);
-    c.credentials()
-        .set(None, "GH", &PutCredential::default(), &Redacted::new("v"))
+    c.log()
+        .share(
+            &web,
+            &stafet_client::proto::resources::Patch::new(),
+            &secrets,
+        )
         .await
         .unwrap();
-    // A pass is good for a minute, so each try asks for its own.
-    assert_eq!(b.requests_to("PUT", "/credentials/GH").len(), 3);
+    let sent: serde_json::Value = b.requests_to("POST", at)[0].json();
+    assert_eq!(sent, json!({ "GH": { "secret": true } }));
+    assert_eq!(b.requests_to("POST", stored).len(), 3);
 }
 
 /// The board names a credential just before the store has its value. A

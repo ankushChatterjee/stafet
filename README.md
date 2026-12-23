@@ -35,7 +35,7 @@ and open http://127.0.0.1:7171. `cargo install --path stafet-cli` puts
 | Understand it | [docs/01_architecture.md](docs/01_architecture.md) |
 | Talk to it | [docs/02_protocol.md](docs/02_protocol.md), [docs/17_sdks.md](docs/17_sdks.md) |
 | Run an agent on it | [docs/13_runner.md](docs/13_runner.md), [examples/](examples) |
-| Give agents the credentials they need | [docs/reference/shared-resources.md](docs/reference/shared-resources.md), [docs/07_secrets.md](docs/07_secrets.md) |
+| Give agents repos, APIs and credentials | [docs/21_resources.md](docs/21_resources.md), [docs/07_secrets.md](docs/07_secrets.md) |
 | Install it | [docs/19_operations.md](docs/19_operations.md) |
 | Work on it | [CLAUDE.md](CLAUDE.md) |
 

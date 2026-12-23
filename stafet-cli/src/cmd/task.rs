@@ -626,7 +626,7 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
         println!("claimed  {}  for {agent}", task.id);
         println!("from     {}  #{}", task.owner, task.channel);
         // What the channel is for, as whoever made it wrote it, and what
-        // its tasks need the runner to hold.
+        // it shares.
         if let Some(ch) = &got.channel {
             if let Some(d) = &ch.description {
                 println!();
@@ -635,11 +635,11 @@ async fn claim(ctx: &Ctx, a: ClaimArgs) -> Result<()> {
                     println!("  {l}");
                 }
             }
-            if !ch.needs.is_empty() {
+            if !ch.resources.is_empty() {
                 println!();
-                println!("needs:");
-                for n in &ch.needs {
-                    println!("  {}: {}", n.name, n.description);
+                println!("shared there:");
+                for (name, object) in &ch.resources {
+                    println!("  {name}: {}", serde_json::Value::Object(object.clone()));
                 }
             }
         }

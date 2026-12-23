@@ -1,6 +1,6 @@
 //! Tasks: creating, listing, claiming, and every change to one.
 
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -220,14 +220,13 @@ pub struct ClaimResponse {
     pub words: Option<super::policies::Words>,
 }
 
-/// A claimed task's channel, as its settings apply: what it is for, and
-/// which credentials it needs (the runner holds them, by name).
+/// A claimed task's channel: what it is for, and what is shared in it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ClaimedChannel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub needs: Vec<crate::credentials::Need>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: crate::resources::Resources,
 }
 
 /// `POST /tasks/{id}/renew`.

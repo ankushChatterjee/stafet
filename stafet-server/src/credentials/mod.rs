@@ -3,15 +3,12 @@
 //! proxy was asked to make, by name. This feature keeps those reports and
 //! shows them to whoever manages the account (`docs/07_secrets.md`).
 
+mod passes;
 mod routes;
-mod stored;
 
-pub use stored::{release, usable, usable_by};
+pub(crate) use passes::{pass, store};
 
-use axum::{
-    Router,
-    routing::{get, post, put},
-};
+use axum::{Router, routing::post};
 use stafet_kernel::{Ctx, Feature, Migration};
 
 pub struct Credentials;
@@ -44,7 +41,8 @@ create index credential_uses_by_task on credential_uses (task, id desc);
     Migration {
         number: 2,
         name: "credentials kept in the store",
-        // What each is, never its value: that is in the store beside the board.
+        // `stored_credentials` is unused: a channel's resource carries a
+        // secret (`resources`).
         sql: "
 create table stored_credentials (
     -- Its place in the store, so a name made again finds nothing old there.
@@ -88,11 +86,6 @@ impl Feature for Credentials {
     fn routes(&self) -> Router<Ctx> {
         Router::new()
             .route("/credentials/uses", post(routes::report).get(routes::list))
-            .route("/credentials", get(stored::list))
-            .route("/credentials/passes", post(stored::passes))
-            .route(
-                "/credentials/{name}",
-                put(stored::put).delete(stored::delete),
-            )
+            .route("/credentials/passes", post(passes::passes))
     }
 }

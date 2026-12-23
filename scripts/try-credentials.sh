@@ -52,11 +52,10 @@ mkdir agent; cat > agent/agent.yaml <<'Y'
 name: agent:web/caller
 card: { description: Calls the API. }
 run:
-  command: [sh, -c, 'curl -sS "$STAFET_PROXY_GITHUB_TOKEN/api.github.com/user"']
-  secrets: [GITHUB_TOKEN]
+  command: [sh, -c, 'curl -sS "$STAFET_PROXY_GITHUB/api.github.com/user"']
 Y
 stafet agent apply agent
-echo fake-value-one | stafet credentials set GITHUB_TOKEN --host api.github.com
+echo fake-value-one | stafet resource set web github url=https://api.github.com secret=@-
 stafet runner init box --agent agent:web/caller --isolation sandbox >/dev/null
 printf 'proxy:\n  ca_files: [%s]\n  resolve: { api.github.com: "127.0.0.1:7299" }\n' "$W/ca.pem" >> "$STAFET_HOME/runners/box/runner.yaml"
 stafet runner start box >r.log 2>&1 & pids+=($!)
@@ -67,7 +66,7 @@ expect() {
   echo "ok  the agent's request carried $1"
 }
 expect value-one
-echo fake-value-two | stafet credentials set GITHUB_TOKEN
+echo fake-value-two | stafet resource set web github secret=@-
 expect value-two
 kill -9 "$(pgrep -P "${pids[1]}" bao)"
 echo "killed OpenBao; the next task waits for it"

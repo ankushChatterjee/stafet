@@ -169,7 +169,8 @@ impl Runner {
 
     /// Refuses to start for an agent whose declared credentials this config
     /// does not hold for it: the board would never give the session a task
-    /// of that agent, and saying so now beats an idle runner. An agent not
+    /// of that agent, and saying so now beats an idle runner. One that
+    /// fetches is only warned: a channel may share them. An agent not
     /// applied yet is passed; the board checks again at every claim.
     async fn check_agents(&self) -> Result<()> {
         for agent in &self
@@ -185,21 +186,16 @@ impl Runner {
                 Err(e) => return Err(e.into()),
             };
             let wanted = decl.run.map(|r| r.secrets).unwrap_or_default();
-            let mut missing = credentials::unfilled(&self.cfg.credentials, agent, &wanted);
+            let missing = credentials::unfilled(&self.cfg.credentials, agent, &wanted);
             if !missing.is_empty() && self.fetches() {
-                let stored = self.board.credentials().list().await?.credentials;
-                missing.retain(|m| {
-                    !stored
-                        .iter()
-                        .any(|c| c.name == *m && c.used_by.contains(agent))
-                });
-            }
-            if !missing.is_empty() {
+                tracing::warn!(%agent, missing = missing.join(", "),
+                    "takes only the tasks of channels that share these");
+            } else if !missing.is_empty() {
                 return Err(Error::config(format!(
-                    "{agent} needs the credentials {}, which neither runner.yaml nor the \
-                     board's store gives it (two shared ones of the same name count as none); add them with `stafet credentials set` (the \
-                     runner needs an `isolation` other than none to use those), or under \
-                     `credentials:`, or take it out of `agents:`",
+                    "{agent} needs the credentials {}, which runner.yaml does not hold for it; add \
+                     them under `credentials:`, share them in its channels with `stafet resource \
+                     set` (the runner needs an `isolation` other than none to use those), or take \
+                     it out of `agents:`",
                     missing.join(", ")
                 )));
             }

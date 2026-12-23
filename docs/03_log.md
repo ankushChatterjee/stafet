@@ -34,10 +34,10 @@ misses an event or sees one twice.
   only if none of the keys is there yet, all or nothing. That makes a label a
   claim: of many callers racing, exactly one wins, the rest get 409.
 - **Channel settings** (`person`, `start_deadline`, `posters`,
-  `description`, `wave1_max`, `needs`) are inherited: each field comes from the nearest
+  `description`, `wave1_max`) are inherited: each field comes from the nearest
   channel up the tree that sets it. `person` is a `user:`: no policy is asked
   about a task that goes to it, so an agent there would be a way round them.
-  A `PUT` that leaves out `posters`, `description`, `wave1_max` or `needs` keeps the
+  A `PUT` that leaves out `posters`, `description` or `wave1_max` keeps the
   channel's own value; `[]` or `""` clears it. Each `PUT` is a
   `channel.settings_set` event with the channel's own settings.
 - **Posters.** When a channel has `posters` (users, service accounts, agents or teams; a

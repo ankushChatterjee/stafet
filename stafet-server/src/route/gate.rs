@@ -265,13 +265,13 @@ pub async fn task_candidates(conn: &mut PgConnection, t: &Task) -> Result<Vec<Ca
         .map(|(a, _)| a.to_string())
         .collect();
     let mut out = Vec::new();
-    // An agent none of whose live sessions can fill the channel's needs is
+    // An agent none of whose live sessions can get the channel's secrets is
     // not available for the task, though the claim checks it again.
-    let needs = log::settings(conn, &t.channel).await?.needs;
+    let needs = crate::resources::secrets(conn, &t.channel).await?;
     let fillers = if needs.is_empty() {
         None
     } else {
-        let wanted: Vec<&str> = needs.iter().map(|n| n.name.as_str()).collect();
+        let wanted: Vec<&str> = needs.keys().map(String::as_str).collect();
         Some(crate::sessions::fillers(conn, &names, &wanted).await?)
     };
     for a in directory::some(conn, &names).await? {

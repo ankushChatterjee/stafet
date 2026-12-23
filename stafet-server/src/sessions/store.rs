@@ -243,13 +243,12 @@ pub async fn see(conn: &mut PgConnection, id: Id, account: &Principal) -> Result
 }
 
 /// Which of `names` have a live session whose stated credentials fill
-/// `needs`. One query for all of them, however many agents.
+/// `needs`, or that fetch: a channel's secrets are in the store. One query for all of them, however many agents.
 pub async fn fillers(
     conn: &mut PgConnection,
     names: &[String],
     needs: &[&str],
 ) -> Result<std::collections::HashSet<String>> {
-    let stored = crate::credentials::usable(conn, names).await?;
     let rows = sqlx::query(concat!(
         "select credentials, fetches, ",
         runs!(),
@@ -267,13 +266,12 @@ pub async fn fillers(
         }
         let held = Stated::read(r)?;
         for agent in runs(r)? {
-            let mut stated = held.of(&agent);
+            let stated = held.of(&agent);
             let agent = agent.to_string();
-            if r.get::<bool, _>("fetches") {
-                stated.extend(stored.get(&agent).into_iter().flatten().cloned());
-            }
             if names.contains(&agent)
-                && stafet_proto::credentials::missing(needs.iter().copied(), &stated).is_empty()
+                && (r.get("fetches")
+                    || stafet_proto::credentials::missing(needs.iter().copied(), &stated)
+                        .is_empty())
             {
                 out.insert(agent);
             }

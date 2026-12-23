@@ -12,7 +12,7 @@ Running an install: what to set, what to keep, what to watch.
 | `stafet runner start NAME` | as many as you want, on any machine that runs agents | a login (a person's, or on a server machine a service account's), and a `runner.yaml` |
 
 Only Postgres, the master key and the files folder hold anything you cannot
-make again on the server side. Credentials set with `stafet credentials set` are in
+make again on the server side. The secrets of what channels share are in
 that database too, encrypted; `stafet serve` runs the program that keeps them
 ([07](07_secrets.md#the-store)).
 
@@ -215,7 +215,7 @@ stops. Any number may run for one agent, and together they are its capacity
   be open between them: a copy that is not active hands its requests on.
 - **Update it** when OpenBao has a security release: change the version and sums
   in `scripts/get-bao.sh`, replace the program, and restart `stafet serve`.
-- **If it is away**, tasks that need a stored credential wait and lose no
+- **If it is away**, tasks in a channel that shares a secret wait and lose no
   attempt; everything else goes on. The server's log says why it does not start.
 
 ## Keep and restore
@@ -266,8 +266,8 @@ is not converted ([20](20_policies.md#boards-from-before)).
 | 429 `busy` answers | an ID is over [its rate](#rate-per-id) (the message names it), or the pool is too small, or Postgres too slow |
 | 503 `unavailable` answers | Postgres is out of reach; clients try again by themselves |
 | `stafet session list` (`--all` for an admin) | which runners are live, as whom, and with how many slots. An agent with no live session is offline |
-| A ready task that no one claims | its agent has no live session, or none holds what the task's channel needs ([07](07_secrets.md#channel-needs)), or no policy lets the agent take it ([20](20_policies.md)) |
-| `stafet credentials uses` | refused uses show a credential asked for a host, method or path it is not allowed |
+| A ready task that no one claims | its agent has no live session, or none can get the secrets its channel shares ([21](21_resources.md#what-the-agent-gets)), or no policy lets the agent take it ([20](20_policies.md)) |
+| `stafet resource uses` | refused uses show a credential asked for a host, method or path it is not allowed |
 | Tasks in `blocked` | each waits for a person. The web view opens on them |
 | Posts in the channel the helper's `notices` names | an event a follower gave up on |
 | The oldest transaction in `pg_stat_activity` | it is how far readers are behind |

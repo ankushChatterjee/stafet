@@ -10,6 +10,7 @@ pub const READYZ: &str = "/readyz";
 pub const CHANNELS: &str = "/channels";
 pub const CHANNEL_MESSAGES: &str = "/channels/{*path}/messages";
 pub const CHANNEL_SETTINGS: &str = "/channels/{*path}/settings";
+pub const CHANNEL_RESOURCES: &str = "/channels/{*path}/resources";
 pub const CHANNEL_CLOSE: &str = "/channels/{*path}/close";
 pub const CHANNEL_JOIN: &str = "/channels/{*path}/join";
 pub const CHANNEL_MEMBERS: &str = "/channels/{*path}/members";
@@ -65,8 +66,6 @@ pub const SERVICE_ACCOUNT: &str = "/service-accounts/{name}";
 pub const SESSIONS: &str = "/sessions";
 pub const SESSION: &str = "/sessions/{id}";
 
-pub const CREDENTIALS: &str = "/credentials";
-pub const CREDENTIAL: &str = "/credentials/{name}";
 pub const CREDENTIAL_PASSES: &str = "/credentials/passes";
 pub const CREDENTIAL_USES: &str = "/credentials/uses";
 

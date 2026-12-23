@@ -5,13 +5,13 @@ pub mod access;
 pub mod account;
 pub mod agent;
 pub mod bridges;
-pub mod credentials;
 pub mod edges;
 pub mod identity;
 pub mod log;
 pub mod login;
 mod oidc;
 pub mod policy;
+pub mod resource;
 pub mod runner;
 pub mod serve;
 pub mod task;
@@ -122,10 +122,10 @@ pub enum Command {
     Acp(bridges::Acp),
 
     // Access.
-    /// Keep the credentials agents work with, and read who used them.
-    Credentials {
+    /// Share repos, APIs and their secrets in a channel, and read who used them.
+    Resource {
         #[command(subcommand)]
-        cmd: credentials::CredentialsCmd,
+        cmd: resource::ResourceCmd,
     },
     Grant(access::GrantArgs),
     Revoke(access::RevokeArgs),
@@ -225,7 +225,7 @@ async fn dispatch(ctx: &Ctx, cmd: Command) -> Result<()> {
         C::Helper { cmd } => bridges::helper(ctx, cmd).await,
         C::Mcp(a) => bridges::mcp(ctx, a).await,
         C::Acp(a) => bridges::acp(ctx, a).await,
-        C::Credentials { cmd } => credentials::run(ctx, cmd).await,
+        C::Resource { cmd } => resource::run(ctx, cmd).await,
         C::Grant(a) => access::grant(ctx, a).await,
         C::Revoke(a) => access::revoke(ctx, a).await,
         C::Grants(a) => access::grants(ctx, a).await,

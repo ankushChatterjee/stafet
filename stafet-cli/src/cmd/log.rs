@@ -6,7 +6,6 @@ use serde_json::json;
 use stafet_proto::{
     ChannelPath, Cursor, EventKind, Id, Principal,
     api::log::{ChannelsQuery, EventsQuery, MessagesQuery, PostMessage, PutChannelSettings},
-    credentials::Need,
 };
 
 use crate::{
@@ -149,15 +148,6 @@ pub enum ChannelCmd {
         /// (the default is 5). A wave stops sooner once the scores add up.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50))]
         wave1_max: Option<u32>,
-        /// A credential the channel's tasks need the runner to hold, as
-        /// NAME=what it is for (one line). Repeat for more. Added to those of
-        /// the channels above, a name listed again replacing its description.
-        /// A claim goes only to a session whose runner holds every need.
-        #[arg(long = "need", value_name = "NAME=DESCRIPTION")]
-        needs: Vec<String>,
-        /// Clear this channel's own needs, to inherit.
-        #[arg(long, conflicts_with = "needs")]
-        no_needs: bool,
     },
 }
 
@@ -462,8 +452,6 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
             join,
             dispatch,
             wave1_max,
-            needs,
-            no_needs,
         } => {
             if dispatch.is_some() {
                 return Err(Fail::misuse(
@@ -482,33 +470,11 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                 && posters.is_empty()
                 && description.is_none()
                 && wave1_max.is_none()
-                && needs.is_empty()
-                && !no_needs
             {
                 return Err(Fail::misuse(
-                    "set at least one of --person, --start-deadline, --poster, --description, --wave1-max, --need",
+                    "set at least one of --person, --start-deadline, --poster, --description, --wave1-max",
                 ));
             }
-            let needs = if no_needs {
-                Some(vec![])
-            } else if needs.is_empty() {
-                None
-            } else {
-                Some(
-                    needs
-                        .iter()
-                        .map(|n| {
-                            let (name, what) = n.split_once('=').ok_or_else(|| {
-                                Fail::misuse(format!("--need {n:?}: write NAME=DESCRIPTION"))
-                            })?;
-                            Ok(Need {
-                                name: name.trim().to_owned(),
-                                description: what.trim().to_owned(),
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                )
-            };
             // Person and the deadline are sent whole, so keep what's there.
             let now = client
                 .log()
@@ -533,7 +499,6 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                 join: None,
                 dispatch: None,
                 wave1_max,
-                needs,
             };
             let got = client
                 .log()
@@ -602,9 +567,6 @@ pub async fn channel(ctx: &Ctx, c: ChannelCmd) -> Result<()> {
                     .map_or_else(String::new, ToString::to_string)
             ),
         ));
-    }
-    for n in &got.needs {
-        rows.push(("needs", format!("{}: {}", n.name, n.description)));
     }
     if let Some(members) = members {
         let m: Vec<String> = members.iter().map(|m| m.agent.to_string()).collect();

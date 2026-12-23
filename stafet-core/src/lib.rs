@@ -3,7 +3,6 @@
 
 pub mod capacity;
 pub mod channel;
-pub mod credential;
 pub mod grants;
 pub mod route;
 pub mod session;
@@ -12,7 +11,6 @@ pub mod trust;
 pub mod version;
 
 pub use channel::may_start_thread;
-pub use credential::choose as choose_credential;
 pub use grants::{
     Caller, Decision, Membership, acts_for_account, decide, decide_acting, is_board_helper,
     may_hold,

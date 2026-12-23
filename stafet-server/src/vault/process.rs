@@ -260,7 +260,8 @@ async fn first_start(ctx: &Ctx, near: &str) -> Result<Option<sqlx::PgConnection>
     let left: bool = sqlx::query_scalar(
         "select to_regclass('openbao_kv_store') is not null
             and to_regclass('openbao_ha_locks') is not null
-            and not exists (select from stored_credentials)",
+            and not exists (select from stored_credentials)
+            and not exists (select from channel_resources where secret is not null)",
     )
     .fetch_one(&mut conn)
     .await?;

@@ -69,7 +69,7 @@ an event or a sweep, is waited for with a deadline, never read once.
 | Access | every route without a token is 401; a signed-in stranger gets what the route table says; no method outside the table answers; `/can` |
 | Authorization foundation | a grant of `read`, `post`, `label` or `manage` to an agent is refused with a hint; an agent acts with its owner's rights and never manages (`stafet-server/tests/authz.rs`); a channel's opener and a task's origin are set by the board and a client's `origin` is refused; prefixes cover whole segments |
 | Versions | an agent's digest is `sha256:` and 64 hex digits, the same declaration again is no new version, a changed one is; a rollback copies back as the next version and names it, the history is newest first and only grows, a stranger may not, a version that does not exist is refused; a claim records the version and digest it started with and keeps them when a new one is applied; `dispatch` is refused |
-| Credentials | the four routes of the store answer a stranger 404 or only what is theirs. The rest needs a store: `stafet-server/tests/stored_credentials.rs` (whose a name is, who gets a pass) and `tests/vault.rs`, which runs a real OpenBao (one pass opens one path; a first start cut short; a kill; a new master key). The latter pass without running where `bao` is missing, except under `CI`. `scripts/try-credentials.sh` is the whole flow with a sandboxed runner |
+| Resources and credentials | `shares_by_name`: a merge patch, inherited by name, never a value. What needs a store: `stafet-server/tests/resources.rs` (who changes what, where a secret may go, who gets a pass) and `tests/vault.rs`, which runs a real OpenBao (one pass opens one path; a first start cut short; a kill; a new master key). The latter pass without running where `bao` is missing, except under `CI`. `scripts/try-credentials.sh` is the whole flow with a sandboxed runner |
 | Policies | written, versioned, retired and vetted, and who may write what; with none, an agent takes its own owner's tasks only; `takes_from` is one policy that follows the list; a join is one only the agent's owner makes; a `forbid` beats a permit and the refusal names it; a renewal under a new `forbid` is 409 with `ended: refused`; a hook's task is data until its owner says otherwise; a new `instruct` grant and the `join` setting are refused |
 | Hostile input | wrong types, unknown fields, no body, bad JSON and UTF-8, JSON 10,000 levels deep, bad cursors and limits; channel names with capitals, accents, emoji, right-to-left marks, spaces, NUL, empty and long segments; bad idempotency keys; garbage and 64 KB tokens |
 
@@ -767,3 +767,35 @@ clone and push of 3 MB each way, the three forms of URL and the path limit.
 Not shown: the real GitHub or another host, large repos, LFS or submodules. The
 two-computer runs above cloned by a runner setting that is gone since, and were not
 repeated.
+
+## What a channel shares
+
+Hypothesis, written before the run: 20 runners set up once by pattern, before any
+agent, channel, repo or credential exists, do every task of two agents registered
+later, on a private repo that a service account with only `read` and `post`
+shares by name, with one CLI command for the repo and its secret and one plain HTTP
+request for a second address. The agents are told neither address: they
+read both from `$STAFET_RESOURCES`. A runner whose pattern does not match an
+agent never runs it, no runner warns, the secret is in no file, and closing the
+channel leaves nothing shared. The setup is that of
+[agents by pattern](#agents-by-pattern-a-repo-as-a-shared-resource), whose
+`stafet credentials set` this replaced.
+
+One counted run, of 60 tasks:
+
+| Agent | Done | By `agent:web/*` runners | By `agent:*` runners |
+| --- | --- | --- | --- |
+| `agent:web/dev` | 30 of 30 | 15 | 15 |
+| `agent:ops/dev` | 30 of 30 | 0 | 30 |
+
+All 60 at the first attempt, each with both addresses read from the file, and 60 new
+branches in the repo, one per task. No runner warned. A search of every file of the
+server, the runners and the attempts for the value found none; this run
+planted no copy to prove that the search would. After `channel close`, nothing was shared.
+
+That run took 63.1 s on a Mac busy with other work. To see whether the change costs time, the
+commit before it and this one then ran in turn (before, after, after, before): 30.8 and 26.1 s
+before, 26.9 and 25.8 s after, all 60 done at the first attempt each time. No cost shows; two runs each
+would not show a small one.
+
+Not shown: what the section above does not show, and two computers with this version.

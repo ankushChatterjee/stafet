@@ -78,16 +78,13 @@ pub async fn require_free(tx: &mut Tx, caller: &Caller, p: &Principal) -> Result
 }
 
 /// Ends everything given to `p`, in the caller's transaction: its tokens,
-/// its key, trust rules, team memberships, the credentials it keeps or was
-/// given,
-/// every grant to it or on it, and the permits given to it alone
+/// its key, trust rules, team memberships, every grant to it or on it, and the permits given to it alone
 /// ([`crate::policies::kept::release`]). Audits and history stay. `tx`
 /// holds the policies' channel.
 pub async fn release(tx: &mut Tx, by: &Actor, p: &Principal) -> Result<()> {
     crate::policies::kept::release(tx, by, p).await?;
     tokens::revoke_principal(tx, p).await?;
     crate::identity::forget(tx, p).await?;
-    crate::credentials::release(tx, p).await?;
     sqlx::query("delete from team_members where member = $1")
         .bind(p.to_string())
         .execute(&mut **tx)

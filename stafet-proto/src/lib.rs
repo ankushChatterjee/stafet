@@ -14,6 +14,7 @@ mod invalid;
 mod objects;
 mod pattern;
 mod principal;
+pub mod resources;
 mod timestamp;
 
 pub mod api;

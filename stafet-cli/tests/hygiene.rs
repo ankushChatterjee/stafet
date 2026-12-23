@@ -33,7 +33,7 @@ async fn no_token_or_secret_shows_anywhere() {
     // command to give one to, and the audit of use is names and requests.
     let o = run(&mut outputs, &p, &["secrets", "set", "DEMO", VALUE], "").await;
     assert_eq!(o.code, 2, "{}", o.all());
-    run(&mut outputs, &p, &["--json", "credentials", "uses"], "")
+    run(&mut outputs, &p, &["--json", "resource", "uses"], "")
         .await
         .ok();
 

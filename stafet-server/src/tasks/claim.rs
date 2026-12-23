@@ -6,9 +6,9 @@
 //! is then tried in a transaction holding the agent's lock and the
 //! channel's, where the rule checks it again and the concurrency limit;
 //! on a loss the next one is tried. Through a session, a claim also skips
-//! what the session cannot fill: an agent whose `run.secrets` are not all
-//! among the credential names the session stated for it, and a task whose
-//! channel needs are not (`docs/04_tasks.md`). With `wait`, the request sleeps on the
+//! the channels whose work it cannot fill for an agent: it must hold, or
+//! fetch, every secret the channel shares and every name in the agent's
+//! `run.secrets` (`docs/04_tasks.md`). With `wait`, the request sleeps on the
 //! waker, holding no connection, until a task event could change the answer.
 
 use std::{sync::Arc, time::Duration};
@@ -22,6 +22,7 @@ use stafet_proto::{
     PrincipalKind, Ran,
     api::tasks::{ClaimRequest, ClaimResponse, ClaimedChannel},
     credentials::missing,
+    resources::has_secret,
 };
 
 use super::{Shared, actions::TOKEN_GRACE, store};
@@ -29,7 +30,7 @@ use crate::{
     access::tokens::{self, Mint, TokenKind},
     directory,
     policies::gate::{self, Ask},
-    sessions,
+    resources, sessions,
 };
 
 /// Candidates read per round. More than one, so a loss rarely needs
@@ -67,13 +68,15 @@ pub(super) async fn claim(
             |w| {
                 // Any task change but a claim, or word of what runs it, can make one claimable: a
                 // task readied, or a slot freed under the agent's limit. So can a policy, whatever
-                // channel it is about, and an agent registered or declared anew.
+                // channel it is about, an agent registered or declared anew, and what
+                // a channel shares.
                 w.touched.iter().any(|t| {
                     matches!(
                         t.kind,
                         EventKind::PolicyWritten
                             | EventKind::PolicyRetired
                             | EventKind::AgentApplied
+                            | EventKind::ChannelResourcesSet
                     ) || t.kind.is_task()
                         && !matches!(t.kind, EventKind::TaskClaimed | EventKind::TaskRunning)
                         && under.as_ref().is_none_or(|u| u.covers(&t.channel))
@@ -127,12 +130,10 @@ enum Outcome {
     /// Not this agent's to take, or no longer ready: it is passed over for
     /// this agent.
     Gone,
-    /// The session cannot fill the agent's declared names (it is dropped
-    /// from this claim), or the task's channel needs (the task is passed
-    /// over, and stays ready for others).
-    Unfilled {
-        agent_wide: bool,
-    },
+    /// The session cannot fill what this agent's work in the channel takes:
+    /// the channel is passed over for it, and the task stays ready for
+    /// others.
+    Unfilled,
 }
 
 /// Who the claim is for: the caller itself, or, through a live session of
@@ -226,9 +227,9 @@ async fn allowed(ctx: &Ctx, caller: &Caller, req: &ClaimRequest) -> Result<Claim
 /// reads: a page full of these would otherwise be read for ever.
 #[derive(Default)]
 struct Skip {
-    /// For every agent of the claim.
-    tasks: Vec<uuid::Uuid>,
-    /// For one agent.
+    /// A channel, for one agent.
+    channels: Vec<(String, String)>,
+    /// A task, for one agent.
     pairs: Vec<(uuid::Uuid, String)>,
 }
 
@@ -279,10 +280,13 @@ async fn candidates(
     if let Some(id) = req.id {
         b.push(" and t.id = ").push_bind(id.uuid());
     }
-    if !skip.tasks.is_empty() {
-        b.push(" and t.id <> all(")
-            .push_bind(skip.tasks.clone())
-            .push(")");
+    if !skip.channels.is_empty() {
+        let (channels, agents): (Vec<String>, Vec<String>) = skip.channels.iter().cloned().unzip();
+        b.push(" and not exists (select from unnest(")
+            .push_bind(channels)
+            .push("::text[], ")
+            .push_bind(agents)
+            .push("::text[]) s(channel, agent) where s.channel = t.channel and s.agent = c.agent)");
     }
     if !skip.pairs.is_empty() {
         let (tasks, agents): (Vec<uuid::Uuid>, Vec<String>) = skip.pairs.iter().cloned().unzip();
@@ -359,8 +363,9 @@ async fn try_claim(
             match claim_one(ctx, shared, caller, who, &c, said.clone()).await {
                 Ok(Outcome::Won(r)) => return Ok(Some(*r)),
                 Ok(Outcome::Gone) => skip.pairs.push((c.id.uuid(), c.agent.to_string())),
-                Ok(Outcome::Unfilled { agent_wide: true }) => agents.retain(|a| *a != c.agent),
-                Ok(Outcome::Unfilled { agent_wide: false }) => skip.tasks.push(c.id.uuid()),
+                Ok(Outcome::Unfilled) => skip
+                    .channels
+                    .push((c.channel.to_string(), c.agent.to_string())),
                 Err(e) if e.code() == ErrorCode::Busy => agents.retain(|a| *a != c.agent),
                 Err(e) => return Err(e),
             }
@@ -427,19 +432,19 @@ async fn claim_one(
         attempt: None,
         manages: false,
     };
-    // Through a session, what the claim will run must be fillable by the
-    // credentials the runner stated for this agent: the declared version's
-    // names first, then the channel's.
-    let mut stated = who.held.of(&c.agent);
-    if who.fetches {
-        stated.extend(crate::credentials::usable_by(&mut tx, &c.agent).await?);
-    }
-    if session.is_some()
-        && let Some(a) = &agent
-        && let Some(run) = &a.run
-        && !missing(run.secrets.iter().map(String::as_str), &stated).is_empty()
-    {
-        return Ok(Outcome::Unfilled { agent_wide: true });
+    let shared_here = resources::all(&mut tx, &c.channel).await?.resources;
+    if session.is_some() {
+        let secrets = shared_here.iter().filter(|(_, o)| has_secret(o));
+        let secrets: Vec<&str> = secrets.map(|(n, _)| n.as_str()).collect();
+        let mut stated = who.held.of(&c.agent);
+        if who.fetches {
+            stated.extend(secrets.iter().map(|n| (*n).to_owned()));
+        }
+        let run = agent.as_ref().and_then(|a| a.run.as_ref());
+        let declared = run.iter().flat_map(|r| &r.secrets).map(String::as_str);
+        if !missing(declared.chain(secrets), &stated).is_empty() {
+            return Ok(Outcome::Unfilled);
+        }
     }
     let ran = said.or_else(|| declared(session, agent.as_ref()));
     let lease = shared.settings.lease_secs;
@@ -461,11 +466,6 @@ async fn claim_one(
     {
         rc.offered = crate::route::claimable(&mut tx, &before, &c.agent, &a.owner).await?;
     }
-    if session.is_some()
-        && !missing(rc.channel.needs.iter().map(|n| n.name.as_str()), &stated).is_empty()
-    {
-        return Ok(Outcome::Unfilled { agent_wide: false });
-    }
     let tr = match core::apply(&before, Command::Claim { ran }, &rc) {
         Ok(tr) => tr,
         Err(r) if r.code == ErrorCode::Busy => return Err(store::refused(r)),
@@ -474,7 +474,7 @@ async fn claim_one(
     let t = tr.task;
     let channel = ClaimedChannel {
         description: rc.channel.description.clone(),
-        needs: rc.channel.needs.clone(),
+        resources: shared_here,
     };
     store::save(&mut tx, &t).await?;
     let actor = stafet_kernel::Actor {

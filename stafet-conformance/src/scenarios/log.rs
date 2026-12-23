@@ -7,6 +7,7 @@ use stafet_proto::{
     api::log::{
         ChannelsQuery, LabelRequest, MessagesQuery, PostMessage, PutChannelSettings, ThreadQuery,
     },
+    resources::Patch,
 };
 
 use crate::{
@@ -52,6 +53,58 @@ async fn post_and_read(w: World) -> Check {
     eq(got.text.as_str(), "hello", "text")?;
     eq(got.seq, m.seq, "seq")?;
     eq(got.trusted, None, "trusted for a person reading")
+}
+
+async fn shares_by_name(w: World) -> Check {
+    let a = &w.admin().client;
+    let (top, c) = (w.channel("a"), w.channel("a/b"));
+    let reader = w.user("reader").await?;
+    w.grant(&reader.principal, Verb::Read, format!("channel:{top}"))
+        .await?;
+    let patch = |v: serde_json::Value| -> Patch { serde_json::from_value(v).expect("a patch") };
+    let none = std::collections::BTreeMap::new();
+    let docs = json!({"docs": {"url": "https://a.com", "n": 1}});
+    ok(
+        a.log().share(&top, &patch(docs), &none).await,
+        "sharing by name",
+    )?;
+    let below = json!({"docs": {"n": 2}, "ci": {"ok": true}});
+    ok(a.log().share(&c, &patch(below), &none).await, "below")?;
+    let got = ok(
+        reader.client.log().resources(&c).await,
+        "a reader reading it",
+    )?;
+    eq(
+        json!(got.resources),
+        json!({"docs": {"n": 2}, "ci": {"ok": true}}),
+        "the nearest channel's object stands for the name, whole:",
+    )?;
+    let merged = json!({"docs": {"n": null, "about": "x"}});
+    let got = ok(a.log().share(&top, &patch(merged), &none).await, "a merge")?;
+    eq(
+        json!(got.resources),
+        json!({"docs": {"url": "https://a.com", "about": "x"}}),
+        "a field is merged, and null removes it:",
+    )?;
+    let gone = json!({"docs": null});
+    let got = ok(a.log().share(&c, &patch(gone), &none).await, "removing")?;
+    eq(
+        json!(got.resources["docs"]),
+        json!({"url": "https://a.com", "about": "x"}),
+        "with its own gone, the one above applies:",
+    )?;
+    let x = patch(json!({"x": {"a": 1}}));
+    refused(
+        reader.client.log().share(&top, &x, &none).await,
+        ErrorCode::Forbidden,
+        "a reader sharing",
+    )?;
+    let value = patch(json!({"x": {"url": "https://a.com", "secret": "fake"}}));
+    refused(
+        a.log().share(&top, &value, &none).await,
+        ErrorCode::Invalid,
+        "a secret's value sent to the board",
+    )
 }
 
 async fn replies_join_the_root(w: World) -> Check {
@@ -565,6 +618,12 @@ pub(super) fn all() -> Vec<Scenario> {
             "docs/03: labels set and removed all or nothing; if_absent 409; 64 labels, key 100, value 1000",
             &[],
             labels_all_or_nothing,
+        ),
+        Scenario::new(
+            "shares_by_name",
+            "docs/02 POST /channels/{path}/resources: a merge patch, inherited by name, by whoever may post, never a value",
+            &[],
+            shares_by_name,
         ),
         Scenario::new(
             "text_and_body_limits",

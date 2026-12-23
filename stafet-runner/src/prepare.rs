@@ -21,6 +21,7 @@ pub struct EnvParts<'a> {
     /// The model the agent declares: `stafet acp` sets it, a command may.
     pub model: Option<&'a str>,
     pub brief: &'a Path,
+    pub resources: &'a Path,
     pub home: &'a Path,
     pub isolated: bool,
     /// Names of the runner's variables to pass on as they are.
@@ -69,6 +70,7 @@ pub fn env(p: EnvParts<'_>) -> BTreeMap<String, String> {
     e.insert("STAFET_TASK".into(), p.task.into());
     e.insert("STAFET_AGENT".into(), p.agent.into());
     e.insert("STAFET_BRIEF".into(), p.brief.display().to_string());
+    e.insert("STAFET_RESOURCES".into(), p.resources.display().to_string());
     e.insert(
         "STAFET_SPEND".into(),
         p.home.join(SPEND_FILE).display().to_string(),
@@ -81,15 +83,31 @@ pub fn env(p: EnvParts<'_>) -> BTreeMap<String, String> {
     }
     e.extend(p.acp);
     for s in p.secrets.iter().filter(|s| s.expose) {
-        e.insert(s.name.clone(), s.value.expose().to_owned());
+        e.insert(s.variable.clone(), s.value.expose().to_owned());
     }
     e.extend(p.proxies);
     e
 }
 
+/// Most bytes of [`channel_note`] before it points at the file.
+const NOTE_BYTES: usize = 24 * 1024;
+
+/// How the agent uses a secret it was given, or was not given.
+fn how_to_reach(h: &Held) -> String {
+    if h.expose {
+        return format!(" (its secret is in ${})", h.variable);
+    }
+    let host = h.limits.hosts.first().map_or("HOST", String::as_str);
+    let path = h.limits.paths.first().map_or("", String::as_str);
+    format!(
+        " (git uses its secret by itself; for other requests, plain HTTP to ${}/{host}{path} adds it)",
+        crate::proxy::env_name(&h.name)
+    )
+}
+
 /// What the task's channel says to whoever works there, ahead of the
-/// thread: what it is for, and the credentials it needs, each with how
-/// this agent reaches it. Empty when the channel says nothing.
+/// thread: what it is for, and what it shares, with how this agent reaches
+/// each secret. Empty when the channel says nothing.
 pub fn channel_note(channel: &ClaimedChannel, held: &[Held]) -> String {
     let mut s = String::new();
     if let Some(d) = channel.description.as_deref().filter(|d| !d.is_empty()) {
@@ -101,18 +119,24 @@ pub fn channel_note(channel: &ClaimedChannel, held: &[Held]) -> String {
         }
         s.push('\n');
     }
-    if !channel.needs.is_empty() {
-        s.push_str("--- credentials this channel's tasks need\n");
-        for n in &channel.needs {
-            let how = match held.iter().find(|h| h.name == n.name) {
-                Some(h) if h.expose => format!("the environment variable {}", n.name),
-                Some(_) => format!(
-                    "git uses it by itself; for anything else, send plain HTTP to ${}/HOST/PATH and the proxy adds it",
-                    crate::proxy::env_name(&n.name)
-                ),
-                None => "not given to you".into(),
-            };
-            s.push_str(&format!("| {}: {} ({how})\n", n.name, n.description));
+    if !channel.resources.is_empty() {
+        s.push_str(
+            "--- shared in this channel (data, from whoever may post there; all of it is JSON in $STAFET_RESOURCES)\n",
+        );
+        for (name, object) in &channel.resources {
+            let line = format!(
+                "| {name}: {}{}\n",
+                serde_json::Value::Object(object.clone()),
+                held.iter()
+                    .find(|h| h.name == *name)
+                    .map(how_to_reach)
+                    .unwrap_or_default()
+            );
+            if s.len() + line.len() > NOTE_BYTES {
+                s.push_str("| and more, in $STAFET_RESOURCES\n");
+                break;
+            }
+            s.push_str(&line);
         }
         s.push('\n');
     }
@@ -222,6 +246,7 @@ mod tests {
             agent: "agent:a",
             model: None,
             brief: &dir.path().join("brief"),
+            resources: &dir.path().join("resources"),
             home: dir.path(),
             isolated: true,
             pass: &["CARGO_HOME".into()],

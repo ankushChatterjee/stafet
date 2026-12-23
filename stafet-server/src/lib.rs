@@ -13,6 +13,7 @@ pub mod listen;
 pub mod log;
 mod meta;
 pub mod policies;
+pub mod resources;
 pub mod route;
 pub mod secrets;
 pub mod sessions;
@@ -41,6 +42,7 @@ pub fn features() -> Vec<Box<dyn stafet_kernel::Feature>> {
         Box::new(hooks::Hooks),
         Box::new(secrets::Secrets),
         Box::new(credentials::Credentials),
+        Box::new(resources::Resources),
         Box::new(policies::Policies),
         Box::new(web::Web),
     ]

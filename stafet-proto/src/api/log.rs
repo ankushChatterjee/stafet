@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use crate::{
     ChannelPath, Cursor, Event, EventKind, Id, Invalid, Labels, Message, Principal, Timestamp,
-    credentials::Need,
 };
 
 /// `POST /channels/{path}/messages`. With `thread`, a reply.
@@ -134,11 +133,6 @@ pub struct ChannelSettings {
     /// The most agents the ranker offers a task to at first (wave 1).
     #[serde(default = "default_wave1_max")]
     pub wave1_max: u32,
-    /// The credentials the channel's tasks need the runner to hold: each
-    /// ancestor's list, then this channel's own, a name listed again
-    /// replacing its description ([`crate::credentials::merge_needs`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub needs: Vec<Need>,
 }
 
 /// What a channel offers a task to at first when none sets it.
@@ -186,7 +180,6 @@ impl Default for ChannelSettings {
             description: None,
             join: JoinPolicy::Closed,
             wave1_max: DEFAULT_WAVE1_MAX,
-            needs: vec![],
         }
     }
 }
@@ -219,10 +212,6 @@ pub struct PutChannelSettings {
     /// 1 to [`MAX_WAVE1_MAX`]; left out keeps the channel's own value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wave1_max: Option<u32>,
-    /// The channel's own needs; left out keeps them, `[]` clears them, to
-    /// inherit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub needs: Option<Vec<Need>>,
 }
 
 /// `POST /channels/{path}/join`: writes the policy that lets the agent take

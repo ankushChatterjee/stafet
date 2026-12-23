@@ -114,8 +114,8 @@ systemd, Docker) as the normal way to stop, finish what they are doing and exit
 
 ## Tokens and secrets
 
-- **Never an argument.** `credentials set` reads the value from stdin, a file
-  (`--from`) or a prompt that does not echo, and sends it to the store, not to
+- **Never an argument.** `resource set` reads a secret from a file
+  (`secret=@FILE`) or stdin (`secret=@-`), and sends it to the store, not to
   the board. An invite comes from `--invite FILE` or `-`; a hook's
   or subscription's secret is shown once. A stray word on the command line is
   refused without being echoed, in case it is a secret.
@@ -157,9 +157,7 @@ systemd, Docker) as the normal way to stop, finish what they are doing and exit
   `--json` is `{"events", "cursor"}`. This is how an orchestrator that is an
   account, and so has no feed, hears of its workers. `feed` with no agent,
   run as an account, is refused and says so.
-- `channel set CHANNEL --need NAME=DESCRIPTION` (repeatable) sets the
-  channel's own needs, `--no-needs` clears them; `channel show` lists the
-  effective ones. `task claim` prints the channel's description and needs.
+- `task claim` prints the channel's description and what it shares.
   `channels` and `channel show\|set` also say who opened the channel (an
   "opened by" column or row, and `opener`, `opened_at` in `--json`; nothing
   for a channel that was there before the board recorded it). `task show`
@@ -172,13 +170,12 @@ systemd, Docker) as the normal way to stop, finish what they are doing and exit
   says so. `hook set --instructions` has the agent in `--for` follow the
   deliveries ([11](11_webhooks.md)). `policy show` says which shorthand
   keeps a policy.
-- `credentials set NAME [--host H] [--method M] [--path P] [--share WHO]
-  [--expose] [--owner svc:X] [--from FILE]` keeps a credential or replaces its
-  value; the options left out stay as they were. `credentials list` shows
-  whose each is and which of your agents use it, never a value, and
-  `credentials remove NAME` ends one ([07](07_secrets.md#the-store)).
-- `credentials uses [--account A] [--credential N] [--agent P] [--task ID]
-  [--limit N]` prints the audit of use, newest first.
+- `resource set CHANNEL NAME FIELD=VALUE…` shares something in a channel, or changes
+  the fields named; `FIELD=` removes one. `resource list CHANNEL` shows what applies
+  there, where it is set and by whom, never a value, and `resource remove CHANNEL NAME`
+  ends one ([21](21_resources.md)).
+- `resource uses [--account A] [--name N] [--agent P] [--task ID]
+  [--limit N]` prints the audit of the secrets' use, newest first.
 - `serve --check` reads the settings, reaches the database, and counts the
   stored sealed secrets (hooks, subscriptions) the master key here cannot open,
   and looks for the credential store's program. It starts nothing.

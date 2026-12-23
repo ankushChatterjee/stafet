@@ -82,6 +82,10 @@ pub enum EventKind {
     /// A channel's own settings changed; the data holds them.
     #[serde(rename = "channel.settings_set")]
     ChannelSettingsSet,
+    /// What is shared in a channel changed; the data has each changed name
+    /// with its object now, or null.
+    #[serde(rename = "channel.resources_set")]
+    ChannelResourcesSet,
     /// The channel and all under it take nothing new; its open tasks are
     /// canceled. A later `channel.settings_set` opens it again.
     #[serde(rename = "channel.closed")]
@@ -100,7 +104,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 28] = [
+    pub const ALL: [EventKind; 29] = [
         Self::MessagePosted,
         Self::LabelSet,
         Self::LabelRemoved,
@@ -125,6 +129,7 @@ impl EventKind {
         Self::AgentApplied,
         Self::AgentRemoved,
         Self::ChannelSettingsSet,
+        Self::ChannelResourcesSet,
         Self::ChannelClosed,
         Self::ChannelJoined,
         Self::PolicyWritten,
@@ -157,6 +162,7 @@ impl EventKind {
             Self::AgentApplied => "agent.applied",
             Self::AgentRemoved => "agent.removed",
             Self::ChannelSettingsSet => "channel.settings_set",
+            Self::ChannelResourcesSet => "channel.resources_set",
             Self::ChannelClosed => "channel.closed",
             Self::ChannelJoined => "channel.joined",
             Self::PolicyWritten => "policy.written",

@@ -287,15 +287,7 @@ const GIT_USER: &str = "x-access-token";
 
 /// `STAFET_PROXY_` and the name, upper case, other characters as `_`.
 pub fn env_name(secret: &str) -> String {
-    let mut s = String::from("STAFET_PROXY_");
-    s.extend(secret.chars().map(|c| {
-        if c.is_ascii_alphanumeric() {
-            c.to_ascii_uppercase()
-        } else {
-            '_'
-        }
-    }));
-    s
+    format!("STAFET_PROXY_{}", stafet_proto::resources::variable(secret))
 }
 
 /// 256 random bits from the cryptography library, path-safe.

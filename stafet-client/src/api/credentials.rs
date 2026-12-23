@@ -1,26 +1,21 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use stafet_proto::{
-    Principal,
-    api::{
-        Redacted,
-        credentials::{
-            AskPasses, CredentialList, CredentialUses, Pass, Passes, PutCredential, Recorded,
-            ReportUses, UsesQuery,
-        },
-        routes,
-    },
+use stafet_proto::api::{
+    Redacted,
+    credentials::{AskPasses, CredentialUses, Pass, Passes, Recorded, ReportUses, UsesQuery},
+    routes,
 };
 
 use crate::{
     Client, Retry,
-    client::{Call, route},
+    client::Call,
     error::{Error, Result, retryable_status, transport},
 };
 
-/// How long to wait for a store that is starting again.
-const AWAY: Duration = Duration::from_secs(60);
+/// How long to wait for a store that is starting again: a pass is good for
+/// a minute.
+const AWAY: Duration = Duration::from_secs(50);
 
 /// Credentials: what the store beside the board keeps, and the audit of
 /// use. A value goes between the caller and the store, never the board.
@@ -40,30 +35,16 @@ impl Credentials<'_> {
             .await
     }
 
-    pub async fn list(&self) -> Result<CredentialList> {
-        self.0.json(Call::get(routes::CREDENTIALS)).await
-    }
-
-    /// Says what the credential is, then gives the store its value. `owner`
-    /// is a service account the caller manages, or `None` for its own. A
-    /// store that is away is waited for, up to a minute.
-    pub async fn set(
-        &self,
-        owner: Option<&Principal>,
-        name: &str,
-        p: &PutCredential,
-        value: &Redacted,
-    ) -> Result<()> {
+    /// Gives the store the value a pass is for. A store that is away is
+    /// waited for while the pass lasts.
+    pub async fn write(&self, pass: &Pass, value: &Redacted) -> Result<()> {
         let body = json!({ "data": { "value": value.expose() } });
         let until = Instant::now() + AWAY;
         let backoff = Retry::default();
         let mut tries = 0;
         loop {
-            // Asked for again each time: a pass is good for a minute.
-            let call = Call::put(route(routes::CREDENTIAL, &[name])).query(&Of { owner })?;
-            let pass: Pass = self.0.json(call.json(p)?).await?;
             let post = reqwest::Method::POST;
-            match self.store(&pass, "write", post, Some(body.clone())).await {
+            match self.store(pass, "write", post, Some(body.clone())).await {
                 Err(Error::Store(_)) if Instant::now() < until => {
                     tries += 1;
                     tokio::time::sleep(backoff.delay(tries)).await;
@@ -71,12 +52,6 @@ impl Credentials<'_> {
                 r => return r.map(drop),
             }
         }
-    }
-
-    /// Forgets it. The server has the store remove the value.
-    pub async fn remove(&self, owner: Option<&Principal>, name: &str) -> Result<()> {
-        let call = Call::delete(route(routes::CREDENTIAL, &[name])).query(&Of { owner })?;
-        self.0.empty(call).await
     }
 
     pub async fn passes(&self, q: &AskPasses) -> Result<Passes> {
@@ -118,12 +93,6 @@ impl Credentials<'_> {
         }
         answer(r).await
     }
-}
-
-#[derive(serde::Serialize)]
-struct Of<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<&'a Principal>,
 }
 
 fn with(r: reqwest::RequestBuilder, body: &Value) -> reqwest::RequestBuilder {

@@ -1,7 +1,6 @@
-//! Credentials and channel needs: the rules both sides of the wire share.
-//! A credential's value lives only in a runner's config; the board knows
-//! its name. These functions say whether a name is well formed, which
-//! needs a channel has, whether a session fills an agent's names, and
+//! Credentials: the rules both sides of the wire share. The board knows a
+//! credential's name and never its value. These functions say whether a
+//! name is well formed, whether a session fills an agent's names, and
 //! whether one request may use a credential. They are pure and
 //! property-tested here, in `stafet-proto`, because the runner uses them
 //! and a client crate never depends on `stafet-core`.
@@ -12,14 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AgentPattern, Invalid, Principal};
 
-/// Longest credential or need name.
+/// Longest name of a credential or a shared resource.
 pub const MAX_NAME: usize = 64;
-/// Longest one-line description of a need.
-pub const MAX_NEED_DESCRIPTION: usize = 200;
-/// Most needs one channel sets itself.
-pub const MAX_NEEDS: usize = 50;
 
-/// A credential's name, or a need's: letters, digits, `_`, `-` and `.`, as
+/// A credential's name, or a shared resource's: letters, digits, `_`, `-` and `.`, as
 /// an environment variable or a vault path would allow.
 pub fn check_name(name: &str) -> Result<(), Invalid> {
     if name.is_empty() || name.len() > MAX_NAME {
@@ -38,66 +33,10 @@ pub fn check_name(name: &str) -> Result<(), Invalid> {
     Ok(())
 }
 
-/// What a channel's tasks need the runner to hold: a credential's name and
-/// a line saying what it is for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Need {
-    pub name: String,
-    pub description: String,
-}
-
-/// A channel's own list: well-formed names, none twice, one-line
-/// descriptions of bounded length.
-pub fn check_needs(needs: &[Need]) -> Result<(), Invalid> {
-    if needs.len() > MAX_NEEDS {
-        return Err(Invalid::new(format!(
-            "a channel sets at most {MAX_NEEDS} needs"
-        )));
-    }
-    let mut seen = BTreeSet::new();
-    for n in needs {
-        check_name(&n.name)?;
-        if !seen.insert(n.name.as_str()) {
-            return Err(Invalid::new(format!("need {:?} is listed twice", n.name)));
-        }
-        let d = &n.description;
-        if d.trim().is_empty() || d.chars().count() > MAX_NEED_DESCRIPTION {
-            return Err(Invalid::new(format!(
-                "the description of need {:?} is 1 to {MAX_NEED_DESCRIPTION} characters",
-                n.name
-            )));
-        }
-        if d.chars().any(char::is_control) {
-            return Err(Invalid::new(format!(
-                "the description of need {:?} is one line",
-                n.name
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// The needs that apply to a channel: each channel's own list from the
-/// root down to it. A child adds to its ancestors'; one that lists a name
-/// again replaces its description, keeping the name's place. A channel that
-/// sets nothing adds nothing.
-pub fn merge_needs(root_first: &[&[Need]]) -> Vec<Need> {
-    let mut out: Vec<Need> = vec![];
-    for list in root_first {
-        for n in *list {
-            match out.iter_mut().find(|o| o.name == n.name) {
-                Some(o) => o.description.clone_from(&n.description),
-                None => out.push(n.clone()),
-            }
-        }
-    }
-    out
-}
-
 /// Which of `wanted` the session did not state: empty when it fills them.
-/// A session fills an agent's `run.secrets`, and a channel's needs, from
-/// the names its runner stated for that agent, and nothing else.
+/// A session fills an agent's `run.secrets`, and the secrets of a channel's
+/// resources, from the names its runner stated for that agent and, if it
+/// fetches, the channel's own.
 pub fn missing<'a>(
     wanted: impl IntoIterator<Item = &'a str>,
     stated: &BTreeSet<String>,
@@ -263,13 +202,6 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn need(n: &str, d: &str) -> Need {
-        Need {
-            name: n.into(),
-            description: d.into(),
-        }
-    }
-
     #[test]
     fn a_path_prefix_covers_whole_segments() {
         assert!(path_under("/v1/foo", "/v1/foo"));
@@ -370,63 +302,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn needs_are_checked() {
-        assert!(check_needs(&[need("GITHUB_TOKEN", "to push branches")]).is_ok());
-        assert!(check_needs(&[need("a", "x"), need("a", "y")]).is_err());
-        assert!(check_needs(&[need("a b", "x")]).is_err());
-        assert!(check_needs(&[need("a", "two\nlines")]).is_err());
-        assert!(check_needs(&[need("a", " ")]).is_err());
-        assert!(check_needs(&[need("a", &"x".repeat(MAX_NEED_DESCRIPTION + 1))]).is_err());
-    }
-
-    #[test]
-    fn a_child_adds_and_a_restated_name_replaces_the_description() {
-        let root = [need("A", "root a"), need("B", "root b")];
-        let mid: [Need; 0] = [];
-        let leaf = [need("C", "leaf c"), need("A", "leaf a")];
-        let got = merge_needs(&[&root, &mid, &leaf]);
-        assert_eq!(
-            got,
-            [
-                need("A", "leaf a"),
-                need("B", "root b"),
-                need("C", "leaf c")
-            ]
-        );
-    }
-
     fn names() -> impl Strategy<Value = String> {
         "[A-D]".prop_map(String::from)
     }
 
-    fn lists() -> impl Strategy<Value = Vec<Need>> {
-        proptest::collection::vec((names(), "[a-z]{1,5}"), 0..4).prop_map(|v| {
-            let mut seen = BTreeSet::new();
-            v.into_iter()
-                .filter(|(n, _)| seen.insert(n.clone()))
-                .map(|(name, description)| Need { name, description })
-                .collect()
-        })
-    }
-
     proptest! {
-        // The merged list names exactly the union of the names, once each,
-        // and the deepest channel that lists a name has the last word.
-        #[test]
-        fn merging_unions_names_and_the_deepest_wins(chain in proptest::collection::vec(lists(), 0..5)) {
-            let refs: Vec<&[Need]> = chain.iter().map(Vec::as_slice).collect();
-            let got = merge_needs(&refs);
-            let all: BTreeSet<&str> = chain.iter().flatten().map(|n| n.name.as_str()).collect();
-            let named: BTreeSet<&str> = got.iter().map(|n| n.name.as_str()).collect();
-            prop_assert_eq!(&all, &named);
-            prop_assert_eq!(got.len(), named.len());
-            for n in &got {
-                let last = chain.iter().flatten().rev().find(|m| m.name == n.name).unwrap();
-                prop_assert_eq!(&last.description, &n.description);
-            }
-        }
-
         // A session fills a list exactly when none of its names is missing.
         #[test]
         fn a_session_fills_what_it_stated(wanted in proptest::collection::vec(names(), 0..6),

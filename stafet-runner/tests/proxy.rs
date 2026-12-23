@@ -346,6 +346,7 @@ async fn the_value_is_never_in_debug_or_the_log() {
     assert!(!format!("{p:?}").contains(SECRET));
     let got = stafet_runner::credentials::Held {
         name: "GH".into(),
+        variable: "GH".into(),
         value: Redacted::new(SECRET),
         expose: false,
         limits: limits(),

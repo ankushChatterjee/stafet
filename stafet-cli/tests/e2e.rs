@@ -484,7 +484,7 @@ async fn a_credential_is_used_through_the_proxy_from_the_sandbox() {
     let mut uses = serde_json::Value::Null;
     for _ in 0..40 {
         uses = m
-            .run(&["--json", "credentials", "uses", "--credential", "DEMO_API"])
+            .run(&["--json", "resource", "uses", "--name", "DEMO_API"])
             .await
             .ok()
             .json();

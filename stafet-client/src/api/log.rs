@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
 use stafet_proto::{
     ChannelPath, Id, Message, Principal,
     api::{
+        Redacted,
         log::{
             ChannelSettings, Channels, ChannelsQuery, CloseChannel, Closed, Events as EventPage,
             EventsQuery, JoinRequest, LabelRequest, Member, Members, Messages, MessagesQuery,
@@ -8,6 +11,7 @@ use stafet_proto::{
         },
         routes,
     },
+    resources::{Patch, Shared},
 };
 
 use crate::{
@@ -60,6 +64,36 @@ impl Log<'_> {
     ) -> Result<ChannelSettings> {
         let path = route(routes::CHANNEL_SETTINGS, &[channel.as_str()]);
         self.0.json(Call::put(path).json(s)?).await
+    }
+
+    /// What is shared in `channel`, that of the channels above it included.
+    pub async fn resources(&self, channel: &ChannelPath) -> Result<Shared> {
+        let path = route(routes::CHANNEL_RESOURCES, &[channel.as_str()]);
+        self.0.json(Call::get(path)).await
+    }
+
+    /// Merges `patch` into what `channel` shares. Each of `secrets`, by the
+    /// name of its resource, goes to the store, never to the board.
+    pub async fn share(
+        &self,
+        channel: &ChannelPath,
+        patch: &Patch,
+        secrets: &BTreeMap<String, Redacted>,
+    ) -> Result<Shared> {
+        let mut patch = patch.clone();
+        for name in secrets.keys() {
+            let o = patch.entry(name.clone()).or_default();
+            o.get_or_insert_default()
+                .insert("secret".into(), true.into());
+        }
+        let path = route(routes::CHANNEL_RESOURCES, &[channel.as_str()]);
+        let got: Shared = self.0.json(Call::post(path).json(&patch)?).await?;
+        for pass in &got.passes {
+            if let Some(value) = secrets.get(&pass.credential) {
+                self.0.credentials().write(pass, value).await?;
+            }
+        }
+        Ok(got)
     }
 
     /// Closes `channel` and all under it: nothing new goes in, and its open

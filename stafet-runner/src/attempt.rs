@@ -10,6 +10,7 @@ use std::{
 };
 
 use stafet_client::{Client, StaticToken};
+use stafet_proto::resources::has_secret;
 use stafet_proto::{
     Agent, ErrorCode, Task, TaskState,
     api::{
@@ -165,17 +166,20 @@ impl Attempt {
         std::fs::create_dir_all(&path)?;
 
         let iso = rt.parts.isolation.as_ref();
-        // What the agent declares, and what its channel needs: the runner
-        // holds each name for this agent, or the claim would not have come.
+        // What the agent declares, and the secrets its channel shares: the
+        // runner can get each, or the claim would not have come.
         let mut wanted = self
             .agent
             .run
             .as_ref()
             .map(|r| r.secrets.clone())
             .unwrap_or_default();
-        for n in self.channel.iter().flat_map(|c| &c.needs) {
-            if !wanted.contains(&n.name) {
-                wanted.push(n.name.clone());
+        let declared = wanted.clone();
+        let shared = self.channel.as_ref().map(|c| c.resources.clone());
+        let shared = shared.unwrap_or_default();
+        for (name, _) in shared.iter().filter(|(_, o)| has_secret(o)) {
+            if !wanted.contains(name) {
+                wanted.push(name.clone());
             }
         }
         // This machine's own first; the rest from the store beside the
@@ -192,6 +196,7 @@ impl Attempt {
         )
         .await?;
         got.extend(credentials::fetch(&rt.board, &self.task, stored).await?);
+        credentials::name_declared(&mut got, &declared);
         if let Some(g) = got
             .iter()
             .find(|g| !g.expose && !g.allow_unisolated && !iso.kind().is_isolated())
@@ -255,6 +260,8 @@ impl Attempt {
         );
         let brief_file = home.join("brief.md");
         std::fs::write(&brief_file, &text)?;
+        let resources_file = home.join("resources.json");
+        std::fs::write(&resources_file, serde_json::json!(shared).to_string())?;
 
         let places = Places {
             workspace: path.clone(),
@@ -271,6 +278,7 @@ impl Attempt {
             agent: &self.agent.name.to_string(),
             model: self.agent.run.as_ref().and_then(|r| r.model.as_deref()),
             brief: &brief_file,
+            resources: &resources_file,
             home: &home,
             isolated: iso.kind().is_isolated(),
             pass: &rt.cfg.env,

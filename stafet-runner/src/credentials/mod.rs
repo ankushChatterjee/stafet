@@ -27,9 +27,9 @@ use crate::{
 pub struct Held {
     pub name: String,
     pub value: Redacted,
-    /// Whether the agent gets the value (an environment variable of this
-    /// name) instead of a proxy.
+    /// Whether the agent gets the value, in `variable`, instead of a proxy.
     pub expose: bool,
+    pub variable: String,
     pub limits: Limits,
     pub agents: Option<Vec<AgentPattern>>,
     /// May sit beside an agent that is not isolated, when proxied.
@@ -113,6 +113,9 @@ async fn read_all(board: &Client, ask: &AskPasses) -> Result<Vec<Held>> {
         out.push(Held {
             name,
             value,
+            // Not a name of its own, which whoever shares it chose: it
+            // could be PATH.
+            variable: secret_variable(&p.pass.credential),
             expose: p.expose,
             limits: p.limits,
             agents: None,
@@ -120,6 +123,18 @@ async fn read_all(board: &Client, ask: &AskPasses) -> Result<Vec<Held>> {
         });
     }
     Ok(out)
+}
+
+/// Where an agent finds the value of a channel's exposed secret.
+fn secret_variable(name: &str) -> String {
+    format!("STAFET_SECRET_{}", stafet_proto::resources::variable(name))
+}
+
+/// An agent that declares a name chose it, so it finds the value there.
+pub fn name_declared(got: &mut [Held], declared: &[String]) {
+    for g in got.iter_mut().filter(|g| declared.contains(&g.name)) {
+        g.variable.clone_from(&g.name);
+    }
 }
 
 /// Reads the value of each of `wanted` for an attempt of `agent`. Refuses
@@ -149,6 +164,7 @@ pub async fn load(
         out.push(Held {
             name: name.clone(),
             value,
+            variable: name.clone(),
             expose: c.expose,
             limits: c.limits(),
             agents: c.agents.clone(),
@@ -156,4 +172,29 @@ pub async fn load(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_secret_takes_a_plain_name_only_from_an_agent_that_declares_it() {
+        let held = |name: &str| Held {
+            name: name.into(),
+            value: Redacted::new("x"),
+            variable: secret_variable(name),
+            expose: true,
+            limits: Limits::default(),
+            agents: None,
+            allow_unisolated: false,
+        };
+        let mut got = [held("PATH"), held("MODEL_KEY"), held("shop-db")];
+        name_declared(&mut got, &["MODEL_KEY".into()]);
+        let names: Vec<_> = got.iter().map(|g| g.variable.as_str()).collect();
+        assert_eq!(
+            names,
+            ["STAFET_SECRET_PATH", "MODEL_KEY", "STAFET_SECRET_SHOP_DB"]
+        );
+    }
 }

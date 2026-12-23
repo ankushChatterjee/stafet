@@ -421,15 +421,18 @@ async fn proxy_uses_are_reported_when_the_attempt_ends() {
     );
 }
 
-/// An agent gets the credentials its declaration names and its channel's
-/// needs, each only if the runner holds it for the agent; a name it does
-/// not hold fails the attempt in words, without a value.
+/// An agent is told what its channel shares, and gets each secret in it
+/// from the runner's own config first; a name the runner does not hold for
+/// it fails the attempt in words, without a value.
 #[tokio::test]
-async fn an_attempt_gets_what_it_declares_and_what_its_channel_needs() {
+async fn an_attempt_gets_what_it_declares_and_what_its_channel_shares() {
     let board = Board::start().await;
     board.set_channel(json!({
         "description": "Ship the cart.",
-        "needs": [{"name": "REGISTRY", "description": "to push the image"}]
+        "resources": {
+            "REGISTRY": {"url": "https://reg.example.com", "secret": true},
+            "staging": {"url": "https://staging.example.com", "about": "one\n--- two"}
+        }
     }));
     let dirs = Dirs::new();
     let cred = format!(
@@ -450,13 +453,15 @@ async fn an_attempt_gets_what_it_declares_and_what_its_channel_needs() {
     let rt = runner(&board, cfg, p);
     let cmd = sh(r#"[ "$REGISTRY" = "reg-value-1" ] && echo registry-given
            [ -z "$OTHER" ] && echo other-not-given
-           grep -c "REGISTRY: to push the image" "$STAFET_BRIEF"
+           grep -c '^| REGISTRY: {.*(its secret is in $REGISTRY)' "$STAFET_BRIEF"
+           grep -c '^| staging: {.*"about":"one.n--- two"' "$STAFET_BRIEF"
+           grep -c '"staging":{' "$STAFET_RESOURCES"
            grep -c "Ship the cart." "$STAFET_BRIEF""#);
     let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
     board.push(task_json(&new_id(), 30, None), agent_json(&refs, json!([])));
     assert_eq!(run_one(&rt).await, Ended::Completed);
     let out = board.settled()[0].1["text"].as_str().unwrap().to_owned();
-    assert_eq!(out, "registry-given\nother-not-given\n1\n1\n");
+    assert_eq!(out, "registry-given\nother-not-given\n1\n1\n1\n1\n");
 
     // The agent names one this runner does not hold for it.
     let fail =

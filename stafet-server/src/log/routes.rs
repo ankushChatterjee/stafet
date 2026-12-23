@@ -17,7 +17,10 @@ use stafet_proto::{
 };
 
 use super::store::{self, LabelChange, NewMessage};
-use crate::policies::{self, kept};
+use crate::{
+    policies::{self, kept},
+    resources,
+};
 
 /// `/channels/{path}/{action}`: the last segment is the action, so a
 /// channel may itself be named `messages`.
@@ -82,6 +85,7 @@ pub(super) async fn channel_get(
             let mut conn = ctx.conn().await?;
             Ok(Json(store::settings(&mut conn, &channel).await?).into_response())
         }
+        "resources" => resources::get(&ctx, &caller, &split(&rest, "resources")?).await,
         "members" => {
             let channel = split(&rest, "members")?;
             caller.require_on_channel(Verb::Read, &channel)?;
@@ -116,6 +120,10 @@ pub(super) async fn channel_post(
             },
         )
         .await;
+    }
+    if action(&rest) == "resources" {
+        let channel = split(&rest, "resources")?;
+        return resources::post(&ctx, &caller, &channel, &body(w.body)?).await;
     }
     if action(&rest) == "close" {
         let channel = split(&rest, "close")?;

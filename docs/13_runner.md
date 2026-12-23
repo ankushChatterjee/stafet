@@ -77,15 +77,16 @@ that decides: `git clone … || exit 75` gives the task back uncounted.
 Each credential is read by the runner when an attempt starts, from its
 `source` in the runner's config or, for a name that is not there, from the
 store beside the board ([07](07_secrets.md); a walk-through is in
-[shared-resources](reference/shared-resources.md)): the union of the agent's
-`run.secrets` and the names its channel needs. It takes from the store only
+[21](21_resources.md)): the union of the agent's
+`run.secrets` and the secrets its channel shares. It takes from the store only
 with an `isolation` other than `none`, so most runners need no `credentials:`. A name the runner does
 not hold for the agent fails the attempt with a message naming it, never a
-value. Before any claim the runner checks the current declaration of each
-agent it runs and refuses to start if one names a credential it cannot fill.
+value. Before any claim a runner that takes none from the store checks the current
+declaration of each agent it runs and refuses to start if one names a credential it
+cannot fill.
 At session open it states the names held per agent. What the agent is shown
-(`STAFET_BRIEF`) starts with the channel's description and its needs, each with
-how to reach it (`STAFET_PROXY_<NAME>` or `<NAME>`).
+(`STAFET_BRIEF`) starts with the channel's description and what it shares, each secret with
+how to reach it; `STAFET_RESOURCES` names a file with all of it as JSON.
 
 `harness: x` becomes `[<this binary>, "acp", "x"]` in `agent_command`, and
 nowhere else.
@@ -112,7 +113,7 @@ nowhere else.
   the lease and carry `spent_usd`.
 - **The environment is built up, not passed on.** The agent gets `PATH`,
   `HOME` and `TMPDIR` (temporary ones when isolated), `LANG`, the contract's
-  variables, `STAFET_BRIEF`, `STAFET_SPEND`, `STAFET_PACKAGE` for an agent
+  variables, `STAFET_BRIEF`, `STAFET_RESOURCES`, `STAFET_SPEND`, `STAFET_PACKAGE` for an agent
   with a package, `STAFET_MODEL` for one that declares a model, and the
   runner variables its config's `env` list names.
   A `harness:` run also gets `STAFET_ACP_POLICY`, the agent's `permissions`,
@@ -134,14 +135,9 @@ nowhere else.
 
 What the agent reads, on standard input and in `STAFET_BRIEF`, is the
 channel's note and then the thread. The note comes only when the channel has a
-description or needs: the description, quoted and marked as data, and each
-need with its description and how to reach it (`STAFET_PROXY_<NAME>`, `<NAME>`
-for an exposed one, or "not given to you"):
-
-```
---- credentials this channel's tasks need
-| GITHUB_TOKEN: read access to acme's repositories on GitHub (git uses it by itself; for anything else, send plain HTTP to $STAFET_PROXY_GITHUB_TOKEN/HOST/PATH and the proxy adds it)
-```
+description or shares something: the description, quoted and marked as data, and each
+resource as JSON with how to reach its secret, up to 24 KB of them
+([21](21_resources.md#what-the-agent-gets)); `STAFET_RESOURCES` has them all.
 
 The thread: each message has a header line that says whose it is and whether it is
 instructions to the agent or data ([20](20_policies.md#instructions-or-data)), and every

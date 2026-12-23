@@ -11,7 +11,6 @@ use stafet_kernel::{Actor, Caller, Error, NewEvent, Policy, Result, Tx};
 use stafet_proto::{
     ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal, Timestamp,
     api::log::{ChannelSettings, Closed, JoinPolicy, MAX_DESCRIPTION, PutChannelSettings},
-    credentials::Need,
 };
 use time::OffsetDateTime;
 
@@ -396,7 +395,7 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
         .map(|c| c.to_string())
         .collect();
     let rows = sqlx::query(
-        "select channel, person, start_deadline, posters, description, join_policy, wave1_max, needs
+        "select channel, person, start_deadline, posters, description, join_policy, wave1_max
          from channel_settings where channel = any($1)",
     )
     .bind(&paths)
@@ -407,18 +406,6 @@ pub async fn settings(conn: &mut PgConnection, channel: &ChannelPath) -> Result<
     let (mut person, mut deadline) = (None, None);
     let (mut posters, mut description, mut join) = (None, None, None);
     let mut wave1_max = None;
-    // Needs add up from the root down; the rest come from the nearest.
-    let mut own_needs: Vec<Vec<Need>> = vec![];
-    for p in &paths {
-        if let Some(r) = by_path.get(p)
-            && let Some(v) = r.get::<Option<serde_json::Value>, _>("needs")
-        {
-            own_needs.push(serde_json::from_value(v)?);
-        }
-    }
-    s.needs = stafet_proto::credentials::merge_needs(
-        &own_needs.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-    );
     for p in paths.iter().rev() {
         let Some(r) = by_path.get(p) else { continue };
         person = person.or(r.get::<Option<String>, _>("person"));
@@ -554,6 +541,7 @@ pub async fn close(tx: &mut Tx, channel: &ChannelPath, under: bool, by: &Actor) 
     .fetch_one(&mut **tx)
     .await?;
     if made == 1 {
+        crate::resources::forget(tx, channel).await?;
         tx.append(NewEvent {
             channel,
             kind: EventKind::ChannelClosed,
@@ -640,10 +628,7 @@ pub async fn put_settings(
             stafet_proto::api::log::MAX_WAVE1_MAX
         )));
     }
-    if let Some(n) = &s.needs {
-        stafet_proto::credentials::check_needs(n)?;
-    }
-    // `posters`, `description`, `wave1_max` and `needs` left out keep their own value;
+    // `posters`, `description` and `wave1_max` left out keep their own value;
     // empty clears it. `join_policy` is unused, and left as it is.
     let posters: Option<Vec<String>> = s
         .posters
@@ -651,17 +636,16 @@ pub async fn put_settings(
         .map(|p| p.iter().map(ToString::to_string).collect());
     let row = sqlx::query(
         "insert into channel_settings
-             (channel, person, start_deadline, posters, description, updated_by, wave1_max, needs)
-         values ($1, $2, $3, $4, $5, $6, $9, $12)
+             (channel, person, start_deadline, posters, description, updated_by, wave1_max)
+         values ($1, $2, $3, $4, $5, $6, $9)
          on conflict (channel) do update set person = excluded.person,
              start_deadline = excluded.start_deadline,
              posters = case when $7 then excluded.posters else channel_settings.posters end,
              description = case when $8 then excluded.description
                                 else channel_settings.description end,
              wave1_max = case when $10 then excluded.wave1_max else channel_settings.wave1_max end,
-             needs = case when $11 then excluded.needs else channel_settings.needs end,
              updated_by = excluded.updated_by, updated_at = now()
-         returning person, start_deadline, posters, description, wave1_max, needs",
+         returning person, start_deadline, posters, description, wave1_max",
     )
     .bind(channel.as_str())
     .bind(s.person.as_ref().map(ToString::to_string))
@@ -676,14 +660,6 @@ pub async fn put_settings(
     .bind(s.description.is_some())
     .bind(s.wave1_max.map(|n| i32::try_from(n).unwrap_or(i32::MAX)))
     .bind(s.wave1_max.is_some())
-    .bind(s.needs.is_some())
-    .bind(
-        s.needs
-            .as_ref()
-            .filter(|n| !n.is_empty())
-            .map(serde_json::to_value)
-            .transpose()?,
-    )
     .fetch_one(&mut **tx)
     .await?;
     tx.append(NewEvent {
@@ -697,7 +673,6 @@ pub async fn put_settings(
             "posters": row.get::<Option<Vec<String>>, _>("posters"),
             "description": row.get::<Option<String>, _>("description"),
             "wave1_max": row.get::<Option<i32>, _>("wave1_max"),
-            "needs": row.get::<Option<serde_json::Value>, _>("needs"),
         }),
     })
     .await?;
