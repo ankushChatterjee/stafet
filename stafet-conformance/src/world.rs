@@ -331,6 +331,12 @@ impl World {
         self.key_for(&p).await
     }
 
+    /// Grants `verb` on `channel` and on every channel below it.
+    pub async fn grant_tree(&self, p: &Principal, verb: Verb, channel: impl Display) -> Check {
+        self.grant(p, verb, format!("channel:{channel}")).await?;
+        self.grant(p, verb, format!("channel:{channel}/*")).await
+    }
+
     /// Grants `verb` on `resource` (`channel:…`) to `p`. For an agent this
     /// run made, the grant goes to its owner, which is whose rights it acts
     /// with.

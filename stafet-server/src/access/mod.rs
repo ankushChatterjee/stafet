@@ -71,8 +71,8 @@ fn require_manage(caller: &Caller, resource: &Resource) -> Result<()> {
         return Ok(());
     }
     // Hide channels the caller cannot read, as everywhere.
-    if let Resource::Channel(c) = resource
-        && !caller.can_on_channel(Verb::Read, c)
+    if let Resource::Channel(c) | Resource::Below(c) = resource
+        && !caller.can(Verb::Read, resource)
     {
         return Err(Error::not_found(format!("no channel {c}")));
     }

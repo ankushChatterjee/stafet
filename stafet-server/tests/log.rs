@@ -8,6 +8,7 @@ use stafet_testkit::TestServer;
 async fn post_reply_read_and_follow() {
     let s = TestServer::start().await;
     s.grant("user:ada", Verb::Manage, "channel:web").await;
+    s.grant("user:ada", Verb::Manage, "channel:web/*").await;
     let ada = s.caller("user:ada").await;
 
     let start = ada.events("cursor=0").await;
@@ -211,6 +212,7 @@ async fn labels_remove_and_trusted_for_agents() {
 async fn settings_inherit_down_the_tree() {
     let s = TestServer::start().await;
     s.grant("user:ada", Verb::Manage, "channel:web").await;
+    s.grant("user:ada", Verb::Manage, "channel:web/*").await;
     let ada = s.caller("user:ada").await;
     let r = ada
         .put(
@@ -244,6 +246,7 @@ async fn settings_inherit_down_the_tree() {
 async fn events_filter_wait_and_stream() {
     let s = TestServer::start().await;
     s.grant("user:ada", Verb::Manage, "channel:a").await;
+    s.grant("user:ada", Verb::Manage, "channel:a/*").await;
     s.grant("user:ada", Verb::Manage, "channel:b").await;
     let ada = s.caller("user:ada").await;
     let end = ada.get("/events").await.body["cursor"]

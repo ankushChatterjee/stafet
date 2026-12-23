@@ -59,6 +59,7 @@ async fn no_secret_token_or_key_is_stored_or_logged() {
     let admin = srv.admin().await;
     needles.push(("the admin's token", admin.token.clone()));
     srv.grant("user:ada", Verb::Manage, "channel:web").await;
+    srv.grant("user:ada", Verb::Manage, "channel:web/*").await;
     let ada = srv.caller("user:ada").await;
 
     // An attempt token, through a real claim.

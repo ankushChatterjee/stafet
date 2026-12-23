@@ -146,12 +146,8 @@ async fn stale_after_preempt(w: World) -> Check {
 async fn agent_token_is_not_the_holder(w: World) -> Check {
     let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
     // It may read the channel, so a refusal is about holding, not seeing.
-    w.grant(
-        &agent.principal,
-        stafet_proto::Verb::Read,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&agent.principal, stafet_proto::Verb::Read, w.root())
+        .await?;
     let t = boss
         .client
         .tasks()

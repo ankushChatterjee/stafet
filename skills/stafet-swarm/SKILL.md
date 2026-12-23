@@ -31,7 +31,7 @@ admin's `user:`, offer to run it yourself:
 
 ```bash
 stafet service-account create svc:lead --manager user:<them>
-stafet grant svc:lead manage channel:swarms
+stafet grant svc:lead manage 'channel:swarms/*'
 stafet invite svc:lead --out lead.invite
 ```
 
@@ -45,7 +45,7 @@ stafet --profile lead --url <server> service-account login svc:lead --invite lea
 export STAFET_PROFILE=lead
 ```
 
-This one grant covers every channel you will ever make under `swarms`. Do not
+The `/*` is every channel you will ever make under `swarms`; `swarms` is just a name. Do not
 ask for access again for a new swarm.
 
 In the cloud, `STAFET_URL` and `STAFET_TOKEN` (an API key of `svc:lead`) in
@@ -145,15 +145,15 @@ stafet runner start box
 `swarms`**, and holds for every channel you make under it, never per swarm:
 
 ```bash
-stafet grant user:bo read channel:swarms
-stafet grant user:bo post channel:swarms
+stafet grant user:bo read 'channel:swarms/*'
+stafet grant user:bo post 'channel:swarms/*'
 ```
 
 ```bash
 stafet join swarms agent:web/fixer      # the owner runs this, once
 ```
 
-`stafet channel show swarms` lists who joined, and `stafet agent list` who
+`stafet channel show swarms/shop` lists who joined, and `stafet agent list` who
 is online.
 
 **What the work needs** (a repository, an API, a database, anything) goes in the

@@ -51,9 +51,9 @@ The rest is `stafet_policy::may_write`, given facts the server reads:
 | --- | --- |
 | `permit`, `principal == Agent::"x"` | the owner of that agent: the caller, or a `svc:` it holds `manage` on. The owner comes from the directory; an unregistered agent has none, so nobody can permit it |
 | `permit`, `principal in User` or `Svc` | that account: the caller, or a `svc:` it manages |
-| `permit`, `principal in Team::"t"` | a member of the team who also holds `manage` on the path it names; never an everywhere permit |
+| `permit`, `principal in Team::"t"` | a member of the team who also holds `manage` on the path it names and all below it; never an everywhere permit |
 | `permit`, unscoped | nobody, an admin included |
-| `forbid` | an admin anywhere; otherwise whoever holds `manage` on the path it names (a grant on a parent covers the subtree); only an admin forbids everywhere |
+| `forbid` | an admin anywhere; otherwise whoever holds `manage` on the path it names and all below it (`channel:web` and `channel:web/*`, or a `/*` further up); only an admin forbids everywhere |
 
 An admin does not permit another person's agents ([09](09_access.md)).
 "Holds `manage`" is the ordinary grants decision (`Caller::can`), so a grant

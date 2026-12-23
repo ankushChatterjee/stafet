@@ -83,22 +83,22 @@ async fn a_grant_to_an_agent_or_a_hook_is_refused_with_a_way_forward() {
 }
 
 #[tokio::test]
-async fn no_wildcard_names_a_path() {
+async fn a_star_stands_only_at_the_end_of_a_path() {
     let s = server(300).await;
     let admin = s.admin().await;
     for bad in [
         "channel:pay*",
-        "channel:pay/*",
+        "channel:pay/*/eu",
         "channel:*/refunds",
         "channel:p?y",
     ] {
         let (status, body) = grant(&admin, "user:ada", "read", bad).await;
         assert_eq!(status, 400, "{bad}: {body}");
     }
-    // `channel:*` is the one explicit "every channel", and it is not a pattern.
     assert_eq!(grant(&admin, "user:ada", "read", "channel:*").await.0, 200);
     // A prefix covers whole segments: `payments` is not `payments-eu`.
     s.grant("user:bo", Verb::Read, "channel:payments").await;
+    s.grant("user:bo", Verb::Read, "channel:payments/*").await;
     let bo = s.caller("user:bo").await;
     admin
         .post("/channels/payments/refunds/messages", &json!({"text": "a"}))

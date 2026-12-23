@@ -56,11 +56,7 @@ impl Stafet {
         let f = |e: crate::Failure| format!("oracle setup: expected {}, got {}", e.expected, e.got);
         let boss = world.user("owner").await.map_err(f)?;
         world
-            .grant(
-                &boss.principal,
-                Verb::Manage,
-                format!("channel:{}", world.root()),
-            )
+            .grant_tree(&boss.principal, Verb::Manage, world.root())
             .await
             .map_err(f)?;
         let limits = Limits {

@@ -552,6 +552,7 @@ async fn the_list_filters_and_pages() {
     assert_eq!(page2["tasks"][0]["id"].as_str(), Some(ids[2].as_str()));
     // Someone who reads only web/a sees only that.
     s.grant("user:cy", Verb::Read, "channel:web/a").await;
+    s.grant("user:cy", Verb::Read, "channel:web/a/*").await;
     let cy = s.caller("user:cy").await;
     assert_eq!(
         cy.get("/tasks").await.body["tasks"]

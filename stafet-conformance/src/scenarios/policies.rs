@@ -237,8 +237,7 @@ async fn forbid_needs_manage(w: World) -> Check {
         ErrorCode::Forbidden,
         "a forbid by someone who does not manage the path",
     )?;
-    w.grant(&u.principal, Verb::Manage, format!("channel:{c}"))
-        .await?;
+    w.grant_tree(&u.principal, Verb::Manage, &c).await?;
     let below = c.child("below").map_err(|e| fail("a path", e.0))?;
     let p = ok(
         u.client.policies().create(&forbid(&below)).await,
@@ -288,8 +287,7 @@ async fn person_and_agent(w: &World) -> Check<(Actor, Actor)> {
 async fn lets_in(w: &World, who: &[&Actor]) -> Check {
     for a in who {
         for verb in [Verb::Read, Verb::Post] {
-            w.grant(&a.principal, verb, format!("channel:{}", w.root()))
-                .await?;
+            w.grant_tree(&a.principal, verb, w.root()).await?;
         }
     }
     Ok(())

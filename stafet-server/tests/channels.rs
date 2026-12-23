@@ -32,9 +32,12 @@ async fn setup() -> (
         .await;
     }
     s.grant("user:lead", Verb::Manage, "channel:swarm").await;
+    s.grant("user:lead", Verb::Manage, "channel:swarm/*").await;
     // The worker's owner takes part: joining gives no right to read or post.
     s.grant("user:ada", Verb::Read, "channel:swarm").await;
+    s.grant("user:ada", Verb::Read, "channel:swarm/*").await;
     s.grant("user:ada", Verb::Post, "channel:swarm").await;
+    s.grant("user:ada", Verb::Post, "channel:swarm/*").await;
     let orch = s.caller(ORCH).await;
     let lead = s.caller("user:lead").await;
     (s, orch, lead)
@@ -108,7 +111,7 @@ async fn only_posters_start_threads_and_tasks_and_others_reply() {
 #[tokio::test]
 async fn a_service_account_can_be_the_poster_of_a_channel_it_manages() {
     let (s, orch, _lead) = setup().await;
-    s.grant("svc:shop-lead", Verb::Manage, "channel:swarm")
+    s.grant("svc:shop-lead", Verb::Manage, "channel:swarm/*")
         .await;
     let svc = s.caller("svc:shop-lead").await;
     let r = set(&svc, "swarm/shop", json!({"posters": ["svc:shop-lead"]})).await;
@@ -250,8 +253,11 @@ async fn a_join_is_the_owners_to_write_where_they_may_read() {
     // Who can't read the channel isn't told it exists; a reader is told why.
     assert_eq!(join(&bo, "swarm/acme", WORKER).await.status, 404);
     assert_eq!(join(&ada, "elsewhere", WORKER).await.status, 404);
-    s.grant("user:bo", Verb::Read, "channel:swarm").await;
-    assert_eq!(join(&bo, "swarm/acme", WORKER).await.status, 403);
+    s.grant("user:bo", Verb::Read, "channel:swarm/*").await;
+    // Reading what is below is enough to join at the top of it.
+    for c in ["swarm/acme", "swarm"] {
+        assert_eq!(join(&bo, c, WORKER).await.status, 403, "{c}");
+    }
     // No agent joins anything: not itself, and not its orchestrator for it.
     let worker = s.caller(WORKER).await;
     for c in [&worker, &orch] {
@@ -325,7 +331,7 @@ async fn the_ranker_follows_a_channel_made_after_it_started_with_no_grant() {
     assert_eq!(r.status, 201, "{:?}", r.body);
     let id = r.body["id"].as_str().unwrap().to_owned();
 
-    let r = ranker.get(&format!("/events?cursor={end}")).await;
+    let r = ranker.events(&format!("cursor={end}")).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     let seen = r.body["events"]
         .as_array()

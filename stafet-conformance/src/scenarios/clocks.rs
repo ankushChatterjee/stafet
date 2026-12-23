@@ -301,12 +301,7 @@ async fn deadline_blocks_ready(w: World) -> Check {
 
 async fn reopen_needs_owner(w: World) -> Check {
     let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
-    w.grant(
-        &agent.principal,
-        Verb::Read,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&agent.principal, Verb::Read, w.root()).await?;
     let t = boss
         .client
         .tasks()

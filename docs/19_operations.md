@@ -132,7 +132,7 @@ the SDKs wait out by themselves. No other ID's allowance is touched.
 stafet service-account create svc:lead --manager user:ada
 ```
 ```bash
-stafet grant svc:lead manage channel:swarms
+stafet grant svc:lead manage 'channel:swarms/*'
 ```
 ```bash
 stafet api-key new svc:lead --name fleet --ttl 90d --out fleet.key
@@ -152,9 +152,9 @@ repository each need nothing done on any machine. The account owns the workers
 and writes the tasks, so no policy or join is needed. A rolling set of machines
 can share one image with these two lines.
 
-The price is that each machine holds a key that manages `swarms`. To avoid it,
+The price is that each machine holds a key that manages every channel under `swarms`. To avoid it,
 let a second account own the workers and run the machines: grant `svc:fleet`
-read and post on `channel:swarms`, and put `takes_from: [svc:lead]` in each
+read and post on `channel:swarms/*`, and put `takes_from: [svc:lead]` in each
 `agent.yaml`. Both hold for every channel under `swarms`, now and later.
 
 

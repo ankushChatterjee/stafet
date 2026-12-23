@@ -38,8 +38,8 @@ pub struct Decision {
 /// May `caller` do `verb` to `resource`?
 ///
 /// A grant applies when its principal is the caller, `everyone`, or a team
-/// the caller is in; its resource covers this one (a channel covers its
-/// subtree, `channel:*` every channel); and its verb is this one, or it is
+/// the caller is in; its resource covers this one (`channel:web` is
+/// that channel alone, `channel:web/*` those below it, `channel:*` every one); and its verb is this one, or it is
 /// `manage` on a channel and the verb is read, post or label.
 ///
 /// `agent:ranker`, the board's router, reads every channel without a
@@ -53,11 +53,7 @@ pub fn decide(
     resource: &Resource,
 ) -> Decision {
     let me = &caller.principal;
-    if verb == Verb::Read
-        && matches!(resource, Resource::Channel(_) | Resource::AllChannels)
-        && caller.attempt.is_none()
-        && *me == ranker()
-    {
+    if verb == Verb::Read && is_channel(resource) && caller.attempt.is_none() && *me == ranker() {
         return Decision { allowed: true };
     }
     let is_me = |p: &Principal| {
@@ -70,13 +66,20 @@ pub fn decide(
         g.verb == verb
             || (g.verb == Verb::Manage
                 && matches!(verb, Verb::Read | Verb::Post | Verb::Label)
-                && matches!(g.resource, Resource::Channel(_) | Resource::AllChannels))
+                && is_channel(&g.resource))
     };
     Decision {
         allowed: grants
             .iter()
             .any(|g| is_me(&g.principal) && verb_ok(g) && g.resource.covers(resource)),
     }
+}
+
+fn is_channel(r: &Resource) -> bool {
+    matches!(
+        r,
+        Resource::Channel(_) | Resource::Below(_) | Resource::AllChannels
+    )
 }
 
 /// The board's router: `agent:ranker`, a reserved name.
@@ -183,10 +186,21 @@ mod tests {
     }
 
     #[test]
-    fn manage_implies_read_post_label_in_the_subtree() {
+    fn manage_implies_read_post_label_and_reaches_below_only_with_a_star() {
         let gs = [g("user:ada", Verb::Manage, "channel:web")];
+        let below = [g("user:ada", Verb::Manage, "channel:web/*")];
         for v in [Verb::Read, Verb::Post, Verb::Label, Verb::Manage] {
-            assert!(can(&gs, &[], "user:ada", v, "channel:web/reviews"), "{v}");
+            for (r, one, star) in [
+                ("channel:web", true, false),
+                ("channel:web/reviews", false, true),
+                ("channel:web/a/b", false, true),
+                ("channel:web/*", false, true),
+                ("channel:webhooks", false, false),
+                ("channel:*", false, false),
+            ] {
+                assert_eq!(can(&gs, &[], "user:ada", v, r), one, "{v} {r}");
+                assert_eq!(can(&below, &[], "user:ada", v, r), star, "{v} {r}");
+            }
         }
         assert!(!can(&gs, &[], "user:ada", Verb::Read, "channel:webhooks"));
         assert!(!can(&gs, &[], "user:ada", Verb::Instruct, "channel:web"));
@@ -195,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_ranker_reads_every_channel_and_nothing_more() {
-        for r in ["channel:swarms/new", "channel:*", "channel:ops"] {
+        for r in ["channel:swarms/new", "channel:ops/*", "channel:*"] {
             assert!(can(&[], &[], "agent:ranker", Verb::Read, r), "{r}");
         }
         assert!(!can(&[], &[], "agent:ranker", Verb::Post, "channel:ops"));
@@ -239,7 +253,8 @@ mod tests {
             "channel:anything/deep"
         ));
         assert!(!can(&gs, &m, "user:bob", Verb::Read, "channel:anything"));
-        assert!(can(&gs, &m, "user:bob", Verb::Post, "channel:lobby/x"));
+        assert!(can(&gs, &m, "user:bob", Verb::Post, "channel:lobby"));
+        assert!(!can(&gs, &m, "user:bob", Verb::Post, "channel:lobby/x"));
         assert!(!can(&gs, &m, "user:ada", Verb::Read, "agent:x"));
     }
 
@@ -271,7 +286,13 @@ mod tests {
             "everyone",
             "agent:fixer",
         ];
-        const WHAT: [&str; 4] = ["channel:web", "channel:web/api", "channel:*", "channel:ops"];
+        const WHAT: [&str; 5] = [
+            "channel:web",
+            "channel:web/*",
+            "channel:web/api",
+            "channel:*",
+            "channel:ops",
+        ];
         const READS: [Verb; 3] = [Verb::Read, Verb::Post, Verb::Label];
 
         fn grants() -> impl Strategy<Value = Vec<Grant>> {

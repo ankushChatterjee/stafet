@@ -245,8 +245,10 @@ impl FromStr for Verb {
 /// What a grant is on.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Resource {
-    /// A channel and everything under it.
+    /// One channel, and none below it.
     Channel(ChannelPath),
+    /// Every channel below one, at any depth, and not that one (`web/*`).
+    Below(ChannelPath),
     /// Every channel.
     AllChannels,
     /// An agent, named as its principal's name (`web/web-fixer`).
@@ -273,8 +275,9 @@ impl Resource {
     /// Whether a grant on `self` reaches `other`.
     pub fn covers(&self, other: &Resource) -> bool {
         match (self, other) {
-            (Self::AllChannels, Self::Channel(_) | Self::AllChannels) => true,
-            (Self::Channel(a), Self::Channel(b)) => a.covers(b),
+            (Self::AllChannels, Self::Channel(_) | Self::Below(_) | Self::AllChannels) => true,
+            (Self::Below(a), Self::Channel(b)) => a != b && a.covers(b),
+            (Self::Below(a), Self::Below(b)) => a.covers(b),
             (a, b) => a == b,
         }
     }
@@ -284,6 +287,7 @@ impl fmt::Display for Resource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Channel(c) => write!(f, "channel:{c}"),
+            Self::Below(c) => write!(f, "channel:{c}/*"),
             Self::AllChannels => f.write_str("channel:*"),
             Self::Agent(n) => write!(f, "agent:{n}"),
             Self::Svc(n) => write!(f, "svc:{n}"),
@@ -301,7 +305,10 @@ impl FromStr for Resource {
         };
         match kind {
             "channel" if name == "*" => Ok(Self::AllChannels),
-            "channel" => Ok(Self::Channel(name.parse()?)),
+            "channel" => match name.strip_suffix("/*") {
+                Some(above) => Ok(Self::Below(above.parse()?)),
+                None => Ok(Self::Channel(name.parse()?)),
+            },
             "agent" => {
                 check_name("agent", name, true)?;
                 Ok(Self::Agent(name.to_owned()))
@@ -364,10 +371,23 @@ mod tests {
         let all: Resource = "channel:*".parse().unwrap();
         let web: Resource = "channel:web".parse().unwrap();
         let rev: Resource = "channel:web/reviews".parse().unwrap();
-        assert!(all.covers(&rev) && web.covers(&rev) && !rev.covers(&web));
+        let below: Resource = "channel:web/*".parse().unwrap();
+        let deep: Resource = "channel:web/reviews/*".parse().unwrap();
+        let near: Resource = "channel:webhooks".parse().unwrap();
+        assert_eq!(below.to_string(), "channel:web/*");
+        assert!(all.covers(&rev) && all.covers(&below) && !below.covers(&all));
+        assert!(web.covers(&web) && !web.covers(&rev) && !web.covers(&below));
+        assert!(below.covers(&rev) && below.covers(&deep) && below.covers(&below));
+        assert!(!below.covers(&web) && !below.covers(&near) && !deep.covers(&below));
+        assert!(!deep.covers(&rev) && !rev.covers(&deep));
         assert!(!all.covers(&"agent:x".parse().unwrap()));
         for bad in [
             "channel:",
+            "channel:/*",
+            "channel:*/*",
+            "channel:*/reviews",
+            "channel:web*",
+            "channel:web/*/reviews",
             "thing:x",
             // Secrets left the protocol; a `use` grant is gone with them.
             "secret:GITHUB_TOKEN",

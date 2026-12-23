@@ -77,7 +77,7 @@ fn vet_source(source: &str) -> Result<Vetted> {
 
 /// What the caller may write, as [`may_write`] asks it. The caller acts as
 /// itself and as a service account it manages; it manages a path when the
-/// grants say so (an admin does everywhere). `owner` is the owner of the
+/// grants say so for it and all below (an admin does everywhere). `owner` is the owner of the
 /// agent the policy names, if it names one.
 fn writer_for(caller: &Caller, v: &Vetted, owner: Option<&Principal>) -> Writer {
     let acts_as = |a: &Principal| {
@@ -108,7 +108,7 @@ fn writer_for(caller: &Caller, v: &Vetted, owner: Option<&Principal>) -> Writer 
         manages: v
             .path
             .iter()
-            .filter(|p| caller.can_on_channel(Verb::Manage, p))
+            .filter(|p| caller.can_on_tree(Verb::Manage, p))
             .cloned()
             .collect(),
     }

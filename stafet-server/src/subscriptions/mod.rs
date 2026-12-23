@@ -98,13 +98,17 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Where it covers: a channel and below, or every channel.
-fn scope(under: Option<&ChannelPath>) -> Resource {
-    under.map_or(Resource::AllChannels, |c| Resource::Channel(c.clone()))
+/// Whether the caller manages all it covers: a channel and those below, or
+/// every channel.
+fn manages(caller: &Caller, under: Option<&ChannelPath>) -> bool {
+    match under {
+        Some(c) => caller.can_on_tree(Verb::Manage, c),
+        None => caller.can(Verb::Manage, &Resource::AllChannels),
+    }
 }
 
 fn require_manage(caller: &Caller, under: Option<&ChannelPath>, name: &str) -> Result<()> {
-    if caller.can(Verb::Manage, &scope(under)) {
+    if manages(caller, under) {
         Ok(())
     } else {
         Err(Error::not_found(format!("no subscription {name}")))
@@ -230,7 +234,7 @@ async fn list(State(ctx): State<Ctx>, caller: Caller) -> Result<Json<edges::Subs
         .filter(|s| {
             s.as_ref().map_or(true, |s| {
                 // The sender follows every subscription.
-                caller.principal == sender() || caller.can(Verb::Manage, &scope(s.under.as_ref()))
+                caller.principal == sender() || manages(&caller, s.under.as_ref())
             })
         })
         .collect::<Result<_>>()?;

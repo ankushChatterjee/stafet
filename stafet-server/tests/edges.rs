@@ -81,6 +81,7 @@ async fn subscriptions_need_a_master_key() {
 async fn a_subscriptions_key_is_shown_once_then_only_to_the_sender() {
     let (s, _key) = support::with_keyring().await;
     s.grant("user:ada", Verb::Manage, "channel:web").await;
+    s.grant("user:ada", Verb::Manage, "channel:web/*").await;
     let ada = s.caller("user:ada").await;
     let bob = s.caller("user:bob").await;
     let sender = s.caller("agent:sender").await;

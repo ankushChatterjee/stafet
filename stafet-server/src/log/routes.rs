@@ -9,7 +9,7 @@ use axum::{
 };
 use stafet_kernel::{Caller, Ctx, Error, Path, Query, Result, Write};
 use stafet_proto::{
-    ChannelPath, Id, IdKind, Message, Verb,
+    ChannelPath, Id, IdKind, Message, Resource, Verb,
     api::log::{
         ChannelSummary, Channels, ChannelsQuery, CloseChannel, JoinRequest, LabelRequest, Members,
         Messages, MessagesQuery, PostMessage, PutChannelSettings, Thread, ThreadQuery,
@@ -129,6 +129,13 @@ pub(super) async fn channel_post(
         let channel = split(&rest, "close")?;
         caller.require_on_channel(Verb::Manage, &channel)?;
         let b: CloseChannel = body(w.body)?;
+        if b.under && !caller.can_on_tree(Verb::Manage, &channel) {
+            return Err(Error::forbidden(format!(
+                "{} may not manage every channel under {channel}",
+                caller.principal
+            ))
+            .with_hint(format!("that takes manage on channel:{channel}/* too")));
+        }
         let mut tx = ctx.begin([&channel]).await?;
         if let Some(r) = tx.replay(&caller, w.idempotency.as_ref()).await? {
             return Ok(r);
@@ -191,7 +198,9 @@ async fn join(
         );
     }
     // Who may not read the channel learns nothing about it.
-    if !caller.can_on_channel(Verb::Read, &channel) {
+    if !caller.can_on_channel(Verb::Read, &channel)
+        && !caller.can(Verb::Read, &Resource::Below(channel.clone()))
+    {
         return Err(Error::not_found(format!("no channel {channel}")));
     }
     let agent = w.body.agent;

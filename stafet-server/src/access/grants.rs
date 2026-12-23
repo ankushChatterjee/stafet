@@ -95,23 +95,29 @@ pub async fn remove_kept(
     .rows_affected())
 }
 
-/// Grants on `resource` or anything under it, and to `principal`.
+/// Grants on `resource` or anything under it (`channel:web/*`: only what is
+/// under it), and to `principal`.
 pub async fn list(
     conn: &mut PgConnection,
     resource: Option<&Resource>,
     principal: Option<&Principal>,
 ) -> Result<Vec<Grant>> {
+    let (under, itself) = match resource {
+        Some(Resource::Below(c)) => (Some(format!("channel:{c}")), false),
+        r => (r.map(ToString::to_string), true),
+    };
     let rows = sqlx::query(
         "select principal, verb, resource from grants
          -- `host` and `use` grants, and anything on a secret, are unused
          -- since the identity rework: the rows stay and are ignored.
          where verb not in ('host', 'use') and resource not like 'secret:%'
-           and ($1::text is null or resource = $1 or starts_with(resource, $1 || '/'))
+           and ($1::text is null or ($3 and resource = $1) or starts_with(resource, $1 || '/'))
            and ($2::text is null or principal = $2)
          order by resource, principal, verb",
     )
-    .bind(resource.map(ToString::to_string))
+    .bind(under)
     .bind(principal.map(ToString::to_string))
+    .bind(itself)
     .fetch_all(conn)
     .await?;
     rows.iter().map(grant).collect()

@@ -102,6 +102,15 @@ insert into channel_openers (channel, opener, opened_at)
     select channel, null, null from channel_heads;
 ";
 
+// A grant on a channel used to reach all below it, which now takes one on
+// `channel:web/*` as well: whoever had both keeps both.
+const V3: &str = "
+insert into grants (principal, verb, resource, created_by, created_at)
+    select principal, verb, resource || '/*', created_by, created_at from grants
+    where resource like 'channel:%' and resource not like '%*'
+    on conflict do nothing;
+";
+
 static MIGRATIONS: &[Migration] = &[
     Migration {
         number: 1,
@@ -112,6 +121,11 @@ static MIGRATIONS: &[Migration] = &[
         number: 2,
         name: "who opened each channel",
         sql: V2,
+    },
+    Migration {
+        number: 3,
+        name: "grants below a channel are their own",
+        sql: V3,
     },
 ];
 

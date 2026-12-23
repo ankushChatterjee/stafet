@@ -23,10 +23,12 @@ async fn board() -> TestServer {
     .await
 }
 
-/// Someone who may post in `web` and does not manage it.
+/// Someone who may post in `web` and below, and manages none of it.
 async fn member(s: &TestServer, who: &str) -> TestCaller {
-    s.grant(who, Verb::Read, "channel:web").await;
-    s.grant(who, Verb::Post, "channel:web").await;
+    for all in ["channel:web", "channel:web/*"] {
+        s.grant(who, Verb::Read, all).await;
+        s.grant(who, Verb::Post, all).await;
+    }
     s.caller(who).await
 }
 
@@ -91,6 +93,7 @@ async fn whoever_may_post_adds_and_a_channel_below_inherits() {
     let ci = member(&s, "svc:ci").await;
     let eve = s.caller("user:eve").await;
     s.grant("user:eve", Verb::Read, "channel:web").await;
+    s.grant("user:eve", Verb::Read, "channel:web/*").await;
     shared(
         &ada,
         "web",

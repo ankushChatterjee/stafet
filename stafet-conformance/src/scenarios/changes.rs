@@ -27,12 +27,8 @@ use crate::{
 async fn block_and_unblock(w: World) -> Check {
     let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
     let stranger = w.user("reader").await?;
-    w.grant(
-        &stranger.principal,
-        Verb::Read,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&stranger.principal, Verb::Read, w.root())
+        .await?;
     let q = BlockRequest {
         request: None,
         kind: HoldKind::Question,
@@ -102,12 +98,8 @@ async fn block_and_unblock(w: World) -> Check {
 async fn approval_takes_a_person(w: World) -> Check {
     let (boss, agent) = boss_and_agent(&w, Limits::default()).await?;
     let lead = w.agent("lead", &[]).await?;
-    w.grant(
-        &lead.principal,
-        Verb::Manage,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&lead.principal, Verb::Manage, w.root())
+        .await?;
     let t = boss
         .client
         .tasks()
@@ -458,12 +450,8 @@ async fn preempt_cancel_reopen(w: World) -> Check {
         .await?;
     eq(r.state, TaskState::Ready, "a reopened canceled task")?;
     let reader = w.user("reader").await?;
-    w.grant(
-        &reader.principal,
-        Verb::Read,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&reader.principal, Verb::Read, w.root())
+        .await?;
     refused(
         reader
             .client
@@ -646,12 +634,8 @@ async fn set_needs_rules(w: World) -> Check {
         "a task needing itself",
     )?;
     let reader = w.user("reader").await?;
-    w.grant(
-        &reader.principal,
-        Verb::Read,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&reader.principal, Verb::Read, w.root())
+        .await?;
     refused(
         reader.client.tasks().needs(&b.id, &n(vec![])).await,
         ErrorCode::Forbidden,

@@ -29,7 +29,9 @@ async fn closing_a_channel_ends_its_work_and_nothing_elsewhere() {
 
     // Posting there is not enough to close it.
     s.grant("user:bob", Verb::Post, "channel:swarms").await;
+    s.grant("user:bob", Verb::Post, "channel:swarms/*").await;
     s.grant("user:bob", Verb::Read, "channel:swarms").await;
+    s.grant("user:bob", Verb::Read, "channel:swarms/*").await;
     let bob = s.caller("user:bob").await;
     let close = json!({"under": true});
     let r = bob.post("/channels/swarms/one/close", &close).await;

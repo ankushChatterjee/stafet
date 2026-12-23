@@ -37,12 +37,8 @@ pub(super) fn new_task(w: &World, assignee: Option<&Principal>) -> CreateTask {
 /// A boss who may post, and an agent that takes the boss's tasks.
 pub(super) async fn boss_and_agent(w: &World, limits: Limits) -> Check<(Actor, Actor)> {
     let boss = w.user("boss").await?;
-    w.grant(
-        &boss.principal,
-        Verb::Manage,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&boss.principal, Verb::Manage, w.root())
+        .await?;
     let agent = w.agent_with("worker", &[&boss.principal], limits).await?;
     Ok((boss, agent))
 }
@@ -63,8 +59,7 @@ pub(super) fn reason(r: &str) -> Reason {
 async fn create_defaults(w: World) -> Check {
     let boss = w.user("boss").await?;
     for verb in [Verb::Read, Verb::Post] {
-        w.grant(&boss.principal, verb, format!("channel:{}", w.root()))
-            .await?;
+        w.grant_tree(&boss.principal, verb, w.root()).await?;
     }
     let t = ok(
         boss.client.tasks().create(&new_task(&w, None)).await,
@@ -129,12 +124,8 @@ async fn create_refusals(w: World) -> Check {
         "an admin's task for an agent that does not take it",
     )?;
     let reader = w.user("reader").await?;
-    w.grant(
-        &reader.principal,
-        Verb::Read,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&reader.principal, Verb::Read, w.root())
+        .await?;
     refused(
         reader.client.tasks().create(&new_task(&w, None)).await,
         ErrorCode::Forbidden,
@@ -720,12 +711,8 @@ async fn person_tasks(w: World) -> Check {
 
 async fn attempt_token_scope(w: World) -> Check {
     let boss = w.user("boss").await?;
-    w.grant(
-        &boss.principal,
-        Verb::Manage,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&boss.principal, Verb::Manage, w.root())
+        .await?;
     let agent = w.agent("bare", &[&boss.principal]).await?;
     let t = boss
         .client
@@ -765,12 +752,8 @@ async fn attempt_token_scope(w: World) -> Check {
         ErrorCode::NotFound,
         "an attempt reading another task",
     )?;
-    w.grant(
-        &agent.principal,
-        Verb::Manage,
-        format!("channel:{}", w.root()),
-    )
-    .await?;
+    w.grant_tree(&agent.principal, Verb::Manage, w.root())
+        .await?;
     let s = PutChannelSettings {
         person: None,
         start_deadline: Some(9),

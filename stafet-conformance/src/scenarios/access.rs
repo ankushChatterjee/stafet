@@ -182,8 +182,12 @@ async fn can_explains(w: World) -> Check {
     let deeper = c.child("deeper").map_err(|e| fail("a channel", e.0))?;
     let ask =
         |verb| EvaluationRequest::grant(&u.principal, verb, &Resource::Channel(deeper.clone()));
+    let no = u.client.access().can(&ask(Verb::Read)).await?;
+    eq(no.decision, false, "read under a channel granted alone")?;
+    w.grant(&u.principal, Verb::Read, format!("channel:{c}/*"))
+        .await?;
     let yes = u.client.access().can(&ask(Verb::Read)).await?;
-    eq(yes.decision, true, "read under a granted channel")?;
+    eq(yes.decision, true, "read below a channel granted with /*")?;
     eq(yes.context.verdict, Verdict::Allow, "its verdict")?;
     let no = u.client.access().can(&ask(Verb::Post)).await?;
     eq(no.decision, false, "post with only read")?;
@@ -291,8 +295,7 @@ async fn grants_cover_subchannels(w: World) -> Check {
         a.log().post(c, &post("x")).await?;
     }
     let u = w.user("manager").await?;
-    w.grant(&u.principal, Verb::Manage, format!("channel:{web}"))
-        .await?;
+    w.grant_tree(&u.principal, Verb::Manage, &web).await?;
     ok(
         u.client.log().post(&under, &post("y")).await,
         "manage on web posting in web/reviews",

@@ -245,6 +245,7 @@ async fn who_may_write_what_is_decided_by_the_grants() {
     // A forbid: whoever manages the path, or an admin; not others.
     assert_eq!(put(&bob, &forbid("who/a")).await.0, 403);
     s.grant("user:bob", Verb::Manage, "channel:who").await;
+    s.grant("user:bob", Verb::Manage, "channel:who/*").await;
     assert_eq!(
         put(&bob, &forbid("who/a/deeper")).await.0,
         201,
@@ -272,6 +273,7 @@ async fn who_may_write_what_is_decided_by_the_grants() {
     assert_eq!(put(&bob, &team).await.0, 201);
     let outsider = s.caller("user:eve").await;
     s.grant("user:eve", Verb::Manage, "channel:who").await;
+    s.grant("user:eve", Verb::Manage, "channel:who/*").await;
     assert_eq!(put(&outsider, &team).await.0, 403, "eve is not in the team");
 
     // A service account's agents: whoever manages the account.
@@ -319,6 +321,7 @@ async fn an_agent_or_a_runner_attempt_does_not_write_policies() {
     let agent = s.caller("agent:ada-bot").await;
     // Its owner manages the path: the agent still writes no policy.
     s.grant("user:ada", Verb::Manage, "channel:ag").await;
+    s.grant("user:ada", Verb::Manage, "channel:ag/*").await;
     for src in [forbid("ag"), join("ada-bot", "ag")] {
         let (st, body) = put(&agent, &src).await;
         assert_eq!(st, 403, "{body}");
@@ -356,6 +359,7 @@ async fn a_policy_is_read_by_those_who_may_read_its_path() {
     let ada = s.caller("user:ada").await;
     let bob = s.caller("user:bob").await;
     s.grant("user:ada", Verb::Manage, "channel:vis").await;
+    s.grant("user:ada", Verb::Manage, "channel:vis/*").await;
     let mine = made(&ada, &forbid("vis/x")).await;
     let secret = made(&admin, &forbid("hidden/x")).await;
     let everywhere = made(
@@ -494,6 +498,7 @@ async fn the_agents_a_path_may_name_come_from_the_same_index() {
     let ada = s.caller("user:ada").await;
     agent_of(&s, "ada-bot", "user:ada").await;
     s.grant("user:ada", Verb::Manage, "channel:cand").await;
+    s.grant("user:ada", Verb::Manage, "channel:cand/*").await;
     made(&ada, &join("ada-bot", "cand")).await;
     let takes = takes_from_policy(
         &Principal::agent("ada-bot").unwrap(),

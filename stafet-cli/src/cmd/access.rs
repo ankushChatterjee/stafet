@@ -22,13 +22,13 @@ use crate::{
 /// Let a principal do something to a resource.
 #[derive(Args)]
 #[command(
-    after_help = "examples:\n  stafet grant team:web post channel:web\n  stafet grant user:bo manage svc:ci"
+    after_help = "examples:\n  stafet grant team:web post channel:web\n  stafet grant svc:lead manage 'channel:swarms/*'\n  stafet grant user:bo manage svc:ci"
 )]
 pub struct GrantArgs {
     principal: Principal,
     /// read, post, label or manage.
     verb: Verb,
-    /// channel:NAME, channel:*, agent:NAME or svc:NAME.
+    /// channel:NAME, 'channel:NAME/*' for all below it, 'channel:*', agent:NAME or svc:NAME.
     resource: Resource,
 }
 
@@ -61,7 +61,7 @@ pub struct CanArgs {
     /// read, post, label or manage; or take or obey, about an agent.
     #[arg(value_parser = parse_asked)]
     action: Asked,
-    /// channel:NAME, channel:*, agent:NAME or svc:NAME. For take and obey, a
+    /// channel:NAME, 'channel:NAME/*', 'channel:*', agent:NAME or svc:NAME. For take and obey, a
     /// task's ID, or channel:NAME for a task not posted yet.
     resource: String,
     /// For take and obey: which agent. Without it, you, if you are one.

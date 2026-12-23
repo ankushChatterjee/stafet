@@ -10,7 +10,7 @@ so it cannot learn that the thing exists.
   is the runner session (`ses_…`) an attempt token came through. `attempt` is set for
   an attempt token, which covers one claim.
 - **A grant** says a principal may do a verb to a resource:
-  `read`, `post`, `label` or `manage` on a channel or `channel:*`;
+  `read`, `post`, `label` or `manage` on [channels](#which-channels);
   `manage` on a service account (`svc:NAME`). A grant to a
   team covers its members, and one to `everyone` covers anyone signed in.
 - **Grants go to accounts.** `read`, `post`, `label` and `manage` are
@@ -43,8 +43,8 @@ so it cannot learn that the thing exists.
   maker was recorded as an agent, as old ones may be, acts for that agent's
   owner; one with none acts for nobody and is refused. Its posts and tasks
   record the maker as their opener and origin.
-- **`manage` on a channel** includes `read`, `post` and `label` there and
-  below, and lets the caller change grants and settings there.
+- **`manage` on a channel** includes `read`, `post` and `label` there, and
+  lets the caller change grants and settings there.
 - **Admins** are the members of `team:admin`. An admin may do anything
   except have someone else's agent work: that is its owner's to permit
   ([20](20_policies.md#who-may-write-what)).
@@ -143,9 +143,36 @@ Part of a name (`web-*`) is refused. It is used for the agents a runner serves
 and the credentials it holds for them: always the account's own agents that
 match at each moment.
 
-Grants, `--share` of a credential and policies take no pattern. Anyone may
+A grant to a principal and a policy take no pattern of agents. Anyone may
 register a free name, so a pattern there would hand the right to whoever takes
 a name that matches it; a team says the same thing with a list its owner keeps.
+A grant may be on every channel below one, because only who manages those
+makes one there.
+
+### Which channels
+
+| A grant on | Reaches | Not |
+| --- | --- | --- |
+| `channel:web` | that channel | `web/api` |
+| `channel:web/*` | `web/api`, `web/api/v2`, and any made there later | `web`, `webhooks` |
+| `channel:*` | every channel | |
+
+The `*` stands only at the end, after a `/` or alone. For a channel and all below it, grant
+both. In a shell, quote it: `stafet grant svc:lead manage 'channel:swarms/*'`.
+
+- **To give `web/*` away**, you must manage `web/*`; `manage` on `web` is not enough.
+- **What acts on a whole tree at once takes both**: closing a channel with
+  `--under`, a subscription `--under` a channel, and a policy that names a path
+  (`Caller::can_on_tree`). `join` changes only what one's own agent takes, so it needs
+  `read` on either.
+- **What a channel passes down is not a right**: its settings and
+  resources still apply below it, so whoever manages `web` sets the defaults of
+  `web/api`.
+
+Until 2026-12-23 a grant on `web` reached all below without saying so. Migration 3 of the kernel
+wrote the second grant for each one there was, so nobody lost anything. A server
+from before it does not know `web/*` and refuses every request of an account that
+holds one, so do not run the two versions side by side; none was released.
 
 ### POST /can
 

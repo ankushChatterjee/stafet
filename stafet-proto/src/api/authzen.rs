@@ -258,7 +258,13 @@ mod tests {
             let p: Principal = s.parse().unwrap();
             assert_eq!(Entity::principal(&p).as_principal().unwrap(), p);
         }
-        for s in ["channel:web/x", "channel:*", "agent:web/fixer", "svc:ci"] {
+        for s in [
+            "channel:web/x",
+            "channel:web/*",
+            "channel:*",
+            "agent:web/fixer",
+            "svc:ci",
+        ] {
             let r: Resource = s.parse().unwrap();
             assert_eq!(Entity::resource(&r).as_resource().unwrap(), r);
         }

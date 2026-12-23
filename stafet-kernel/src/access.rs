@@ -226,6 +226,12 @@ impl Caller {
         self.can(verb, &Resource::Channel(channel.clone()))
     }
 
+    /// Whether it may do `verb` in `channel` and in every channel below, for
+    /// what acts on all of them at once.
+    pub fn can_on_tree(&self, verb: Verb, channel: &ChannelPath) -> bool {
+        self.can_on_channel(verb, channel) && self.can(verb, &Resource::Below(channel.clone()))
+    }
+
     /// Refuses with 404 if the caller may not read `channel`, else with 403
     /// if it may not do `verb` there. A caller who cannot read a thing
     /// cannot learn that it exists.

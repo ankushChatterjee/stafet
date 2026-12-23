@@ -29,7 +29,9 @@ async fn setup() -> (TestServer, TestCaller, TestCaller) {
     agent_of(&s, "mine", "user:ada", &[], 5).await;
     let ada = poster(&s, "user:ada", "web").await;
     s.grant("user:bob", Verb::Read, "channel:web").await;
+    s.grant("user:bob", Verb::Read, "channel:web/*").await;
     s.grant("user:bob", Verb::Post, "channel:web").await;
+    s.grant("user:bob", Verb::Post, "channel:web/*").await;
     let bob = s.caller("user:bob").await;
     (s, ada, bob)
 }
@@ -112,6 +114,7 @@ async fn candidates_are_who_the_policies_and_the_default_let_take_it() {
         agent_of(&s, name, owner, &[], 1).await;
     }
     s.grant("user:cy", Verb::Read, "channel:web").await;
+    s.grant("user:cy", Verb::Read, "channel:web/*").await;
     write(&ada, &joins("agent:joined", "web")).await;
     write(&ada, &takes("agent:listed", "user:bob")).await;
     // Of a channel beside this one, and of someone else's tasks.
@@ -126,6 +129,7 @@ async fn candidates_are_who_the_policies_and_the_default_let_take_it() {
         .put("/teams/crew", &json!({"members": ["user:cy"]}))
         .await;
     s.grant("user:cy", Verb::Manage, "channel:web/x").await;
+    s.grant("user:cy", Verb::Manage, "channel:web/x/*").await;
     write(
         &cy,
         "permit (principal in Team::\"crew\", action == Action::\"take\", resource in Channel::\"web/x\");",

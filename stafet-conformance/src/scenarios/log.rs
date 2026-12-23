@@ -59,8 +59,7 @@ async fn shares_by_name(w: World) -> Check {
     let a = &w.admin().client;
     let (top, c) = (w.channel("a"), w.channel("a/b"));
     let reader = w.user("reader").await?;
-    w.grant(&reader.principal, Verb::Read, format!("channel:{top}"))
-        .await?;
+    w.grant_tree(&reader.principal, Verb::Read, &top).await?;
     let patch = |v: serde_json::Value| -> Patch { serde_json::from_value(v).expect("a patch") };
     let none = std::collections::BTreeMap::new();
     let docs = json!({"docs": {"url": "https://a.com", "n": 1}});
@@ -303,8 +302,7 @@ async fn settings_are_inherited(w: World) -> Check {
         "start_deadline 0",
     )?;
     let reader = w.user("reader").await?;
-    w.grant(&reader.principal, Verb::Read, format!("channel:{parent}"))
-        .await?;
+    w.grant_tree(&reader.principal, Verb::Read, &parent).await?;
     refused(
         reader.client.log().put_settings(&child, &own).await,
         ErrorCode::Forbidden,

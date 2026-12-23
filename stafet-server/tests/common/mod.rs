@@ -83,8 +83,10 @@ pub async fn agent_with(s: &TestServer, name: &str, decl: Value) -> Resp {
 
 /// A user who manages `channel` and may instruct every agent it names.
 pub async fn poster(s: &TestServer, who: &str, channel: &str) -> TestCaller {
-    s.grant(who, Verb::Manage, &format!("channel:{channel}"))
-        .await;
+    for all in ["", "/*"] {
+        s.grant(who, Verb::Manage, &format!("channel:{channel}{all}"))
+            .await;
+    }
     s.caller(who).await
 }
 

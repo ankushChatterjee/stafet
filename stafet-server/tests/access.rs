@@ -1,6 +1,8 @@
 //! Access over HTTP: who may do what, and that what a caller cannot read
 //! is 404 on every route that names it.
 
+mod support;
+
 use serde_json::json;
 use stafet_proto::Verb;
 use stafet_testkit::TestServer;
@@ -9,7 +11,10 @@ use stafet_testkit::TestServer;
 async fn what_a_caller_cannot_read_is_404_everywhere() {
     let s = TestServer::start().await;
     s.grant("user:owner", Verb::Manage, "channel:secret").await;
+    s.grant("user:owner", Verb::Manage, "channel:secret/*")
+        .await;
     s.grant("user:reader", Verb::Read, "channel:secret").await;
+    s.grant("user:reader", Verb::Read, "channel:secret/*").await;
     let owner = s.caller("user:owner").await;
     let outsider = s.caller("user:outsider").await;
     let reader = s.caller("user:reader").await;
@@ -138,7 +143,7 @@ async fn grants_can_teams_and_revoke() {
     let r = admin
         .put(
             "/grants",
-            &json!({"principal": "team:web", "verb": "manage", "resource": "channel:web"}),
+            &json!({"principal": "team:web", "verb": "manage", "resource": "channel:web/*"}),
         )
         .await;
     assert_eq!(r.status, 200, "{:?}", r.body);
@@ -207,5 +212,113 @@ async fn first_start_writes_one_admin_invite() {
             .unwrap()
             .is_none(),
         "single use"
+    );
+}
+
+#[tokio::test]
+async fn a_grant_reaches_below_only_with_a_star() {
+    let s = TestServer::start().await;
+    s.grant("user:one", Verb::Manage, "channel:web").await;
+    s.grant("user:star", Verb::Manage, "channel:web/*").await;
+    let (one, star) = (s.caller("user:one").await, s.caller("user:star").await);
+    let hi = json!({"text": "hi"});
+    for (c, by_one, by_star) in [
+        ("web", 201, 404),
+        ("web/api", 404, 201),
+        ("web/api/v2", 404, 201),
+        ("webhooks", 404, 404),
+    ] {
+        let path = format!("/channels/{c}/messages");
+        assert_eq!(one.post(&path, &hi).await.status, by_one, "one in {c}");
+        assert_eq!(star.post(&path, &hi).await.status, by_star, "star in {c}");
+    }
+    // Nobody gives away more than they have.
+    let give = |r: &str| json!({"principal": "user:bo", "verb": "read", "resource": r});
+    for (r, by_one, by_star) in [
+        ("channel:web", 200, 404),
+        ("channel:web/*", 404, 200),
+        ("channel:web/api/*", 404, 200),
+        ("channel:*", 403, 403),
+    ] {
+        assert_eq!(one.put("/grants", &give(r)).await.status, by_one, "{r}");
+        assert_eq!(star.put("/grants", &give(r)).await.status, by_star, "{r}");
+    }
+    let listed = |b: &serde_json::Value| -> Vec<String> {
+        let g = b["grants"].as_array().unwrap();
+        g.iter()
+            .filter(|g| g["principal"] == "user:bo")
+            .map(|g| g["resource"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let r = star.get("/grants?resource=channel:web/*").await;
+    assert_eq!(listed(&r.body), ["channel:web/*", "channel:web/api/*"]);
+    let r = one.get("/grants?resource=channel:web").await;
+    assert_eq!(listed(&r.body), ["channel:web"]);
+}
+
+#[tokio::test]
+async fn what_acts_on_a_whole_tree_takes_manage_on_all_of_it() {
+    let (s, _key) = support::with_keyring().await;
+    s.grant("user:one", Verb::Manage, "channel:web").await;
+    s.grant("user:star", Verb::Manage, "channel:web/*").await;
+    let (one, star) = (s.caller("user:one").await, s.caller("user:star").await);
+    let hi = json!({"text": "hi"});
+    assert_eq!(one.post("/channels/web/messages", &hi).await.status, 201);
+    let r = star.post("/channels/web/api/messages", &hi).await;
+    assert_eq!(r.status, 201);
+    let close = json!({"under": true});
+    let sub = json!({"url": "https://example.com/in", "kinds": [], "under": "web"});
+    let forbid = json!({"source": "forbid (principal, action == Action::\"take\", resource in Channel::\"web\");"});
+    s.grant("user:both", Verb::Manage, "channel:web").await;
+    s.grant("user:both", Verb::Manage, "channel:web/*").await;
+    let both = s.caller("user:both").await;
+    for (who, sees, ok) in [
+        (&one, true, false),
+        (&star, false, false),
+        (&both, true, true),
+    ] {
+        let r = who.put("/subscriptions/out", &sub).await;
+        assert_eq!(r.status, if ok { 201 } else { 404 }, "{:?}", r.body);
+        let r = who.post("/policies", &forbid).await;
+        assert_eq!(r.status == 201, ok, "{:?}", r.body);
+        let r = who.post("/channels/web/close", &close).await;
+        let want = if ok {
+            200
+        } else if sees {
+            403
+        } else {
+            404
+        };
+        assert_eq!(r.status, want, "{:?}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn a_grant_from_before_the_star_keeps_its_reach() {
+    let s = TestServer::start().await;
+    for (who, r) in [
+        ("user:old", "channel:web"),
+        ("user:all", "channel:*"),
+        ("user:mgr", "svc:ci"),
+    ] {
+        s.grant(who, Verb::Manage, r).await;
+    }
+    let mut conn = s.ctx().conn().await.unwrap();
+    sqlx::query("delete from schema_migrations where feature = 'kernel' and number = 3")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let all = stafet_server::features();
+    let all: Vec<&dyn stafet_kernel::Feature> = all.iter().map(AsRef::as_ref).collect();
+    stafet_kernel::migrate(&mut conn, &all).await.unwrap();
+    let kept: Vec<String> = sqlx::query_scalar(
+        "select resource from grants where principal in ('user:old', 'user:all', 'user:mgr') order by 1",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        ["channel:*", "channel:web", "channel:web/*", "svc:ci"]
     );
 }
