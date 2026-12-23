@@ -45,12 +45,19 @@ impl Parts {
     pub fn from_config(c: &RunnerConfig) -> Result<Self> {
         Ok(Self {
             packages: package::from_config(&c.packages),
-            isolation: isolation::from_config(&c.isolation)?,
+            isolation: isolation::from_config(&c.isolation, stafet_bin(c)?)?,
             sources: credentials::sources(&c.credentials),
             spend: Box::new(SpendFile),
             upstream: upstream_client(&ca_files(&c.proxy.ca_files)?, &resolve(c))?,
         })
     }
+}
+
+fn stafet_bin(c: &RunnerConfig) -> Result<PathBuf> {
+    Ok(match &c.stafet_bin {
+        Some(p) => p.clone(),
+        None => std::env::current_exe()?,
+    })
 }
 
 /// The DER certificates in each PEM file.
@@ -125,10 +132,7 @@ pub struct Runner {
 impl Runner {
     /// A runner for the account `board` is signed in as.
     pub fn new(cfg: RunnerConfig, board: Client, parts: Parts) -> Result<Arc<Self>> {
-        let stafet_bin = match &cfg.stafet_bin {
-            Some(p) => p.clone(),
-            None => std::env::current_exe()?,
-        };
+        let stafet_bin = stafet_bin(&cfg)?;
         std::fs::create_dir_all(&cfg.work_dir)?;
         std::fs::create_dir_all(&cfg.state_dir)?;
         Ok(Arc::new(Self {

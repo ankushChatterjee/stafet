@@ -401,7 +401,7 @@ fn upstream() -> (u16, String) {
     (port, pem)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_is_used_through_the_proxy_from_the_sandbox() {
     let (_db, m, _server) = dev_server().await;

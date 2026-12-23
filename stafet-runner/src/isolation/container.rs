@@ -3,10 +3,10 @@
 //! reach it as `-e NAME` from the CLI's own environment, never in argv,
 //! where any user could read them.
 //!
-//! Only the arguments are tested, with a fake `docker` that records them;
-//! this has not run against a real daemon.
+//! It runs as the runner's user and group, not the image's: the workspace is
+//! the runner's to remove afterwards.
 
-use std::process::Command;
+use std::{os::unix::fs::MetadataExt, process::Command};
 
 use super::Kind;
 
@@ -64,6 +64,8 @@ impl Isolation for Container {
             "-v".into(),
             format!("{}:{}", s(&at.home), s(&at.home)),
         ];
+        let owner = std::fs::metadata(&at.home)?;
+        a.extend(["--user".into(), format!("{}:{}", owner.uid(), owner.gid())]);
         if let Some(p) = &at.package {
             a.extend(["-v".into(), format!("{}:{}:ro", s(p), s(p))]);
         }

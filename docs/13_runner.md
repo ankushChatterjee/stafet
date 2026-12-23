@@ -215,15 +215,28 @@ So a value given to another of the user's processes in its environment can be
 read. Keep credentials in `file` or `command` sources, not `env`, and
 run the runner as its own user where that matters.
 
-On Linux the sandbox is `bwrap` with `open` network only; `board` is refused
-because bubblewrap cannot limit ports. It is written but has not been run.
+On Linux the sandbox is `bwrap` (bubblewrap 0.11 was used), and the same tests
+run it. The agent sees the system's programs and `/etc`, its workspace, its home and
+its package; the rest of the disk is not there, nor any process but its own,
+and nothing it leaves running outlives the attempt. With `board` its network is
+one of its own with nothing in it. The runner makes a socket file for the
+relay and one for the proxy, and `stafet sandbox-enter`, the first program in the
+sandbox, listens on the same ports inside and passes connections to those files.
+With `open` it has the machine's network, which includes the machine's
+loopback and abstract Unix sockets.
+
+A distribution may forbid the namespaces this needs. Ubuntu does for unknown
+programs, and its `bubblewrap` package is allowed. `bwrap --ro-bind / / --unshare-all true`
+says whether it works.
 
 `container` runs `docker run` (or `podman`) with host networking, the
 workspace and home at the same paths, and the package read only. Values go
 in as `-e NAME` from the CLI's environment, never in its arguments. With host
 networking the network cannot be limited, so `board` is refused there too and
-the config must say `open`. Only the command line has been tested, with a
-fake `docker`; it has not run against a real daemon.
+the config must say `open`. The agent runs as the runner's user and group,
+not the image's, or the runner could not remove what it wrote. The image needs no such user, but
+an agent that asks for its user's name gets none. `tests/container.rs` runs it on a
+real Docker, where there is one with the image.
 
 ## Config
 

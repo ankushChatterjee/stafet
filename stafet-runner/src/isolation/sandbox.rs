@@ -5,15 +5,16 @@
 //! or the user's home, and with `network: board` may connect only to the
 //! loopback ports of its proxy and the board's relay.
 //!
-//! The Linux path is written but has not been run: no Linux machine was at
-//! hand. It cannot limit the network to some ports, so it takes only
-//! `network: open`.
+//! On Linux the agent sees the system's programs, its own places and
+//! nothing else of the disk, and no process but its own. With
+//! `network: board` it has a network with nothing in it but those ports
+//! ([`bridge`](super::bridge)).
 
 use std::path::PathBuf;
 
 use super::Kind;
 
-use super::{Isolation, Places, real};
+use super::{Bridge, Isolation, Places, SOCKETS, real};
 use crate::{
     config::Network,
     error::{Error, Result},
@@ -25,15 +26,17 @@ pub struct Sandbox {
     network: Network,
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    /// The program that is first in a Linux sandbox: `stafet`.
+    stafet: PathBuf,
 }
 
 impl Sandbox {
-    pub fn new(network: Network, read: Vec<PathBuf>, write: Vec<PathBuf>) -> Result<Self> {
-        if cfg!(target_os = "linux") && network == Network::Board {
-            return Err(Error::Isolation(
-                "bubblewrap cannot limit the network to the board; set network: open".into(),
-            ));
-        }
+    pub fn new(
+        network: Network,
+        read: Vec<PathBuf>,
+        write: Vec<PathBuf>,
+        stafet: PathBuf,
+    ) -> Result<Self> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
             return Err(Error::Isolation("no sandbox on this system".into()));
         }
@@ -41,6 +44,7 @@ impl Sandbox {
             network,
             read,
             write,
+            stafet,
         })
     }
 
@@ -92,24 +96,70 @@ impl Sandbox {
     }
 
     fn bwrap(&self, launch: Launch, at: &Places) -> Launch {
-        let mut a: Vec<String> = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net"]
-            .map(String::from)
-            .into();
+        // `TERM` goes to the whole group, and bwrap would die of it and take
+        // the agent along before its grace is over. So bwrap ignores it.
+        let mut a: Vec<String> = [
+            "/bin/sh",
+            "-c",
+            r#"trap "" TERM; exec "$@""#,
+            "sh",
+            "bwrap",
+            "--die-with-parent",
+            "--unshare-all",
+        ]
+        .map(String::from)
+        .into();
+        let s = |p: &std::path::Path| real(p).to_string_lossy().into_owned();
         for sys in ["/usr", "/bin", "/lib", "/lib64", "/sbin", "/etc"] {
             a.extend(["--ro-bind-try".into(), sys.into(), sys.into()]);
         }
         a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].map(String::from));
-        let s = |p: &std::path::Path| real(p).to_string_lossy().into_owned();
-        for p in [&at.workspace, &at.home].into_iter().chain(&self.write) {
+        let mut enter = vec![ENTER.to_owned(), "sandbox-enter".into()];
+        match self.network {
+            Network::Open => {
+                a.push("--share-net".into());
+                // Often a link to a file in /run, which is not here.
+                let dns = s(std::path::Path::new("/etc/resolv.conf"));
+                if !dns.starts_with("/etc/") {
+                    a.extend(["--ro-bind-try".into(), dns.clone(), dns]);
+                }
+            }
+            Network::Board => {
+                a.extend(["--ro-bind".into(), s(&sockets(at)), SOCKETS.into()]);
+                for p in &at.ports {
+                    enter.extend(["--port".into(), p.to_string()]);
+                }
+            }
+        }
+        a.extend(["--ro-bind".into(), s(&self.stafet), ENTER.into()]);
+        let write = [&at.workspace, &at.home].into_iter().chain(&self.write);
+        for p in write.clone() {
             a.extend(["--bind".into(), s(p), s(p)]);
         }
-        for p in at.package.iter().chain(&self.read) {
+        let read = at.package.iter().chain(&self.read);
+        for p in read.clone() {
             a.extend(["--ro-bind".into(), s(p), s(p)]);
         }
+        let state = real(&at.state_dir);
+        if write.chain(read).any(|p| state.starts_with(real(p))) {
+            a.extend(["--tmpfs".into(), s(&state)]);
+        }
+        // So a write to a place that is not there fails, and is not lost.
+        a.extend(["--remount-ro", "/"].map(String::from));
         a.extend(["--chdir".into(), s(&launch.cwd), "--".into()]);
+        enter.push("--".into());
+        a.extend(enter);
         a.extend(launch.argv);
         Launch { argv: a, ..launch }
     }
+}
+
+/// `stafet` inside a Linux sandbox.
+const ENTER: &str = "/run/stafet/stafet";
+
+/// The socket files of an attempt, beside its home, where it cannot look.
+fn sockets(at: &Places) -> PathBuf {
+    at.home.with_file_name("ports")
 }
 
 /// An SBPL string literal.
@@ -124,6 +174,13 @@ impl Isolation for Sandbox {
 
     fn needs_relay(&self) -> bool {
         self.network == Network::Board
+    }
+
+    fn connect(&self, at: &Places) -> Result<Option<Bridge>> {
+        if !cfg!(target_os = "linux") || self.network == Network::Open {
+            return Ok(None);
+        }
+        Ok(Some(Bridge::start(&sockets(at), &at.ports)?))
     }
 
     fn wrap(&self, launch: Launch, at: &Places) -> Result<Launch> {

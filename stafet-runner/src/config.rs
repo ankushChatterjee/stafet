@@ -47,7 +47,8 @@ pub struct RunnerConfig {
     /// Names of the runner's own variables an agent gets as well.
     #[serde(default)]
     pub env: Vec<String>,
-    /// The `stafet` binary that `harness:` runs; this process's by default.
+    /// The `stafet` binary that `harness:` runs, and that is first in a
+    /// Linux sandbox; this process's by default.
     #[serde(default)]
     pub stafet_bin: Option<PathBuf>,
     /// Harnesses `stafet acp` may run besides its own table, by name: the

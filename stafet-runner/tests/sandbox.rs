@@ -1,7 +1,8 @@
-//! The macOS sandbox, really run through `sandbox-exec`. Each refusal is
-//! checked beside a control: the same command, unsandboxed, succeeds.
+//! The sandbox, really run: `sandbox-exec` on macOS, `bwrap` on Linux. Each
+//! refusal is checked beside a control: the same command, unsandboxed,
+//! succeeds.
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod common;
 
@@ -73,6 +74,14 @@ fn fixture() -> Fixture {
     }
 }
 
+/// This crate's example of the program that is first in a Linux sandbox;
+/// cargo builds it beside the tests.
+fn enter() -> PathBuf {
+    let me = std::env::current_exe().unwrap();
+    let found = me.ancestors().map(|d| d.join("examples/enter"));
+    found.into_iter().find(|p| p.exists()).unwrap()
+}
+
 /// Runs `script` with or without the sandbox; answers whether it exited 0.
 async fn ok(f: &Fixture, sandboxed: bool, script: &str) -> bool {
     let env = BTreeMap::from([
@@ -84,11 +93,11 @@ async fn ok(f: &Fixture, sandboxed: bool, script: &str) -> bool {
         env,
         cwd: f.places.workspace.clone(),
     };
+    let sandbox = Sandbox::new(Network::Board, vec![], vec![], enter()).unwrap();
+    let _ = std::fs::remove_dir_all(f.places.home.with_file_name("ports"));
+    let _bridge = sandbox.connect(&f.places).unwrap();
     let launch = if sandboxed {
-        Sandbox::new(Network::Board, vec![], vec![])
-            .unwrap()
-            .wrap(launch, &f.places)
-            .unwrap()
+        sandbox.wrap(launch, &f.places).unwrap()
     } else {
         launch
     };
@@ -140,8 +149,12 @@ async fn only_its_workspace_and_home_are_writable() {
         "the package is readable"
     );
     refused(&f, &format!("echo x > {pkg}/AGENT.md")).await;
-    let outside = f.places.home.parent().unwrap().display().to_string();
-    refused(&f, &format!("echo x > {outside}/escaped")).await;
+    // On Linux the write may succeed in the sandbox's own empty /tmp.
+    let outside = f.places.home.with_file_name("escaped");
+    let script = format!("echo x > {}", outside.display());
+    ok(&f, true, &script).await;
+    assert!(!outside.exists());
+    assert!(ok(&f, false, &script).await && outside.exists());
 }
 
 #[tokio::test]
@@ -151,14 +164,53 @@ async fn it_connects_only_to_the_ports_it_is_given() {
     assert!(ok(&f, true, &get(f.allowed)).await, "the allowed port");
     refused(&f, &get(f.other)).await;
     // Unix sockets too: the Docker socket or an SSH agent would be a way out.
-    refused(&f, "python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/var/run/mDNSResponder\")'").await;
+    let there = if cfg!(target_os = "macos") {
+        "/var/run/mDNSResponder"
+    } else {
+        "/run/dbus/system_bus_socket"
+    };
+    refused(
+        &f,
+        &format!(
+            "python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"{there}\")'"
+        ),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn it_cannot_list_other_processes() {
     let f = fixture();
-    refused(&f, "ps -A -o pid= >/dev/null").await;
-    refused(&f, "ps eww -p 1").await;
+    if cfg!(target_os = "macos") {
+        refused(&f, "ps -A -o pid= >/dev/null").await;
+        refused(&f, "ps eww -p 1").await;
+    }
+    refused(&f, &format!("ps -p {}", std::process::id())).await;
+}
+
+/// `TERM` reaches the agent, which has its grace to tidy up in.
+#[tokio::test]
+async fn an_agent_may_tidy_up_when_it_is_stopped() {
+    let f = fixture();
+    let sandbox = Sandbox::new(Network::Board, vec![], vec![], enter()).unwrap();
+    let _bridge = sandbox.connect(&f.places).unwrap();
+    let script =
+        "trap 'sleep 0.3; echo tidy > tidied; exit 3' TERM; echo up; while :; do sleep 0.05; done";
+    let launch = Launch {
+        argv: sh(script),
+        env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        cwd: f.places.workspace.clone(),
+    };
+    let launch = sandbox.wrap(launch, &f.places).unwrap();
+    let mut p = Process::spawn(&launch, vec![], 4096).unwrap();
+    let up = std::time::Instant::now();
+    while p.output.stdout().is_empty() {
+        assert!(up.elapsed().as_secs() < 10, "{}", p.output.stderr());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let exit = p.stop(std::time::Duration::from_secs(5)).await;
+    assert_eq!(exit, Exit::Code(3), "{}", p.output.stderr());
+    assert!(f.places.workspace.join("tidied").exists());
 }
 
 /// A whole attempt in the sandbox: it reaches the board through the relay
@@ -174,7 +226,8 @@ async fn an_attempt_reaches_its_board_and_proxy_and_nothing_else() {
         "    hosts: [api.example.com]\n    methods: [GET]\n    paths: [/repos/acme]\n",
     );
     let cfg = dirs.config(&format!(
-        "{FAST}isolation: {{ kind: sandbox, network: board }}\ncredentials:\n{cred}"
+        "{FAST}isolation: {{ kind: sandbox, network: board }}\nstafet_bin: {}\ncredentials:\n{cred}",
+        enter().display()
     ));
     let mut p = stafet_runner::Parts::from_config(&cfg).unwrap();
     p.upstream =

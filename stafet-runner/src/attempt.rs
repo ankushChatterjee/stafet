@@ -89,6 +89,7 @@ pub async fn run(
         proxy: None,
         gate: None,
         relay: None,
+        bridge: None,
         places: None,
         vars: Default::default(),
     };
@@ -126,6 +127,7 @@ struct Attempt {
     /// Shut when the claim ends or is lost, so the proxy serves no more.
     gate: Option<Gate>,
     relay: Option<Relay>,
+    bridge: Option<crate::isolation::Bridge>,
     places: Option<Places>,
     /// The agent's environment before isolation wrapped it; a check gets it too.
     vars: std::collections::BTreeMap<String, String>,
@@ -273,6 +275,7 @@ impl Attempt {
             acp,
         });
         self.vars = vars.clone();
+        self.bridge = iso.connect(&places)?;
         let launch = iso.wrap(
             Launch {
                 argv,

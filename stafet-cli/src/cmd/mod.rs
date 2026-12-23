@@ -110,6 +110,14 @@ pub enum Command {
         #[command(subcommand)]
         cmd: bridges::HelperCmd,
     },
+    /// What a runner starts first in a Linux sandbox.
+    #[command(hide = true)]
+    SandboxEnter {
+        #[arg(long = "port")]
+        ports: Vec<u16>,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
     Mcp(bridges::Mcp),
     Acp(bridges::Acp),
 
@@ -229,6 +237,10 @@ async fn dispatch(ctx: &Ctx, cmd: Command) -> Result<()> {
         C::Hook { cmd } => edges::hook(ctx, cmd).await,
         C::Subscription { cmd } => edges::subscription(ctx, cmd).await,
         C::Policy { cmd } => policy::run(ctx, cmd).await,
+        C::SandboxEnter { ports, argv } => {
+            let code = stafet_runner::isolation::enter(&ports, &argv).await?;
+            std::process::exit(code)
+        }
         C::Conformance(a) => bridges::conformance(ctx, a).await,
         C::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "stafet", &mut std::io::stdout());
