@@ -709,5 +709,34 @@ laptop. Two slots a runner. One run each:
 - Before the fix, a git host that was away blocked every task (160 of 160 in
   two accidental runs): three attempts were gone within a second.
 
-Not shown: a real coding agent, repos behind a login, a slow or lossy network,
+**Credentials across the two.** Hypothesis: a value set once reaches sandboxed
+agents on both at their next attempt, a new one replaces it, only the agents
+it is for get it, none can learn it, and an outage costs no attempt. The API was
+an HTTPS stand-in on the laptop that says which fake value it was sent. One run each:
+
+| Case | Result |
+| --- | --- |
+| Set on the Mac, 40 tasks on 6 + 6 runners | 40 with the value, on both |
+| Changed while 48 tasks ran | those 48 had the old or the new; the 40 posted after `set` returned had the new |
+| Another account's agent: not shared, shared, its own, two shared of one name | waits; gets it; gets its own; gets neither |
+| Limited to `GET` under `/repos/acme`, 5 requests by each of 8 tasks | 8 allowed, 32 refused with 403, all 40 in the record |
+| The laptop's runners hold a value of their own | theirs there, the shared one on the Mac |
+| Removed | later tasks wait |
+| An agent looks in its environment, `/proc`, the disk, an echoed answer, asks the store and the board | nothing on either system |
+| Another account, an old epoch, an ended task ask for a pass | 404, 409, 409 |
+| The value searched for, also in hex and base64, in both runners' folders, the server's log and state, a dump of the database and the captured traffic | no hit; a planted one is found |
+| The store killed; the server frozen 20 s; the server restarted; 48 tasks each | all done at the first attempt with the current value, in 4, 24 and 7 s |
+| `set` just after the store was killed | done after 20 s |
+| Named on the board, its value stored 12 s later | 8 tasks waited, then ran at the first attempt |
+
+A task already waiting when its credential was set or shared started 18 to 25 s
+later (three cases; the bound is the runner's 30 s poll).
+
+It found four things, now fixed: `credentials set --host` dropped the limits on methods
+and paths; `set` failed at once while the store restarted; the macOS sandbox
+could read temporary folders, other runners' work included; and `git init` failed in
+it in the default place, under the user's home. The last two have tests in
+`tests/sandbox.rs`.
+
+Not shown: a real coding agent, a real API or credential, repos behind a login, a slow or lossy network,
 a cut between the computers, hours of running, or more than one server copy.

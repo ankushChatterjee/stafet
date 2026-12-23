@@ -2,8 +2,8 @@
 # The credential store end to end on a throwaway board: a server that runs
 # OpenBao, a sandboxed runner with no credential in its config, and a local
 # HTTPS stand-in for an API that says which value it was sent. Needs `bao`
-# (OpenBao 2.7+) on PATH, Postgres in STAFET_DATABASE_URL, and macOS (the
-# sandbox). Every value is fake.
+# (OpenBao 2.7+) on PATH, Postgres in STAFET_DATABASE_URL, and the
+# sandbox (macOS or Linux). Every value is fake.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${STAFET_DATABASE_URL:?set it to a Postgres that may make databases}"
