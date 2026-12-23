@@ -6,9 +6,11 @@
 use std::sync::Arc;
 
 use rustls::{
-    ClientConfig, RootCertStore, ServerConfig,
-    crypto::{CryptoProvider, aws_lc_rs},
-    pki_types::{CertificateDer, PrivateKeyDer},
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig,
+    SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{CryptoProvider, aws_lc_rs, verify_tls13_signature},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
     version::{TLS12, TLS13},
 };
 
@@ -28,6 +30,65 @@ pub fn client_config(roots: RootCertStore) -> Result<ClientConfig, rustls::Error
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )
+}
+
+/// For a program that serves with our own certificate on this machine.
+/// Only `cert` is accepted, whatever its name or issuer.
+pub fn own_client_config(cert: CertificateDer<'static>) -> Result<ClientConfig, rustls::Error> {
+    let provider = Arc::new(strict_provider());
+    Ok(ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Only { cert, provider }))
+        .with_no_client_auth())
+}
+
+#[derive(Debug)]
+struct Only {
+    cert: CertificateDer<'static>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for Only {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if *end_entity == self.cert {
+            return Ok(ServerCertVerified::assertion());
+        }
+        Err(CertificateError::ApplicationVerificationFailure.into())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.3 only".into()))
+    }
+
+    // Without this anyone who has seen the certificate could show it.
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let known = &self.provider.signature_verification_algorithms;
+        verify_tls13_signature(message, cert, dss, known)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }
 
 /// For the webhook sender only: receivers are anyone's servers, so it
@@ -160,6 +221,26 @@ mod tests {
         let hooks = hooks_server_config(vec![p.cert.clone()], key(&p)).unwrap();
         let g = handshake(hooks, client_config(roots(&p)).unwrap()).unwrap();
         assert_eq!(g, NamedGroup::X25519MLKEM768);
+    }
+
+    #[test]
+    fn our_own_certificate_is_taken_under_any_name_and_no_other_is() {
+        let (ours, other) = (pki(), pki());
+        let serve = |p: &Pki| server_config(vec![p.cert.clone()], key(p)).unwrap();
+        let client = || own_client_config(ours.cert.clone()).unwrap();
+        assert!(handshake(serve(&ours), client()).is_ok());
+        assert!(handshake(serve(&other), client()).is_err());
+        // The right certificate, shown by one that has another key.
+        let c = rustls::sign::CertifiedKey::new(
+            vec![ours.cert.clone()],
+            aws_lc_rs::sign::any_supported_type(&key(&other)).unwrap(),
+        );
+        let thief = ServerConfig::builder_with_provider(Arc::new(strict_provider()))
+            .with_protocol_versions(&[&TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(c)));
+        assert!(handshake(thief, client()).is_err());
     }
 
     #[test]

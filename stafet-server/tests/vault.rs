@@ -100,12 +100,17 @@ impl Install {
     }
 
     async fn start(&self) -> Copy {
+        self.start_with(|_| {}).await
+    }
+
+    async fn start_with(&self, tweak: impl FnOnce(&mut Config)) -> Copy {
         let mut c = Config::new(self.db.url());
         c.pool_size = 5;
         c.master_key_file = Some(self.dir.path().join("master.key"));
         c.bootstrap_file = self.dir.path().join("invite");
         c.vault_url = Some(self.url());
         c.vault_bin = self.bao.clone();
+        tweak(&mut c);
         let app = App::start(c, stafet_server::features()).await.unwrap();
         let store = tokio::spawn(vault::supervise(app.ctx().clone()));
         Copy {
@@ -279,4 +284,27 @@ async fn values_outlive_a_killed_store_and_a_new_master_key() {
         .await;
         c.stop().await;
     }
+}
+
+/// In Docker the public address is a forwarded port, which answers before the
+/// store runs, or nothing there answers at all. The certificate may also be
+/// from an authority this machine does not know.
+#[tokio::test]
+async fn a_store_with_tls_starts_whatever_is_at_its_public_address() {
+    let Some(i) = Install::new().await else {
+        return;
+    };
+    let made = rcgen::generate_simple_self_signed(vec!["board.invalid".into()]).unwrap();
+    let (cert, key) = (i.dir.path().join("cert.pem"), i.dir.path().join("key.pem"));
+    std::fs::write(&cert, made.cert.pem()).unwrap();
+    std::fs::write(&key, made.signing_key.serialize_pem()).unwrap();
+    let c = i
+        .start_with(|c| {
+            c.vault_url = Some(format!("https://board.invalid:{}", i.port));
+            c.tls_cert_file = Some(cert);
+            c.tls_key_file = Some(key);
+        })
+        .await;
+    until("the store", async || i.set_up().await).await;
+    c.stop().await;
 }

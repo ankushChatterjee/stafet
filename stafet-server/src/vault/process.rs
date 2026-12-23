@@ -35,13 +35,13 @@ fn address(c: &Config, public: &str) -> Result<(SocketAddr, bool, String)> {
         u.port().unwrap_or(PORT)
     };
     let listen = SocketAddr::new(c.listen.ip(), port);
-    let near = if tls {
-        public.to_owned()
-    } else if listen.ip().is_unspecified() {
-        format!("http://127.0.0.1:{port}")
-    } else {
-        format!("http://{listen}")
-    };
+    // Never the public address: a proxy or Docker's port forwarding answers
+    // there before the store does.
+    let mut at = listen;
+    if at.ip().is_unspecified() {
+        at.set_ip([127, 0, 0, 1].into());
+    }
+    let near = format!("{}://{at}", if tls { "https" } else { "http" });
     Ok((listen, tls, near))
 }
 
@@ -121,22 +121,6 @@ fn hcl(v: &Value) -> String {
     }
 }
 
-/// Trusts what the CLI and the runner do (the system's CAs, or
-/// `SSL_CERT_FILE`), and `STAFET_CA_FILE`.
-fn tls(c: &Config) -> Result<rustls::ClientConfig> {
-    use rustls::pki_types::{CertificateDer, pem::PemObject};
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    if let Some(p) = &c.ca_file {
-        let bad = |e| Error::invalid(format!("{}: {e}", p.display()));
-        let certs = CertificateDer::pem_file_iter(p)
-            .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
-            .map_err(bad)?;
-        roots.add_parsable_certificates(certs);
-    }
-    stafet_crypto::tls::client_config(roots).map_err(|e| Error::invalid(format!("TLS: {e}")))
-}
-
 /// Keeps the store running and set up until the copy stops.
 pub async fn supervise(ctx: Ctx) {
     let Some(public) = ctx.config().vault_url.clone() else {
@@ -163,8 +147,14 @@ async fn run(ctx: &Ctx, public: &str) -> Result<()> {
     let c = ctx.config();
     let ring = ctx.keyring()?;
     let (_, _, near) = address(c, public)?;
-    let http = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls(c)?)
+    let mut http = reqwest::Client::builder();
+    let ours = crate::listen::cert(c)?.and_then(|(chain, _)| chain.into_iter().next());
+    if let Some(cert) = ours {
+        let tls = stafet_crypto::tls::own_client_config(cert)
+            .map_err(|e| Error::invalid(format!("TLS: {e}")))?;
+        http = http.tls_backend_preconfigured(tls);
+    }
+    let http = http
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()

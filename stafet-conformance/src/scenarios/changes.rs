@@ -577,18 +577,23 @@ async fn needs_race(w: World) -> Check {
             .tasks()
             .create(&mk(vec![a.id, b.id], format!("c{i}")))
             .await?;
-        let (_, ha) = w.claim(&agent, &a.id).await?;
-        let (_, hb) = w.claim(&agent, &b.id).await?;
-        pairs.push((a.id, ha, b.id, hb, c.id));
+        pairs.push((a.id, b.id, c.id));
     }
-    let finish = pairs.iter().map(|(a, ha, b, hb, _)| async move {
+    // Claimed together and last: on a slow disk the first of forty claims
+    // made one by one runs out before the last is made.
+    let claims = pairs
+        .iter()
+        .map(|(a, b, _)| async { tokio::try_join!(w.claim(&agent, a), w.claim(&agent, b)) });
+    let held = futures::future::try_join_all(claims).await?;
+    let finish = pairs.iter().zip(&held).map(|((a, b, _), h)| async move {
+        let ((_, ha), (_, hb)) = h;
         let (da, db) = (done("a"), done("b"));
         let (ta, tb) = (ha.client.tasks(), hb.client.tasks());
         let (x, y) = tokio::join!(ta.complete(a, &da), tb.complete(b, &db));
         x.and(y)
     });
     futures::future::try_join_all(finish).await?;
-    let ids: Vec<Id> = pairs.iter().map(|p| p.4).collect();
+    let ids: Vec<Id> = pairs.iter().map(|p| p.2).collect();
     let bc = boss.client.clone();
     let waiting = || {
         let (bc, ids) = (bc.clone(), ids.clone());

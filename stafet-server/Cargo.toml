@@ -33,7 +33,6 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 zeroize.workspace = true
 nix.workspace = true
-rustls-native-certs.workspace = true
 
 [dev-dependencies]
 stafet-testkit.workspace = true

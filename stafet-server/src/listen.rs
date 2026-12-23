@@ -80,7 +80,9 @@ impl Listener for TlsListener {
 }
 
 /// The certificate chain and key the configuration names, if both are set.
-fn cert(config: &Config) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>> {
+pub(crate) fn cert(
+    config: &Config,
+) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>> {
     let (cert, key) = match (&config.tls_cert_file, &config.tls_key_file) {
         (Some(c), Some(k)) => (c, k),
         (None, None) => return Ok(None),
@@ -105,9 +107,25 @@ fn tls_error(e: rustls::Error) -> Error {
     Error::invalid(format!("TLS: {e}"))
 }
 
+/// Every waiting runner holds a connection, and Linux allows a process 1,024
+/// open files unless it asks for more. Asks for all it may have.
+pub fn raise_file_limit() {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else {
+        return;
+    };
+    // macOS says "unlimited" and then takes no more than its own maximum.
+    for n in [hard, 1 << 20, 10_240] {
+        if n <= hard && n > soft && setrlimit(Resource::RLIMIT_NOFILE, n, hard).is_ok() {
+            return;
+        }
+    }
+}
+
 /// Starts a copy with `features` on the configured addresses and serves
 /// until Ctrl-C.
 pub async fn serve(config: Config, features: Vec<Box<dyn Feature>>) -> Result<()> {
+    raise_file_limit();
     let cert = cert(&config)?;
     let bind = |addr: SocketAddr| async move {
         TcpListener::bind(addr)

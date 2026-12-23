@@ -44,6 +44,7 @@ impl TestServer {
         tweak: impl FnOnce(&mut Config),
     ) -> Self {
         logs();
+        stafet_server::listen::raise_file_limit();
         let db = TestDb::new().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

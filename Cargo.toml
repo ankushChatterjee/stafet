@@ -78,7 +78,7 @@ hyper = { version = "1.6", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.16", features = ["tokio"] }
 http-body-util = "0.1.3"
 bytes = "1.10"
-nix = { version = "0.32", features = ["signal", "process", "hostname"] }
+nix = { version = "0.32", features = ["signal", "process", "hostname", "resource"] }
 tokio-util = "0.7.18"
 serde_norway = "0.9.42"
 
