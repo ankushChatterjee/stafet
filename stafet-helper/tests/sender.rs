@@ -254,8 +254,9 @@ async fn a_receiver_down_too_long_pauses_until_the_subscription_changes() {
 async fn the_guard_refuses_inside_addresses_and_redirects() {
     let rx = Receiver::start().await;
     let elsewhere = Receiver::start().await;
-    let (_s, _keys, admin, me, secret) = setup(&rx.url).await;
+    let (s, _keys, admin, me, secret) = setup(&rx.url).await;
     post(&admin, "one").await;
+    stafet_testkit::settled(s.ctx().pool()).await;
     let ev = admin
         .events()
         .poll(&EventsQuery {

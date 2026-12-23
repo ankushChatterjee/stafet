@@ -193,7 +193,8 @@ async fn run(ctx: &Ctx, public: &str) -> Result<()> {
         .env("BAO_PG_CONNECTION_URL", &c.database_url)
         .env("STAFET_SEAL_KEY", seal(&ring.all()[0])?.as_str())
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
+        // The board's stdout is for what the board says: a script waits on it.
+        .stdout(std::io::stderr())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
     if let Some(old) = ring.all().get(1) {

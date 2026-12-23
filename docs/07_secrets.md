@@ -80,7 +80,7 @@ the last pass that could write it has run out.
 - **A first setup cut short** is cleared and started again. This happens only
   before the store was ever ready (`credential_store` says so) and only while no
   secret is listed.
-- **Its log and its audit** of every request go to the server's output. Values
+- **Its log and its audit** of every request go to the server's error output. Values
   and tokens in it are hashed.
 
 The code is `stafet-server/src/vault` and `credentials/passes.rs`.
