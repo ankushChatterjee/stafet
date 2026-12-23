@@ -8,7 +8,7 @@ run, and were not changed after it.
 
 The machine for every number on this page: an Apple M2 laptop, 8 cores,
 8 GB of memory, macOS 26.1, with Postgres 17.0 on the same machine. The
-numbers are for this machine. Nothing here ran on Linux or across a real
+numbers are for this machine. Except [on Linux](#on-linux), nothing here ran on Linux or across a real
 network.
 
 ## Conformance
@@ -666,3 +666,25 @@ request reaches the upstream. docs/13 says so now.
 Not shown: Linux (bubblewrap) and containers; a model, which would try
 things no script lists; side channels such as timing; a reflecting host
 that splits or encrypts the value.
+
+## On Linux
+
+2026-12-23, Ubuntu 26.04, 12 cores, 14 GB; tests built in a `rust:1-bookworm`
+container and run on the machine, Postgres 17 in Docker. First run: 613
+passed, 6 failed.
+
+| Failure | Cause | Now |
+| --- | --- | --- |
+| `longpoll`, 3 in `claims` | 1,024 open files, Linux's default: the server refused connections and lost its database | the server raises its own limit; `longpoll` not yet rerun there |
+| `needs_race` | the scenario's first claims ran out while it made forty one by one | it claims them together |
+| `the_environment_is_built_up_not_passed_on` | the script that ran the tests lacked a variable cargo sets | the script |
+
+Found by running it, not by a test: `runner init --isolation sandbox` wrote a
+config that no Linux runner accepted; the compose file's server could not read
+its master key; and with TLS in Docker it never started its credential store, taking
+Docker's forwarded port for another store.
+
+Open: in a second run, during an image build on the same machine, `claims` failed
+once and once did not end (its burst of 100 tasks got no answer in 20 s). On
+macOS with a Postgres that waits for the disk (2.3 ms a flush), the burst took 2.9 s and all
+five passed.

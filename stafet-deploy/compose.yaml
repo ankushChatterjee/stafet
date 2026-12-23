@@ -1,9 +1,17 @@
-# A whole install on one machine: docker compose -f stafet-deploy/compose.yaml up
-# It serves plain HTTP on loopback. Put TLS in front of it, or set
-# STAFET_TLS_CERT_FILE and STAFET_TLS_KEY_FILE, before anyone else uses it.
+# A whole install on one machine, from the repository's root:
+#   STAFET_DB_PASSWORD=... docker compose -f stafet-deploy/compose.yaml up -d --build
+#   docker compose -f stafet-deploy/compose.yaml exec server cat stafet-bootstrap-invite
+#
+# As it is, it serves plain HTTP to this machine only. For other machines,
+# which must use TLS, set as well (docs/19_operations.md#with-docker):
+#   STAFET_TLS_DIR     a folder with cert.pem and key.pem that user 10001 can read
+#   STAFET_PUBLIC_URL  https://board.example.com:7171
+#   STAFET_VAULT_URL   https://board.example.com:7173
+#   STAFET_BIND        0.0.0.0
 services:
   db:
     image: postgres:17
+    restart: unless-stopped
     environment:
       POSTGRES_USER: stafet
       POSTGRES_PASSWORD: ${STAFET_DB_PASSWORD:?set STAFET_DB_PASSWORD}
@@ -16,22 +24,31 @@ services:
 
   server:
     build: { context: .., dockerfile: stafet-deploy/Dockerfile }
+    restart: unless-stopped
     depends_on: { db: { condition: service_healthy } }
+    # The first start makes the master key, in the `state` volume. Back it up:
+    # docker compose -f stafet-deploy/compose.yaml cp server:/var/lib/stafet/master.key .
+    entrypoint:
+      - sh
+      - -c
+      - '[ -f "$$STAFET_MASTER_KEY_FILE" ] || stafet keys new "$$STAFET_MASTER_KEY_FILE" && exec stafet serve'
     environment:
       STAFET_DATABASE_URL: postgres://stafet:${STAFET_DB_PASSWORD}@db/stafet
       STAFET_LISTEN: 0.0.0.0:7171
       STAFET_PUBLIC_URL: ${STAFET_PUBLIC_URL:-http://127.0.0.1:7171}
       # Where people and runners reach the credential store.
       STAFET_VAULT_URL: ${STAFET_VAULT_URL:-http://127.0.0.1:7173}
+      STAFET_TLS_CERT_FILE: ${STAFET_TLS_DIR:+/tls/cert.pem}
+      STAFET_TLS_KEY_FILE: ${STAFET_TLS_DIR:+/tls/key.pem}
       STAFET_BOOTSTRAP_ADMIN: ${STAFET_BOOTSTRAP_ADMIN:-user:admin}
-      STAFET_MASTER_KEY_FILE: /run/secrets/master_key
+      STAFET_MASTER_KEY_FILE: /var/lib/stafet/master.key
       STAFET_OIDC_ISSUER: ${STAFET_OIDC_ISSUER:-}
       STAFET_OIDC_CLIENT_ID: ${STAFET_OIDC_CLIENT_ID:-}
-    secrets: [master_key]
-    ports: ["127.0.0.1:7171:7171", "127.0.0.1:7173:7173"]
-    volumes: [state:/var/lib/stafet]
-
-secrets:
-  master_key: { file: ./master.key }   # stafet keys new stafet-deploy/master.key
+    ports:
+      - "${STAFET_BIND:-127.0.0.1}:7171:7171"
+      - "${STAFET_BIND:-127.0.0.1}:7173:7173"
+    volumes:
+      - state:/var/lib/stafet
+      - ${STAFET_TLS_DIR:-/dev/null}:/tls:ro
 
 volumes: { db: {}, state: {} }

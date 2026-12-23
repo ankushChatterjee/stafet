@@ -1,6 +1,6 @@
 # Status
 
-*Start here. Last updated 2026-12-22. Every planned piece is built and
+*Start here. Last updated 2026-12-23. Every planned piece is built and
 tested. The identity and access rework (stages 1 to 5 below) is on the branch
 `identity-access-rework`, not on `main`. The folders are in [COMPONENTS.md](COMPONENTS.md).*
 
@@ -27,7 +27,8 @@ tested. The identity and access rework (stages 1 to 5 below) is on the branch
 | 8 | Fault, load and secret-theft tests (`scripts/experiments.sh`) | done; [16](16_testing.md) |
 | 8 | Benchmark after the identity rework, against `main` the same day (E19): no measurable loss in completions up to 400 tasks a second, 24 to 32% fewer past saturation; 2 to 4 µs a policy weighed; a `forbid` ends claims within one renewal; faults F1 to F8 pass. Two causes of the extra cost are named, not fixed | done 2026-12-22, on a machine with other work on it; [`e19/README.md`](../research/stafet-experiments/e19/README.md), [16](16_testing.md) |
 | 9 | Independent review | done; 8 defects found and fixed, each with a test (`tests/review_*.rs`) |
-| 10 | Operations page, Dockerfile, compose, CI | written; the containers and CI have not run |
+| 10 | Linux: the sandbox limits the network to the board and the proxy as on macOS, containers run as the runner's user, a server takes all the open files it may | tested on Ubuntu 26.04 (x86-64) with `tests/sandbox.rs` and `tests/container.rs`; the first run of every suite there passed 613 and failed 6, and the whole has not passed there since the fixes ([16](16_testing.md#on-linux)) |
+| 10 | Operations page, Dockerfile, compose, CI | the image builds and the compose file serves over TLS; its credential store with TLS is fixed but not seen working in Docker yet; the CI workflow has not run |
 
 `scripts/demo.sh` works: a server, a runner, scripted agents, and the helper
 routing a task and filling a feed, with no model.
@@ -38,7 +39,8 @@ Nothing here blocks a trial with a few people and tens of agents.
 
 1. Try it with a real coding agent through `stafet acp` ([14](14_bridges.md)).
    Ask the owner first.
-2. Build the image and run `stafet-deploy/compose.yaml` and the CI workflow once.
+2. Finish the Linux run: the whole suite after the fixes, the compose file's
+   store, and a swarm across two computers. Run the CI workflow once.
 3. Idle listeners cost Postgres reads: 5,000 waiting claims are 508
    transactions a second, where the goal was under 50 ([16](16_testing.md#load)).
    One read shared by a copy's streams removes part of it; claims that come
@@ -70,8 +72,7 @@ the scripted harness.
 ## Not verified anywhere
 
 - A real coding agent through `stafet acp`. Ask the owner before running one.
-- `stafet-deploy/Dockerfile` and `stafet-deploy/compose.yaml`, container isolation on a real
-  Docker, and the Linux sandbox. The CI workflow has not run either.
+- The CI workflow. A runner with container isolation against a real board.
 - The credential store with copies on separate machines, over days, behind a
   TLS proxy, through an OpenBao upgrade, or with a runner on Linux; its effect
   on the log's delay.

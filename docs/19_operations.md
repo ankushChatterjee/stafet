@@ -37,11 +37,39 @@ stafet login --url https://stafet.example.com --invite ./stafet-bootstrap-invite
 
 `stafet-cli/tests/production.rs` does all of this, with TLS and two copies.
 
-[`stafet-deploy/compose.yaml`](../stafet-deploy/compose.yaml) runs Postgres and a server in
-containers; the image of its Dockerfile has every role (`serve`, `helper start`,
-`runner start`), but no runner is in the compose file.
-**Neither it nor [`stafet-deploy/Dockerfile`](../stafet-deploy/Dockerfile) has been built
-yet**; of the image, only OpenBao has been run on Linux.
+### With Docker
+
+[`stafet-deploy/compose.yaml`](../stafet-deploy/compose.yaml) runs Postgres, the server and
+its credential store. With `STAFET_DB_PASSWORD` set, in the shell or in
+`stafet-deploy/.env`:
+
+```bash
+docker compose -f stafet-deploy/compose.yaml up -d --build
+```
+```bash
+docker compose -f stafet-deploy/compose.yaml exec -T server cat stafet-bootstrap-invite > invite
+```
+
+The first start makes the master key in the `state` volume. Copy it somewhere
+safe: without it the stored credentials cannot be read.
+
+```bash
+docker compose -f stafet-deploy/compose.yaml cp server:/var/lib/stafet/master.key .
+```
+
+That serves this machine only. Other machines must use TLS, so give it a
+certificate for the name they will use, and set four more variables:
+
+| Variable | |
+| --- | --- |
+| `STAFET_TLS_DIR` | a folder with `cert.pem` and `key.pem`, readable by user 10001, which the server runs as |
+| `STAFET_PUBLIC_URL` | `https://board.example.com:7171` |
+| `STAFET_VAULT_URL` | `https://board.example.com:7173` |
+| `STAFET_BIND` | `0.0.0.0` |
+
+If the certificate is from your own authority, every client needs
+`SSL_CERT_FILE`; the server needs nothing. The image has every role, but no
+runner is in the compose file: run those where the agents' tools are.
 
 ## Settings of `stafet serve`
 
