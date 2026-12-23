@@ -46,7 +46,10 @@ fn listener() -> u16 {
 }
 
 fn fixture() -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    fixture_in(tempfile::tempdir().unwrap())
+}
+
+fn fixture_in(root: tempfile::TempDir) -> Fixture {
     let p = |s: &str| {
         let d = root.path().join(s);
         std::fs::create_dir_all(&d).unwrap();
@@ -130,6 +133,39 @@ async fn the_users_home_is_out_of_reach() {
     let f = fixture();
     let home = std::env::var("HOME").unwrap();
     refused(&f, &format!("ls {home}")).await;
+}
+
+/// Other programs, and other runners, leave files in the temporary folders.
+#[tokio::test]
+async fn temporary_files_and_other_attempts_are_out_of_reach() {
+    let f = fixture();
+    let other = tempfile::NamedTempFile::new().unwrap();
+    let shared = tempfile::NamedTempFile::new_in("/tmp").unwrap();
+    let next = f.places.home.ancestors().nth(2).unwrap().join("next/work");
+    std::fs::create_dir_all(&next).unwrap();
+    std::fs::write(next.join("notes"), "x").unwrap();
+    for p in [other.path(), shared.path(), &next.join("notes")] {
+        refused(&f, &format!("cat {}", p.display())).await;
+    }
+}
+
+/// A runner's folders are under the user's home by default, and in a
+/// temporary folder in tests. Both are closed, and git works in both.
+#[tokio::test]
+async fn git_works_inside_a_folder_that_is_closed() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let under_home = tempfile::Builder::new()
+        .prefix(".stafet-test-")
+        .tempdir_in(&home);
+    for f in [fixture(), fixture_in(under_home.unwrap())] {
+        let script = "git init -q x && cd x && echo a > f && git add f \
+             && git -c user.name=a -c user.email=a@b.test commit -qm m && git log --oneline";
+        assert!(ok(&f, true, script).await, "{}", f.places.home.display());
+        // What is above is there, and does not show what else it holds.
+        let above = f.places.home.ancestors().nth(2).unwrap();
+        std::fs::write(above.join("neighbour"), "x").unwrap();
+        refused(&f, &format!("ls {} | grep neighbour", above.display())).await;
+    }
 }
 
 #[tokio::test]

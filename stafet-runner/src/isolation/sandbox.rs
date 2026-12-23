@@ -1,8 +1,8 @@
 //! The sandbox: Seatbelt (`sandbox-exec`) on macOS, bubblewrap on Linux.
 //!
 //! On macOS the agent may read the system and its own places, may write
-//! only its workspace and its home, cannot read the runner's state folder
-//! or the user's home, and with `network: board` may connect only to the
+//! only its workspace and its home, cannot read the runner's state folder,
+//! the user's home, temporary files or another attempt's, and with `network: board` may connect only to the
 //! loopback ports of its proxy and the board's relay.
 //!
 //! On Linux the agent sees the system's programs, its own places and
@@ -10,7 +10,7 @@
 //! `network: board` it has a network with nothing in it but those ports
 //! ([`bridge`](super::bridge)).
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use super::Kind;
 
@@ -65,11 +65,27 @@ impl Sandbox {
                 }
             }
         }
-        if let Some(home) = std::env::var_os("HOME") {
-            s.push_str(&format!(
-                "(deny file-read* (subpath {}))\n",
-                q(std::path::Path::new(&home))
-            ));
+        // The user's home, everyone's temporary files, and what the other
+        // attempts work on.
+        let temp = ["/tmp", "/var/tmp", "/var/folders"].map(PathBuf::from);
+        let attempts = at.home.ancestors().nth(2).map(PathBuf::from);
+        let hidden = temp
+            .into_iter()
+            .chain([std::env::temp_dir()])
+            .chain(std::env::var_os("HOME").map(PathBuf::from))
+            .chain(attempts);
+        for p in hidden.filter(|p| real(p).parent().is_some()) {
+            s.push_str(&format!("(deny file-read* (subpath {}))\n", q(&p)));
+        }
+        // git and others look up every folder above the one they are in. They
+        // may see that it is there, not what is in it.
+        let own = [&at.workspace, &at.home].into_iter().chain(&at.package);
+        let own = own.chain(&self.write).chain(&self.read).map(|p| real(p));
+        let above: BTreeSet<PathBuf> = own
+            .flat_map(|p| p.ancestors().skip(1).map(PathBuf::from).collect::<Vec<_>>())
+            .collect();
+        for p in above {
+            s.push_str(&format!("(allow file-read-metadata (literal {}))\n", q(&p)));
         }
         s.push_str("(deny file-write* (subpath \"/\"))\n");
         s.push_str("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\"))\n");

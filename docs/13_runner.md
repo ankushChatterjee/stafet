@@ -212,8 +212,11 @@ The sandbox's network is one of two policies:
 
 On macOS the sandbox is a Seatbelt profile run with `sandbox-exec`. The tests
 run it for real: the agent cannot read the state folder, the
-user's home, or write outside its workspace and home; it cannot list
-processes; it connects only to the ports it is given.
+user's home, the temporary folders or another attempt's files, or write outside its
+workspace and home; it cannot list
+processes; it connects only to the ports it is given. Of the folders above its own
+places it may see that they exist, which git needs, and not what they hold.
+The rest of the disk, such as `/opt` and `/Library`, it can read.
 
 Seatbelt does not stop a process from reading another process's start-up
 environment through `sysctl(KERN_PROCARGS2)` when both run as the same user.
