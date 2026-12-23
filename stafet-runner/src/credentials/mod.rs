@@ -6,12 +6,9 @@
 
 mod source;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::{Duration, Instant},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use stafet_client::{Client, Retry};
+use stafet_client::Client;
 use stafet_proto::{
     Principal, Task,
     api::{Redacted, credentials::AskPasses},
@@ -22,7 +19,7 @@ pub use source::{CommandSource, EnvSource, FileSource, ValueSource, from_config}
 
 use crate::{
     config::{CredentialConfig, RunnerConfig},
-    error::{Error, Result},
+    error::{AWAY, Error, Result, patiently},
 };
 
 /// A credential as an attempt holds it. `Debug` never shows the value.
@@ -78,10 +75,6 @@ pub fn unfilled(
     missing(wanted.iter().map(String::as_str), &held)
 }
 
-/// How long an attempt waits for a store that is away, before it gives the
-/// task back without counting the attempt.
-const AWAY: Duration = Duration::from_secs(60);
-
 /// The values of `names` from the credential store, each with a pass the
 /// board signs for this claim.
 pub async fn fetch(board: &Client, task: &Task, names: Vec<String>) -> Result<Vec<Held>> {
@@ -98,21 +91,15 @@ pub async fn fetch(board: &Client, task: &Task, names: Vec<String>) -> Result<Ve
         epoch,
         names,
     };
-    let until = Instant::now() + AWAY;
-    let backoff = Retry::default();
-    let mut tries = 0;
-    loop {
+    patiently(AWAY, || async {
         match read_all(board, &ask).await {
             Err(Error::Board(e)) if e.is_transient() => {
-                if Instant::now() > until {
-                    return Err(Error::Away(e));
-                }
-                tries += 1;
-                tokio::time::sleep(backoff.delay(tries)).await;
+                Err(Error::Away(format!("credentials: {e}")))
             }
-            r => return r,
+            r => r,
         }
-    }
+    })
+    .await
 }
 
 async fn read_all(board: &Client, ask: &AskPasses) -> Result<Vec<Held>> {

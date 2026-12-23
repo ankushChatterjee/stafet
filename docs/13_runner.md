@@ -66,6 +66,12 @@ folder and fetches it before each attempt; the attempt gets a clone of its own
 whose `origin` is the real one. A repo is a plain `owner/name`, so an agent's
 declaration cannot point git anywhere but under the base.
 
+**A git host that is away costs no attempt.** Like the credential store, it
+is waited for, for a minute; then the task is given back uncounted, and is
+claimed again. Which failures mean "away" is read from git's own words
+(`error.rs`): no connection, no such host, a 429 or a 50x. Any other, such as a repo that does
+not exist, fails the attempt.
+
 Each credential is read by the runner when an attempt starts, from its
 `source` in the runner's config or, for a name that is not there, from the
 store beside the board ([07](07_secrets.md); a walk-through is in

@@ -11,7 +11,7 @@ use stafet_proto::AgentSource;
 
 use crate::{
     config::PackagesConfig,
-    error::{Error, Result},
+    error::{Error, Result, git_is_away},
 };
 
 pub trait PackageSource: Send + Sync {
@@ -161,14 +161,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .output()
         .map_err(|e| Error::Package(format!("git: {e}")))?;
     if !out.status.success() {
-        return Err(Error::Package(format!(
-            "git {}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        let said = String::from_utf8_lossy(&out.stderr);
+        let text = format!("git {}: {}", args.first().unwrap_or(&""), said.trim());
+        return Err(if git_is_away(&said) {
+            Error::Away(text)
+        } else {
+            Error::Package(text)
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }

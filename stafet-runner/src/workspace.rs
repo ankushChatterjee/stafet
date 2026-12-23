@@ -13,7 +13,7 @@ use stafet_proto::AgentRun;
 
 use crate::{
     config::WorkspacesConfig,
-    error::{Error, Result},
+    error::{Error, Result, git_is_away},
 };
 
 pub trait Workspace: Send + Sync {
@@ -189,16 +189,21 @@ fn git(args: &[&OsStr]) -> Result<()> {
         .args(args)
         // It fails rather than ask for a password nobody is there to give.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Its words are read below.
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| Error::Workspace(format!("git: {e}")))?;
     if out.status.success() {
         return Ok(());
     }
-    Err(Error::Workspace(format!(
-        "git: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    )))
+    let said = String::from_utf8_lossy(&out.stderr);
+    let text = format!("git: {}", said.trim());
+    Err(if git_is_away(&said) {
+        Error::Away(text)
+    } else {
+        Error::Workspace(text)
+    })
 }
 
 /// One fixed folder, shared by every attempt and never removed.

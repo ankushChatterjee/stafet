@@ -23,7 +23,7 @@ use crate::{
     Runner,
     command::agent_command,
     credentials,
-    error::{Error, Result},
+    error::{AWAY, Error, Result, patiently},
     isolation::Places,
     prepare::{EnvParts, brief, channel_note, env},
     proxy::{Gate, Kept, Proxy, Serves},
@@ -151,12 +151,22 @@ impl Attempt {
             Some(pin) => {
                 let cache = rt.cfg.work_dir.clone();
                 let r = rt.clone();
-                Some(blocking(move || r.parts.packages.fetch(&pin, &cache)).await?)
+                let step = || {
+                    let (r, pin, cache) = (r.clone(), pin.clone(), cache.clone());
+                    blocking(move || r.parts.packages.fetch(&pin, &cache))
+                };
+                Some(patiently(AWAY, step).await?)
             }
         };
-        let ws = crate::workspace::choose(&run, &rt.cfg.workspaces, &rt.cfg.state_dir)?;
         let fresh = self.dir.join("work");
-        let (ws, path) = blocking(move || ws.prepare(&run, &fresh).map(|p| (ws, p))).await?;
+        let (ws, path) = patiently(AWAY, || {
+            let (rt, run, fresh) = (rt.clone(), run.clone(), fresh.clone());
+            blocking(move || {
+                let ws = crate::workspace::choose(&run, &rt.cfg.workspaces, &rt.cfg.state_dir)?;
+                ws.prepare(&run, &fresh).map(|p| (ws, p))
+            })
+        })
+        .await?;
         self.workspace = Some((ws, path.clone()));
 
         let iso = rt.parts.isolation.as_ref();
