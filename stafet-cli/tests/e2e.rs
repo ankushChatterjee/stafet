@@ -357,6 +357,10 @@ async fn serve_routes_open_tasks_by_itself() {
         .unwrap();
         m.run(&["agent", "apply", dir.to_str().unwrap()]).await.ok();
     }
+    // Whoever posts learns the label from the list.
+    let list = m.run(&["agent", "list"]).await.ok().stdout;
+    let api = list.lines().find(|l| l.contains("agent:shop/api")).unwrap();
+    assert!(api.contains("wants area=api"), "{list}");
     m.run(&["task", "new", "shop", "page the orders", "-l", "area=api"])
         .await
         .ok();

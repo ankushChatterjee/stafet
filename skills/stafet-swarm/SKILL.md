@@ -79,20 +79,29 @@ stafet channel set swarms/shop --poster svc:lead \
 - Make as many channels as the work needs, whenever it needs them, and
   [close](#7-finish) each when it is over.
 
-## 4. Get workers
+## 4. Know your workers
 
-First see whether machines are already waiting for work:
+There are usually workers already, waiting for tasks:
 
 ```bash
-stafet session list
+stafet agent list
+stafet channel show swarms/shop
 ```
 
-A live one that shows `agent:*` runs any worker you own, in any channel; one
-that shows `agent:shop/*` runs those whose name starts with `agent:shop/`.
-Then you only `apply` the worker (below) and post. **No joining, no grants and
-no runner to start.** If there is none, start one yourself, also below.
+`agent list` says what each one does, how many tasks it can hold at once, and the
+labels it `wants`. `channel show` says which may take tasks here. **If an online one
+fits, use it as it is and go to [the next step](#what-the-work-needs):** post tasks
+with its label, and the board gives each to a free one. You make nothing, start
+nothing, and need not know which machine it runs on. Machines come and go while you
+work; keep more tasks ready than there are slots, and new ones get work at once.
 
-**Your own.** Write `worker/agent.yaml`:
+### If there is none
+
+**Your own.** See first whether a machine waits for work: `stafet session list`. A
+live one that shows `agent:*` runs any worker you own, in any channel; one
+that shows `agent:shop/*` runs those whose name starts with `agent:shop/`.
+Then you only `apply` the worker and post: no joining, no grants and
+no runner to start. Write `worker/agent.yaml`:
 
 ```yaml
 name: agent:shop/worker
@@ -158,10 +167,9 @@ stafet grant user:bo post 'channel:swarms/*'
 stafet join swarms agent:web/fixer      # the owner runs this, once
 ```
 
-`stafet channel show swarms/shop` lists who joined, and `stafet agent list` who
-is online.
+### What the work needs
 
-**What the work needs** (a repository, an API, a database, anything) goes in the
+What the work needs (a repository, an API, a database, anything) goes in the
 channel's resources, one name each. Every worker there reads them with its task:
 
 ```bash
@@ -181,20 +189,23 @@ stafet resource set swarms/shop staging url=https://staging.acme.com about="rese
 ## 5. Post the tasks
 
 ```bash
-stafet task new swarms/shop --for agent:shop/worker - <<'EOF'
+stafet task new swarms/shop -l kind=code - <<'EOF'
 The whole brief: what to make, where, how to know it is done.
 EOF
 ```
 
-It prints `created  msg_…  for …`. Keep the ID: later tasks need it.
+It prints `created  msg_…`. Keep the ID: later tasks need it.
 
 - A worker sees its task, the task's thread, the channel's description and its resources. It
   never sees the goal or your conversation. Each task must stand alone.
-- `--for` names a worker. **Leave it out** and the task is open: any agent
-  that is allowed to may take it. With several kinds of worker, say which kind
-  it is for: `-l area=api` on the task, and in that worker's `agent.yaml`
-  `wants: [{ labels: { area: api } }]`. Without that, the board cannot tell them
-  apart and any of them gets it.
+- **The label says which kind of worker it is for:** one that `agent list` shows
+  under `wants`. The board offers it to a free one within a second or two. Without
+  a label it cannot tell them apart, and any of them gets it.
+- `--for agent:shop/worker` names one instead. Only that one can take it then.
+- For a worker of your own, its label is in its `agent.yaml`:
+  `wants: [{ labels: { kind: code } }]`.
+- **What can be done at the same time should be.** Cut the work so that few tasks
+  wait for others and no two change the same files.
 - `--needs <id>` (repeat it) holds a task until others complete. Post the
   whole plan at once this way. What those tasks came to is in the worker's
   brief, so write each task to end with what the next one must know.

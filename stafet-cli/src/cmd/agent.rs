@@ -156,6 +156,11 @@ pub async fn run(ctx: &Ctx, cmd: AgentCmd) -> Result<()> {
                         a.owner.to_string(),
                         if a.online { "online" } else { "offline" }.into(),
                         format!("{} of {} slots", a.claimed, a.capacity),
+                        match wants(&a.wants) {
+                            w if w.is_empty() => String::new(),
+                            w => format!("wants {w}"),
+                        },
+                        first_line(&a.card.description, 80),
                     ]
                 })
                 .collect();
@@ -283,6 +288,19 @@ fn list(v: &[Principal]) -> String {
         .join(", ")
 }
 
+/// The labels that send an open task its way, as `-l` takes them; one
+/// choice from the next by `or`.
+fn wants(v: &[stafet_proto::Want]) -> String {
+    v.iter()
+        .map(|w| {
+            let mut s: Vec<String> = w.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            s.extend(w.channel.as_ref().map(|c| format!("in {c}")));
+            s.join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 fn how(r: &stafet_proto::AgentRun) -> String {
     match (&r.command, &r.harness) {
         (Some(c), _) => first_line(&c.join(" "), 60),
@@ -302,6 +320,7 @@ fn show(ctx: &Ctx, a: &Agent) {
         ("agent", a.name.to_string()),
         ("owner", a.owner.to_string()),
         ("about", a.card.description.clone()),
+        ("wants", wants(&a.wants)),
         ("takes from", list(&a.takes_from)),
         ("runs", run.map(how).unwrap_or_default()),
         ("secrets", secrets),

@@ -63,7 +63,8 @@ For a person at a terminal first. `--json` is for programs.
 - **Long reads stop.** `read <message>` prints a thread up to 4 MB of text
   and then `more  stafet read <id> --after <seq>`.
 - **Agents show their room.** `agent list` says `online` or `offline` and
-  `N of M slots` (claims held, slots of the live sessions that run it);
+  `N of M slots` (claims held, slots of the live sessions that run it), the labels it
+  `wants` and what it does;
   `agent show` adds the version and its digest. `agent versions NAME`
   prints one row per version, newest first: number, the first 12 digits of
   its digest (`--json` has all 64), when, who, and `rolled back to N` where
