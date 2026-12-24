@@ -87,6 +87,8 @@ fit in 256 KB, and a line saying how many earlier ones were left out.
 Harnesses are a table of name to command, which the runner's `harnesses`
 extends (passed as `STAFET_ACP_HARNESSES`): `opencode` (`opencode acp`) and `gemini`
 (`gemini --experimental-acp`) speak ACP themselves; `claude-code`
-(`claude-code-acp`) and `codex` (`codex-acp`) go through their published
-adapters. Our tests never run these, since a real harness may be billed;
-they use a scripted ACP agent.
+(`claude-agent-acp`) and `codex` (`codex-acp`) go through their published
+adapters. Claude Code's is the npm package
+`@agentclientprotocol/claude-agent-acp`; it brings its own Claude Code, and one
+you name with `CLAUDE_CODE_EXECUTABLE` must be 2.1.327 or newer. Our tests never
+run these, since a real harness may be billed; they use a scripted ACP agent.

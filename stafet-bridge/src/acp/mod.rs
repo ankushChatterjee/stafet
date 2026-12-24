@@ -43,7 +43,7 @@ pub fn harnesses() -> BTreeMap<String, Vec<String>> {
     let t: [(&str, &[&str]); 4] = [
         ("opencode", &["opencode", "acp"]),
         ("gemini", &["gemini", "--experimental-acp"]),
-        ("claude-code", &["claude-code-acp"]),
+        ("claude-code", &["claude-agent-acp"]),
         ("codex", &["codex-acp"]),
     ];
     t.into_iter()
@@ -436,5 +436,17 @@ async fn block(board: Option<&BoardSide>, request: ApprovalRequest) -> Outcome {
             reason: String::new(),
         },
         Err(e) => Outcome::fail(format!("blocking for approval: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The binary of the npm package `@agentclientprotocol/claude-agent-acp`,
+    /// not the name agents write.
+    #[test]
+    fn claude_code_runs_the_command_its_adapter_installs() {
+        assert_eq!(harnesses()["claude-code"], ["claude-agent-acp"]);
     }
 }
