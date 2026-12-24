@@ -313,7 +313,8 @@ async fn many_waiters_for_one_task_do_not_stampede_the_database() {
     // post's made this test fail: wait until three seconds in a row see
     // no more than the sweeps and pollers make (reports come in bursts,
     // so one quiet second proves little).
-    let settle = Instant::now() + Duration::from_secs(30);
+    // The waiters themselves give up after 20 seconds (`try_post`).
+    let settle = Instant::now() + Duration::from_secs(12);
     let mut last = xacts().await;
     let mut quiet_secs = 0;
     while quiet_secs < 3 {
