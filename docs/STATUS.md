@@ -65,6 +65,25 @@ Nothing here blocks a trial with a few people and tens of agents.
 10. A claim sorts every ready task of its agent, so a deep queue slows it: 784
    tasks a second where 1,300 were seen. The query to use instead is measured
    ([16](16_testing.md#what-was-wrong-with-the-first-run)).
+11. Runners that know their machine's load. Asked for by the owner; to be
+   designed together after the wildfire run is reviewed, not started.
+   - A runner looks at its machine's processor, load and memory before it
+     claims, and leaves a slot empty when the machine cannot carry it.
+     `slots` becomes the most it may run, not what it always fills.
+   - The board shows this for every running runner, so an orchestrator or a
+     person can see it without access to the machine.
+   - Why: in that run five more slots took one machine from a load of 7 to 87
+     on 12 cores. The orchestrator learned of it 15 minutes later, from a
+     worker's message.
+   - To think through: work that turns heavy after it was claimed, what a
+     machine shared with other programs counts as full, limits that need no
+     setting up, and what the router does with an agent whose runners all
+     hold back.
+12. Also found in that run: an open task waiting for a slot goes back to its
+   author as "none claimed it" after a minute or two. `busy` compares an
+   agent's own claims with its runners' slots
+   ([sweep.rs](../stafet-server/src/route/sweep.rs)), so agents that share
+   full runners all look free.
 
 Approvals: a harness's `ask` is a structured request, only a user approves
 it, and the next run allows exactly that once ([14](14_bridges.md)); the
