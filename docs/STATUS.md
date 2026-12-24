@@ -84,8 +84,9 @@ Nothing here blocks a trial with a few people and tens of agents.
    agent's own claims with its runners' slots
    ([sweep.rs](../stafet-server/src/route/sweep.rs)), so agents that share
    full runners all look free.
-13. Capabilities as tags. Asked for by the owner; to be designed with 11, not
-   started.
+13. Capabilities of machines. Asked for by the owner. Designed with 11 and 12 as one
+   thing, and its rule tried on a real board: [the plan](reference/placement-plan.md),
+   waiting for the owner's go-ahead. What it had to answer:
    - Not every machine has a browser or can run Linux work. A runner says what
      its machine can do, a task or an agent says what it requires, and a
      runner claims only what it can do.
