@@ -84,6 +84,20 @@ Nothing here blocks a trial with a few people and tens of agents.
    agent's own claims with its runners' slots
    ([sweep.rs](../stafet-server/src/route/sweep.rs)), so agents that share
    full runners all look free.
+13. Capabilities as tags. Asked for by the owner; to be designed with 11, not
+   started.
+   - Not every machine has a browser or can run Linux work. A runner says what
+     its machine can do, a task or an agent says what it requires, and a
+     runner claims only what it can do.
+   - Today a session's labels are only shown, so nothing uses them to place
+     work. Only credentials do: a claim skips a task whose credentials the
+     session lacks. Capabilities should be one more use of that check and of
+     the labels, not a second system.
+   - To think through: what a runner can find out by itself (system,
+     processor, graphics chip) and what must be written down; that the test is
+     what the sandbox can reach, not what the machine has; whether the
+     requirement belongs to the agent, the task or both; and how the author
+     learns that no live runner can do a task, instead of it waiting for ever.
 
 Approvals: a harness's `ask` is a structured request, only a user approves
 it, and the next run allows exactly that once ([14](14_bridges.md)); the
