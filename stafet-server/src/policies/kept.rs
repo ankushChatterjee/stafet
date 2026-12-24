@@ -43,6 +43,7 @@ fn as_owner(owner: &Principal, by: &Actor) -> Actor {
         principal: owner.clone(),
         via: by.via,
         account: Some(owner.clone()),
+        attempt: by.attempt.clone(),
     }
 }
 

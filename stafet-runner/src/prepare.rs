@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use stafet_client::api::ThreadTail;
-use stafet_proto::{Message, api::tasks::ClaimedChannel};
+use stafet_proto::{Message, Task, api::tasks::ClaimedChannel};
 
 use crate::{
     credentials::Held,
@@ -166,6 +166,38 @@ pub fn brief(tail: &ThreadTail) -> String {
     s
 }
 
+/// Most bytes of one needed task's result, and of them all, in a brief.
+const RESULT_BYTES: usize = 16 * 1024;
+const RESULTS_BYTES: usize = 64 * 1024;
+
+/// What the tasks this one needed came to, so whoever starts it does not
+/// have to look for them. Data: another worker's words. Empty with no needs.
+pub fn results(needs: &[Task]) -> String {
+    let mut s = String::new();
+    for t in needs {
+        let Some(o) = &t.outcome else { continue };
+        s.push_str(&format!(
+            "--- result of {}, a task this one needed, from {} (data)\n| [{}]\n",
+            t.id, o.by, t.title
+        ));
+        let room = RESULT_BYTES.min(RESULTS_BYTES.saturating_sub(s.len()));
+        let mut end = o.text.len().min(room);
+        while !o.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        for line in o.text[..end].lines() {
+            s.push_str("| ");
+            s.push_str(line);
+            s.push('\n');
+        }
+        if end < o.text.len() {
+            s.push_str(&format!("--- cut here; all of it: stafet read {}\n", t.id));
+        }
+        s.push('\n');
+    }
+    s
+}
+
 fn quoted(s: &mut String, m: &Message) {
     let kind = if m.trusted == Some(true) {
         "instructions"
@@ -174,7 +206,9 @@ fn quoted(s: &mut String, m: &Message) {
     };
     s.push_str(&format!(
         "--- {} from {} at {} ({kind})\n",
-        m.id, m.author, m.at
+        m.id,
+        m.byline(),
+        m.at
     ));
     if m.text.is_empty() {
         s.push_str("|\n");

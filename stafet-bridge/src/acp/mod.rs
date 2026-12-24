@@ -74,6 +74,9 @@ pub struct Timing {
     pub start: Duration,
     /// Silence from the harness during a turn before it is stopped.
     pub idle: Duration,
+    /// The same while a tool it started still runs: a build or a test suite
+    /// may say nothing for long.
+    pub tool: Duration,
     /// After `session/cancel`, how long the turn may take to end.
     pub grace: Duration,
 }
@@ -83,6 +86,7 @@ impl Default for Timing {
         Self {
             start: Duration::from_secs(60),
             idle: Duration::from_secs(600),
+            tool: Duration::from_secs(3600),
             grace: Duration::from_secs(10),
         }
     }
@@ -235,7 +239,8 @@ async fn drive(
         .board
         .clone()
         .map(|b| model::Reporter::start(b, cfg.harness.clone(), s.model.subscribe()));
-    let out = turns(cfg, peer, s, &sid, stop).await;
+    let steers = r["_meta"]["steering"]["supported"] == true;
+    let out = turns(cfg, peer, s, &sid, steers, stop).await;
     if let Some(r) = reporter {
         r.finish().await;
     }
@@ -248,23 +253,29 @@ async fn turns(
     peer: &Peer,
     s: &Arc<Session>,
     sid: &str,
+    steers: bool,
     stop: &CancellationToken,
 ) -> Outcome {
-    let (mut deliveries, mut text) = match &cfg.board {
+    let (mut mail, mut text) = match &cfg.board {
         Some(b) => {
-            match deliver::Deliveries::start(b.client.clone(), b.task, b.agent.clone()).await {
+            let (client, me) = (b.client.clone(), b.agent.clone());
+            match deliver::Deliveries::start(client, b.task, me, &cfg.brief).await {
                 Ok((d, thread)) => {
-                    let text = first_prompt(b, &thread, d.omitted);
-                    (Some(d), text)
+                    let text = first_prompt(b, &cfg.brief, &thread, d.omitted);
+                    let channel = thread.first().map(|m| m.channel.clone());
+                    (Some(deliver::Mail::new(d, channel, steers)), text)
                 }
                 Err(e) => return Outcome::fail(format!("reading the task's thread: {e}")),
             }
         }
         None => (None, cfg.brief.clone()),
     };
+    // What each turn ended with: a later message must not cost the task the
+    // result it already had.
+    let mut said: Vec<String> = vec![];
     for turn in 0..=cfg.max_turns {
         s.seen().new_turn();
-        match prompt(peer, s, sid, &text, cfg.timing, stop).await {
+        match prompt(peer, s, sid, &text, mail.as_mut(), cfg.timing, stop).await {
             Turn::Stop(r) if r == "end_turn" => {}
             Turn::Stop(r) if r == "cancelled" => {
                 return Outcome::released("the harness cancelled the turn");
@@ -275,35 +286,44 @@ async fn turns(
             Turn::Hung => return Outcome::fail("the harness stopped answering"),
             Turn::Broken(why) => return Outcome::fail(why),
         }
-        let new = match deliveries.as_mut() {
-            Some(d) if turn < cfg.max_turns => d.next().await.unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "looking for new replies");
-                deliver::New::default()
-            }),
+        said.extend(s.seen().said());
+        let new = match mail.as_mut() {
+            Some(m) if turn < cfg.max_turns => m.take().await,
             _ => deliver::New::default(),
         };
         if new.is_empty() {
             break;
         }
-        let me = cfg.board.as_ref().map(|b| &b.agent);
-        let mut body = marking::thread(&new.replies, me);
-        if !new.feed.is_empty() {
-            body.push_str(
-                "\nFrom your feed: posts that may change this task. Read one with the read \
-                 tool if you may.\n",
-            );
-            body.push_str(&deliver::feed_text(&new.feed));
-        }
-        text = format!(
-            "New on the board since your last turn. Take it into account, then end your turn \
-             with the task's result as before.\n\n{body}"
-        );
+        text = new.text(cfg.board.as_ref().map(|b| &b.agent), deliver::AFTER_A_TURN);
     }
     Outcome {
         code: EXIT_COMPLETE,
-        output: s.seen().message.clone(),
+        output: result(said),
         reason: String::new(),
     }
+}
+
+/// The most of a result kept, well under what a message may hold.
+const MAX_RESULT: usize = 128 << 10;
+
+/// The turns' last messages as one result, the first whole and the newest
+/// that fit after it.
+fn result(said: Vec<String>) -> String {
+    let mut it = said.into_iter();
+    let first = it.next().unwrap_or_default();
+    let mut room = MAX_RESULT.saturating_sub(first.len());
+    let mut later: Vec<String> = vec![];
+    for t in it.rev() {
+        if t.len() + 2 > room {
+            break;
+        }
+        room -= t.len() + 2;
+        later.push(t);
+    }
+    std::iter::once(first)
+        .chain(later.into_iter().rev())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn mcp_servers(m: Option<&McpCommand>) -> Value {
@@ -320,23 +340,38 @@ fn mcp_servers(m: Option<&McpCommand>) -> Value {
     }
 }
 
-fn first_prompt(b: &BoardSide, thread: &[Message], omitted: (usize, u64)) -> String {
-    let mut thread = marking::thread(thread, Some(&b.agent));
-    if omitted.0 > 0 {
-        thread.push_str(&format!(
-            "({} earlier replies are left out, up to seq {}: read them with the read tool's after_seq.)\n",
-            omitted.0, omitted.1
-        ));
-    }
+/// The runner's brief, the same every worker gets: what the channel is for
+/// and shares, what the tasks this one needed came to, and the thread. With
+/// none (`stafet acp` run by hand), the thread alone.
+fn first_prompt(b: &BoardSide, brief: &str, thread: &[Message], omitted: (usize, u64)) -> String {
+    let body = if brief.is_empty() {
+        let mut s = marking::thread(thread, Some(&b.agent));
+        if omitted.0 > 0 {
+            s.push_str(&format!(
+                "({} earlier replies are left out, up to seq {}: read them with the read tool's after_seq.)\n",
+                omitted.0, omitted.1
+            ));
+        }
+        s
+    } else {
+        format!("{}\n\n{brief}", marking::BRIEF_LEGEND)
+    };
     format!(
-        "You are {agent}, working on task {task}. Its thread is below. Use the stafet tools to \
-         reply with progress or to read more. If the task is not yours to do, pass it with \
-         task_pass and say why. When you are done, end your turn with the result: your last \
-         message becomes the task's outcome.\n\n{thread}",
+        "You are {agent}, working on task {task}. Everything about it is below. Use the stafet \
+         tools to read more. If the task is not yours to do, pass it with task_pass and say why.\n\n\
+         Others may be working on related tasks right now, and new messages may reach you while \
+         you work. If you find or change something another task depends on, say so at once with the \
+         reply tool in this thread, naming what changed: whoever gave you the task passes it on. Do \
+         not keep it for the end.\n\n\
+         When you are done, end your turn with the result: your last message becomes the task's \
+         outcome.\n\n{body}",
         agent = b.agent,
         task = b.task,
     )
 }
+
+/// How often a run that is alive says so.
+const BEAT: Duration = Duration::from_secs(60);
 
 /// One `session/prompt`, watched: a stop, an `ask`, or silence past
 /// `idle` cancels it, and a turn that does not end within `grace` of the
@@ -346,6 +381,7 @@ async fn prompt(
     s: &Arc<Session>,
     sid: &str,
     text: &str,
+    mut mail: Option<&mut deliver::Mail>,
     t: Timing,
     stop: &CancellationToken,
 ) -> Turn {
@@ -355,6 +391,8 @@ async fn prompt(
     *lock(&s.active) = std::time::Instant::now();
     let mut ending: Option<(Turn, tokio::time::Instant)> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let bell = mail.as_ref().map(|m| m.bell.clone()).unwrap_or_default();
+    let mut beat = std::time::Instant::now();
     loop {
         let why = tokio::select! {
             r = &mut call => {
@@ -377,14 +415,28 @@ async fn prompt(
                     None => Turn::Broken("asked for approval of nothing".into()),
                 }
             }
+            () = bell.notified(), if ending.is_none() => {
+                if let Some(m) = mail.as_mut() {
+                    m.steer(peer, sid).await;
+                }
+                continue;
+            }
             _ = tick.tick() => {
+                let quiet = lock(&s.active).elapsed();
+                let busy = s.seen().in_a_tool();
+                // The runner sees only this process's output, and there is
+                // none until the end: an empty line says it is alive.
+                if beat.elapsed() > BEAT && (busy || quiet < BEAT) {
+                    beat = std::time::Instant::now();
+                    eprintln!();
+                }
                 if let Some((_, by)) = &ending {
                     if tokio::time::Instant::now() >= *by {
                         return ending.map_or(Turn::Hung, |(e, _)| e);
                     }
                     continue;
                 }
-                if lock(&s.active).elapsed() < t.idle {
+                if quiet < if busy { t.tool } else { t.idle } {
                     continue;
                 }
                 Turn::Hung

@@ -314,6 +314,10 @@ pub struct FeedQuery {
     /// Read items too.
     #[serde(default)]
     pub all: bool,
+    /// Only items about this task, and those about none; no offers. For an
+    /// attempt: other sessions of its agent have tasks of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<Id>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -31,6 +31,7 @@ replaced against this page and the conformance suite. Types are in
 // Message
 { "id", "channel", "seq", "thread": "msg_… of the root; its own id for a root",
   "author": "user:ada", "via": "ses_…" | null,   // the runner session that posted for an attempt
+  "attempt"?: { "task", "epoch" },               // the author's own task and attempt, when it wrote from one
   "text", "data": {} | null, "files": ["file_…"], "labels": {"k": "v"},
   "at", "trusted": true | false | null, "task": Task | null }   // task on roots only
 

@@ -337,3 +337,109 @@ async fn a_notice_to_an_author_says_what_happened_to_its_task() {
     // A later notice takes the place of the one before.
     assert_eq!(said, ["completed"], "{:?}", feed.body);
 }
+
+/// Two sessions of one agent, each with its own task: `(task, attempt)`.
+async fn twins(
+    s: &stafet_testkit::TestServer,
+    ada: &stafet_testkit::TestCaller,
+    first: String,
+) -> [(String, stafet_testkit::TestCaller); 2] {
+    let r = ada
+        .post(
+            "/tasks",
+            &json!({"channel": "web", "text": "The second one.", "for": FIXER}),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let fixer = s.caller(FIXER).await;
+    let (a, one) = claim(s, &fixer, json!({})).await.unwrap();
+    let (b, two) = claim(s, &fixer, json!({})).await.unwrap();
+    assert_eq!(a["id"], first.as_str());
+    [(first, one), (b["id"].as_str().unwrap().to_owned(), two)]
+}
+
+#[tokio::test]
+async fn a_message_says_which_attempt_wrote_it_and_reaches_a_twin_session() {
+    let (s, ada, id) = setup().await;
+    s.grant("user:fix-a", Verb::Post, "channel:web").await;
+    let ranker = s.caller("agent:ranker").await;
+    let [(a, one), (b, _two)] = twins(&s, &ada, id).await;
+    let say = async |thread: &str| {
+        let r = one
+            .post(
+                "/channels/web/messages",
+                &json!({"text": "Prices are in cents.", "thread": thread}),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{:?}", r.body);
+        assert_eq!(r.body["attempt"], json!({"task": a, "epoch": 1}));
+        let m = r.body["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            ada.get(&format!("/messages/{m}")).await.body["attempt"]["task"],
+            a.as_str()
+        );
+        ranker.get(&format!("/route/posts/{m}")).await.body["thread_agents"].clone()
+    };
+    assert_eq!(say(&b).await, json!([FIXER]), "the other session hears");
+    assert_eq!(say(&a).await, json!([]), "nobody hears itself");
+    // A person writes from no attempt.
+    let r = ada.get(&format!("/messages/{a}")).await;
+    assert!(r.body.get("attempt").is_none(), "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn a_feed_read_for_a_task_leaves_other_sessions_theirs() {
+    let (s, ada, id) = setup().await;
+    let ranker = s.caller("agent:ranker").await;
+    let [(a, one), (b, _two)] = twins(&s, &ada, id).await;
+    let mut items = vec![];
+    for (text, about) in [("for a", Some(&a)), ("for b", Some(&b)), ("for any", None)] {
+        let r = ada
+            .post("/channels/web/messages", &json!({"text": text}))
+            .await;
+        items.push(json!({"agent": FIXER, "item": r.body["id"], "kind": "post",
+            "urgency": "routine", "score": 0.9, "why": "scorer", "about": about}));
+    }
+    let r = ranker.post("/route/items", &json!({"items": items})).await;
+    assert_eq!(r.body["written"], 3, "{:?}", r.body);
+    let texts = async |q: String| {
+        let r = one.get(&format!("/feeds/{FIXER}{q}")).await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let mut t: Vec<_> = r.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["text"].as_str().unwrap().to_owned())
+            .collect();
+        t.sort();
+        t
+    };
+    assert_eq!(texts(format!("?task={a}")).await, ["for a", "for any"]);
+    assert_eq!(texts(String::new()).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_notice_goes_to_the_session_that_posted_the_task() {
+    let (s, ada, id) = setup().await;
+    s.grant("user:fix-a", Verb::Post, "channel:web").await;
+    agent_of(&s, "web-other", "user:fix-b", &["user:ada", FIXER], 2).await;
+    let [(a, one), (b, _two)] = twins(&s, &ada, id).await;
+    let r = one
+        .post(
+            "/tasks",
+            &json!({"channel": "web", "text": "A piece.", "for": "agent:web-other"}),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{:?}", r.body);
+    let other = s.caller("agent:web-other").await;
+    let (piece, attempt) = claim(&s, &other, json!({})).await.unwrap();
+    let piece = piece["id"].as_str().unwrap();
+    let r = act(&attempt, piece, "complete", json!({"text": "done"})).await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    let seen = async |t: &str| {
+        let r = one.get(&format!("/feeds/{FIXER}?task={t}")).await;
+        r.body["items"].as_array().unwrap().len()
+    };
+    assert_eq!(seen(&a).await, 1);
+    assert_eq!(seen(&b).await, 0);
+}

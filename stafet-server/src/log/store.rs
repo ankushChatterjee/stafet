@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use stafet_kernel::{Actor, Caller, Error, NewEvent, Policy, Result, Tx};
 use stafet_proto::{
-    ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal, Timestamp,
+    AttemptRef, ChannelPath, ErrorCode, EventKind, Id, IdKind, Labels, Message, Principal,
+    Timestamp,
     api::log::{ChannelSettings, Closed, JoinPolicy, MAX_DESCRIPTION, PutChannelSettings},
 };
 use time::OffsetDateTime;
@@ -112,8 +113,8 @@ pub async fn post_message(
         })
         .await?;
     sqlx::query(
-        "insert into messages (id, channel, seq, thread, author, via, text, data, at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "insert into messages (id, channel, seq, thread, author, via, text, data, at, by_task, by_epoch)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(id.uuid())
     .bind(channel.as_str())
@@ -124,6 +125,13 @@ pub async fn post_message(
     .bind(&m.text)
     .bind(&m.data)
     .bind(event.at.get())
+    .bind(actor.attempt.as_ref().map(|a| a.task.uuid()))
+    .bind(
+        actor
+            .attempt
+            .as_ref()
+            .map(|a| i64::try_from(a.epoch).unwrap_or(i64::MAX)),
+    )
     .execute(&mut **tx)
     .await?;
     write_labels(tx, id, &m.labels).await?;
@@ -135,6 +143,10 @@ pub async fn post_message(
         thread,
         author: actor.principal.clone(),
         via: actor.via,
+        attempt: actor.attempt.as_ref().map(|a| AttemptRef {
+            task: a.task,
+            epoch: a.epoch,
+        }),
         text: m.text,
         data: m.data,
         files: m.files,
@@ -254,7 +266,7 @@ async fn labels_of(conn: &mut PgConnection, id: Id) -> Result<Labels> {
 macro_rules! select_messages {
     ($rest:literal) => {
         concat!(
-            "select m.id, m.channel, m.seq, m.thread, m.author, m.via, m.text, m.data, m.at,
+            "select m.id, m.channel, m.seq, m.thread, m.author, m.via, m.by_task, m.by_epoch, m.text, m.data, m.at,
                 coalesce((select jsonb_object_agg(key, value) from message_labels l
                           where l.message = m.id), '{}') as labels,
                 array(select f.file from message_files f
@@ -275,6 +287,13 @@ fn message_from(r: &PgRow) -> Result<Message> {
         thread: Id::from_uuid(IdKind::Message, r.get("thread")).map_err(bad)?,
         author: r.get::<String, _>("author").parse().map_err(bad)?,
         via: via.map(|v| v.parse()).transpose().map_err(bad)?,
+        attempt: match r.get::<Option<uuid::Uuid>, _>("by_task") {
+            Some(t) => Some(AttemptRef {
+                task: Id::from_uuid(IdKind::Message, t).map_err(bad)?,
+                epoch: u64::try_from(r.get::<Option<i64>, _>("by_epoch").unwrap_or(0)).unwrap_or(0),
+            }),
+            None => None,
+        },
         text: r.get("text"),
         data: r.get("data"),
         files: r

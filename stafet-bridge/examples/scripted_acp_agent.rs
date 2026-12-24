@@ -10,6 +10,10 @@
 //! flood    sends many updates and requests at once, then ends its turn
 //! refuse   ends its turn with `refusal`
 //! models   offers two models, then falls back to one that is not offered
+//! steer    can be steered: waits for a message during its turn, and repeats it
+//! deaf     says it can be steered, and then does not take the message
+//! echo     repeats each prompt
+//! slow     runs a tool that says nothing for a second
 //! patient  waits for `session/cancel`, then ends its turn with `cancelled`
 
 use std::{
@@ -232,6 +236,38 @@ impl Agent {
                 self.say(&format!("Ran {}.", self.model));
                 "end_turn"
             }
+            "steer" | "deaf" if turn > 1 => {
+                self.say(&text);
+                "end_turn"
+            }
+            "steer" | "deaf" => {
+                let takes = self.script == "steer";
+                let told = loop {
+                    let v = self.recv().expect("a message to steer by");
+                    if v["method"] == "_session/steering" {
+                        break v;
+                    }
+                };
+                let outcome = if takes { "injected" } else { "promptRequired" };
+                send(&json!({"jsonrpc": "2.0", "id": told["id"], "result": {"outcome": outcome}}));
+                if takes {
+                    let got = told["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+                    self.say(&format!("turn {turn} was told {got}"));
+                } else {
+                    self.say(&format!("turn {turn} is over"));
+                }
+                "end_turn"
+            }
+            "echo" => {
+                self.say(&format!("{}{text}", if turn > 1 { "SECOND" } else { "" }));
+                "end_turn"
+            }
+            "slow" => {
+                self.tool("build");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                self.say("Built.");
+                "end_turn"
+            }
             "refuse" => "refusal",
             s => panic!("no script {s}"),
         }
@@ -264,7 +300,9 @@ fn main() {
         let id = msg["id"].clone();
         let result = match msg["method"].as_str() {
             Some("initialize") => json!({"protocolVersion": 1, "agentCapabilities": {},
-                                          "authMethods": []}),
+                                          "authMethods": [],
+                                          "_meta": {"steering": {"supported":
+                                              matches!(a.script.as_str(), "steer" | "deaf")}}}),
             Some("session/new") => {
                 a.cwd = msg["params"]["cwd"].as_str().unwrap_or_default().to_owned();
                 assert_eq!(msg["params"]["mcpServers"][0]["name"], "stafet");

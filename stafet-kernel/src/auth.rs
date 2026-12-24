@@ -185,6 +185,7 @@ impl Caller {
             principal: self.principal.clone(),
             via: self.via,
             account: self.policy.account().cloned(),
+            attempt: self.attempt.clone(),
         }
     }
 

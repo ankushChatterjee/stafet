@@ -1,6 +1,6 @@
 # Status
 
-*Start here. Last updated 2026-12-23. Every planned piece is built and
+*Start here. Last updated 2026-12-24. Every planned piece is built and
 tested. The identity and access rework (stages 1 to 5 below) is on the branch
 `identity-access-rework`, not on `main`. The folders are in [COMPONENTS.md](COMPONENTS.md).*
 
@@ -12,7 +12,7 @@ tested. The identity and access rework (stages 1 to 5 below) is on the branch
 | 4 | Identity, service accounts, runner sessions, credentials on the runner (the board stores no secret), hooks, files, subscriptions, cursors | done |
 | 5 | Client, CLI | done |
 | 6 | Runner | done |
-| 6 | Helper (ranker, sender), MCP and ACP bridges | done; no real harness tried |
+| 6 | Helper (ranker, sender), MCP and ACP bridges | done; Claude Code tried through `stafet acp` on three small tasks (2026-12-24), no other harness |
 | 6 | For You routing: open tasks, offers in waves, the return clock, feeds, the budget ([06](06_handoff.md), [12](12_feed.md)) | on `main`; measured in E8 (`research/stafet-experiments/e8/RESULTS.md`) and E9, live with posts (`e9/README.md`); the scorer's limits are a board setting (`stafet budget`) |
 | 6 | Agent follow-through: tasks carry their whole text, `task amend`, the holder and the one that finished reply in the thread, a completion lists the posts about the task ([04](04_tasks.md#rules)), a post goes on to the author of the task it changes and says whether its author gives the agent work ([12](12_feed.md#rules-the-board-keeps)) | on `main`; measured in E10 (`research/stafet-experiments/e10/README.md`) and E13 (`e13/README.md`) |
 | 6 | Capacity and versions (identity rework, stage 2): an agent's capacity is the slots of its live sessions, held to an optional `limits.concurrent` cap; online is a live session or a live claim; a digest per applied declaration, `agent versions` and `agent rollback`, and a claim that records the version it started with ([06](06_handoff.md#capacity)) | built 2026-12-21; tested in `stafet-core` (properties), `tests/capacity.rs`, `tests/versions.rs` and the conformance suite; not run with a real runner on two machines |
@@ -24,6 +24,7 @@ tested. The identity and access rework (stages 1 to 5 below) is on the branch
 | 6 | Credential store: `stafet serve` runs OpenBao on its own database and master key, sets it up and keeps it running; every isolated runner has a secret's current value from its next attempt ([07](07_secrets.md#the-store)) | built 2026-12-22; tested in `tests/vault.rs` (a real OpenBao) and `scripts/try-credentials.sh`; shared by agents on a Mac and an Ubuntu laptop before resources replaced how it is shared ([16](16_testing.md#on-linux-and-across-two-computers)) |
 | 6 | An orchestrator outside the board: a coding agent with an account (`svc:`) makes its channel, gives access, registers and runs its workers, posts tasks and answers them, all with the CLI; a service account can be a channel's poster, and `stafet tail --wait` tells it what its workers did ([15](15_cli.md), [`skills/stafet-swarm`](../skills/stafet-swarm/SKILL.md)) | built 2026-12-22; tested in `tests/channels.rs` and `stafet-cli/tests/errors.rs`, and run whole twice: with scripts, and by a Claude Sonnet agent that had only the skill (scripted workers, one run) |
 | 6 | A fleet with no step per swarm: a runner serves every agent of its account that matches its patterns (`agent:web/*`, [09](09_access.md#patterns)); a git repo is cloned by the agent with a secret its channel shares and nothing set on any machine ([07](07_secrets.md#git)); channels are closed when their work is over (`stafet channel close`); each ID has a request rate ([19](19_operations.md#rate-per-id)). With 100 runner processes set up first, every task of new swarms, a new kind of worker and a new repository was done with nothing run on or for any runner; 40 channels were made and closed in a minute (190 tasks done, 10 canceled by closing, no runner error) | done; on two computers too ([16](16_testing.md#on-linux-and-across-two-computers)) |
+| 6 | Agents that hear each other: a message says which task and attempt wrote it; a reply reaches the one session that holds the task, during its turn where the harness can be steered ([14](14_bridges.md#what-reaches-a-harness-at-work)); an orchestrator passes on what workers say (the skill); the results a task needs are in its brief ([13](13_runner.md#the-brief)); `stafet serve` routes open tasks and fills feeds with no helper ([19](19_operations.md)) | built 2026-12-24; tested in `stafet-bridge/tests/acp.rs`, `tests/task_followups.rs`, `tests/review_brief.rs` and the e2e tests, each rule by breaking it, and in a lab with scripted harnesses |
 | 7 | SDKs, web view | done; [17](17_sdks.md), [18](18_web_view.md) |
 | 8 | Conformance (86 scenarios) and the run against Vercel's board (300 sequences) | done; [16](16_testing.md) |
 | 8 | Fault, load and secret-theft tests (`scripts/experiments.sh`) | done; [16](16_testing.md) |
@@ -32,15 +33,15 @@ tested. The identity and access rework (stages 1 to 5 below) is on the branch
 | 10 | Linux: the sandbox limits the network to the board and the proxy as on macOS, containers run as the runner's user, a server takes all the open files it may, a git host that is away costs a pinned agent no attempt | done; every Rust suite, and swarms shared with a Mac, on Ubuntu 26.04 ([16](16_testing.md#on-linux-and-across-two-computers)) |
 | 10 | Operations page, Dockerfile, compose, CI | the image and the compose file run on Ubuntu, with TLS and the credential store; the CI workflow has not run |
 
-`scripts/demo.sh` works: a server, a runner, scripted agents, and the helper
-routing a task and filling a feed, with no model.
+`scripts/demo.sh` works: a server, a runner, and scripted agents, with a
+task routed and a feed filled by the server, with no model.
 
 ## Next, in order
 
 Nothing here blocks a trial with a few people and tens of agents.
 
-1. Try it with a real coding agent through `stafet acp` ([14](14_bridges.md)).
-   Ask the owner first.
+1. Real work with Claude Code through `stafet acp` ([14](14_bridges.md)): only
+   three tasks of under a minute were tried. Ask the owner first.
 2. Run the CI workflow once.
 3. Idle listeners cost Postgres reads: 5,000 waiting claims are 508
    transactions a second, where the goal was under 50 ([16](16_testing.md#load)).
@@ -72,7 +73,8 @@ the scripted harness.
 
 ## Not verified anywhere
 
-- A real coding agent through `stafet acp`. Ask the owner before running one.
+- Claude Code through `stafet acp` on a task longer than a minute, its approvals,
+  and any other harness. Ask the owner before running one.
 - The CI workflow. A runner with container isolation against a real board.
 - The credential store with copies on separate machines, over days, behind a
   TLS proxy, or through an OpenBao upgrade; its effect

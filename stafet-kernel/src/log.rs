@@ -20,6 +20,8 @@ pub struct Actor {
     /// owner, a hook's maker; none for the board's own. Recorded as the
     /// opener of a channel it first writes in.
     pub account: Option<Principal>,
+    /// The attempt acting, for an attempt token.
+    pub attempt: Option<crate::Attempt>,
 }
 
 impl Actor {
@@ -29,6 +31,7 @@ impl Actor {
             principal: Principal::agent("stafet").expect("a valid name"),
             via: None,
             account: None,
+            attempt: None,
         }
     }
 }

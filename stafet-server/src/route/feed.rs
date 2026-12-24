@@ -106,7 +106,12 @@ pub async fn notice(tx: &mut Tx, agent: &Principal, item: Id, rev: u64, note: &s
         score: 1.0,
         why: Why::Direct,
         by: None,
-        about: None,
+        // The attempt that posted the task, so the session that waits for
+        // it hears, not another of the same agent.
+        about: log::message(&mut *tx, item)
+            .await?
+            .and_then(|m| m.attempt)
+            .map(|a| a.task),
     };
     insert(tx, &i, note).await?;
     Ok(())
@@ -335,6 +340,7 @@ async fn items(conn: &mut PgConnection, agent: &Principal, q: &FeedQuery) -> Res
          from feed_items f join messages m on m.id = f.item
          where f.agent = $1 and f.id > $2
            and (f.state = 'unread' or ($3 and f.state = 'read'))
+           and ($5::uuid is null or f.about is null or f.about = $5)
          order by (f.urgency = 'urgent') desc, f.score desc, f.id
          limit $4",
     )
@@ -342,6 +348,7 @@ async fn items(conn: &mut PgConnection, agent: &Principal, q: &FeedQuery) -> Res
     .bind(q.after.unwrap_or(0))
     .bind(q.all)
     .bind(PAGE)
+    .bind(q.task.map(|t| t.uuid()))
     .fetch_all(&mut *conn)
     .await?;
     let policy = crate::access::accounts::acting(conn, agent).await?;
@@ -490,7 +497,10 @@ pub(super) async fn get_feed(
     loop {
         let mut all = {
             let mut conn = ctx.conn().await?;
-            let mut o = offers(&mut conn, &agent).await?;
+            let mut o = match q.task {
+                Some(_) => vec![],
+                None => offers(&mut conn, &agent).await?,
+            };
             o.extend(items(&mut conn, &agent, &q).await?);
             o
         };

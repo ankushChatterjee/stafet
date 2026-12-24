@@ -10,6 +10,13 @@ use crate::{ChannelPath, Id, Principal, Timestamp};
 /// Labels on a message: short keys and values, set and removed by `label`.
 pub type Labels = BTreeMap<String, String>;
 
+/// One attempt at a task: one session of an agent, from its claim to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AttemptRef {
+    pub task: Id,
+    pub epoch: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: Id,
@@ -21,6 +28,10 @@ pub struct Message {
     /// The runner session the author acted through, if it did.
     #[serde(default, deserialize_with = "crate::id::lenient_session")]
     pub via: Option<Id>,
+    /// The task the author was working on, and which attempt at it: what
+    /// tells apart sessions of one agent. Absent for anyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<AttemptRef>,
     pub text: String,
     pub data: Option<Value>,
     #[serde(default)]
@@ -47,6 +58,29 @@ pub enum TaskState {
     Completed,
     Failed,
     Canceled,
+}
+
+impl Message {
+    /// Whether it was written from the thread it is in, by an attempt at
+    /// that thread's task or by someone with no attempt: then the author is
+    /// this thread's own, not another session with the same name.
+    pub fn from_this_thread(&self) -> bool {
+        self.attempt.is_none_or(|a| a.task == self.thread)
+    }
+
+    /// The author, and the task it wrote from when that is another one:
+    /// sessions of one agent share its name.
+    pub fn byline(&self) -> String {
+        match self.attempt {
+            Some(a) if !self.from_this_thread() => {
+                format!(
+                    "{} (working on {}, attempt {})",
+                    self.author, a.task, a.epoch
+                )
+            }
+            _ => self.author.to_string(),
+        }
+    }
 }
 
 impl TaskState {
@@ -473,6 +507,22 @@ fn credential_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String
             One::Name(n) | One::Old { name: n } => n,
         })
         .collect())
+}
+
+impl Task {
+    /// What someone who just replied in its thread should know, when no
+    /// session will act on the words.
+    pub fn unheard(&self) -> Option<&'static str> {
+        match self.state {
+            TaskState::Completed | TaskState::Failed | TaskState::Canceled => Some(
+                "nobody works on that task any more, so nobody will act on this: reopen it, or post a new one",
+            ),
+            TaskState::Blocked => {
+                Some("that task is blocked, and a reply does not start it again: unblock it")
+            }
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@ export interface Message {
   thread: string;
   author: string;
   via: string | null;
+  /** The task and attempt the author wrote from, if it did. */
+  attempt?: { task: string; epoch: number };
   text: string;
   data: unknown;
   files: string[];

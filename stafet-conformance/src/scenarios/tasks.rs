@@ -734,9 +734,15 @@ async fn attempt_token_scope(w: World) -> Check {
         thread: Some(t.id),
         ..PostMessage::default()
     };
-    ok(
+    let m = ok(
         h.client.log().post(&t.channel, &reply).await,
         "an attempt replying in its thread",
+    )?;
+    let from = m.attempt.map(|a| (a.task, a.epoch));
+    ensure(
+        from == Some((t.id, t.epoch + 1)),
+        "the reply names the attempt that wrote it",
+        from,
     )?;
     let root = PostMessage {
         text: "a new root".into(),

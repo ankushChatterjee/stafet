@@ -135,6 +135,7 @@ pub(super) async fn deliver(
         principal,
         via: None,
         account: account.clone(),
+        attempt: None,
     };
 
     let mut tx = ctx.begin([&hook.channel]).await?;

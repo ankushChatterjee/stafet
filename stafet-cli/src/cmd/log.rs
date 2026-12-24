@@ -242,6 +242,11 @@ pub async fn reply(ctx: &Ctx, a: Reply) -> Result<()> {
         ctx.out.doc(&posted);
     } else {
         println!("replied  {}", posted.id);
+        // Its task may have ended: then no session is there to read this.
+        let task = c.tasks().get(&root.thread).await.ok();
+        if let Some(note) = task.as_ref().and_then(stafet_proto::Task::unheard) {
+            println!("note     {note}");
+        }
     }
     Ok(())
 }

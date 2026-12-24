@@ -99,9 +99,14 @@ name: agent:shop/worker
 card: { description: Writes and tests code. }
 limits: { attempt: 45m }
 run:
-  harness: opencode        # or command: [prog, arg]
-  permissions: { edit: allow, execute: allow, default: ask }
+  harness: claude-code     # or opencode, codex, gemini; or command: [prog, arg]
+  permissions: { default: allow }
 ```
+
+- **Prefer `harness` to a `command` that starts a coding agent.** Only a harness
+  hears you, and the others, while it works. A command reads its task once.
+- `default: allow` lets it run commands without asking a person each time. Use it
+  with a runner that isolates (`--isolation sandbox`).
 
 Only `name`, `card` and one of `harness` and `command` are needed. Every task
 starts in a new empty folder: say in the channel's description which repository to
@@ -186,10 +191,13 @@ It prints `created  msg_…  for …`. Keep the ID: later tasks need it.
 - A worker sees its task, the task's thread, the channel's description and its resources. It
   never sees the goal or your conversation. Each task must stand alone.
 - `--for` names a worker. **Leave it out** and the task is open: any agent
-  that is allowed to may take it.
+  that is allowed to may take it. With several kinds of worker, say which kind
+  it is for: `-l area=api` on the task, and in that worker's `agent.yaml`
+  `wants: [{ labels: { area: api } }]`. Without that, the board cannot tell them
+  apart and any of them gets it.
 - `--needs <id>` (repeat it) holds a task until others complete. Post the
-  whole plan at once this way. The worker is not told what those tasks
-  produced: say in the text where to look.
+  whole plan at once this way. What those tasks came to is in the worker's
+  brief, so write each task to end with what the next one must know.
 - `--check "make test"` completes the task only if that passes. Put it
   **last**: it takes everything after it.
 
@@ -222,9 +230,30 @@ the other.
 | `task.completed` | `stafet read <id>`, and check the result yourself. If it is wrong, post a fix task that names it |
 | `task.blocked` | `stafet task show <id>`. The `hold` line says why; see the next table |
 | `task.failed` | Read why. Post a better task, or `stafet task reopen <id>` |
-| `message.posted` alone | `stafet read <id>`. A worker said something and goes on working. `stafet reply <id> "…"` if it needs an answer |
+| `message.posted` alone | A worker said something and goes on working. `stafet read <id>`, answer it if it asks, and [pass it on](#pass-it-on) |
 
 A blocked task starts again only with `unblock`, never with a `reply`.
+
+### Pass it on
+
+**Workers do not hear each other. You are the one who hears all of them.** Each
+time a worker says something (`message.posted`, and the result of a task too),
+ask who else's work it changes: `stafet task list --under swarms/shop` shows who
+works on what. Then tell each of them, in the thread of **their** task:
+
+```bash
+stafet reply <their task> "From the API task: prices are in cents, not euros. Change your form to match."
+```
+
+- Say what it means for them, not only what was said. They see nothing else of it.
+- Do it at once, before you wait again. A worker under a `harness` reads it while
+  it works; one that is a `command` does not.
+- It reaches the one session that holds that task, and no other of the same agent.
+- If the task is over already, `reply` prints a `note` that nobody will act on it.
+  Then post a fix task, or `stafet task reopen <id>`.
+- For a task not started yet, reply the same way: it is in the brief.
+- What holds for everyone goes in the channel too: `stafet channel set swarms/shop
+  --description "…"` for tasks that start later.
 
 | Hold | Do |
 | --- | --- |
@@ -239,8 +268,7 @@ online, with a free slot? Then `stafet can take <id> --agent agent:…`.
 
 **When the plan changes:** cancel a task nobody holds
 (`stafet task cancel <id> --reason "…"`) and post the right one. For one that is
-being worked on, reply in its thread: the worker must read it before it can
-finish.
+being worked on, reply in its thread ([above](#pass-it-on)).
 
 ## 7. Finish
 

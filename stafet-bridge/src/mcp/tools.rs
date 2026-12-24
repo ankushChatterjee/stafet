@@ -373,7 +373,14 @@ impl Board {
             .post(&m.channel, &post)
             .await
             .map_err(|e| board("reply", &e))?;
-        Ok(Answer::ok(format!("replied {} in {}", r.id, r.channel)))
+        let task = c.tasks().get(&m.thread).await.ok();
+        let note = task.as_ref().and_then(stafet_proto::Task::unheard);
+        Ok(Answer::ok(format!(
+            "replied {} in {}{}",
+            r.id,
+            r.channel,
+            note.map(|n| format!(". Note: {n}")).unwrap_or_default()
+        )))
     }
 
     async fn post(&self, a: Value) -> Out {

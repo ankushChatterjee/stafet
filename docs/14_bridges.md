@@ -39,15 +39,34 @@ What `harness:` in `agent.yaml` runs. It is an ordinary command by the run
 contract, so the runner knows nothing of ACP. It starts the harness as an ACP
 agent (protocol version 1) in its own process group and drives it:
 `initialize`, `session/new` (with `stafet mcp` as a server), `session/prompt`
-with the task's thread, marked as above, or `STAFET_BRIEF` (quoted the same
-way, behind `| `; see [13_runner.md](13_runner.md#the-brief)). The first
-prompt is bounded as the brief is: the root, then the newest replies that
-fit in 256 KB, and a line saying how many earlier ones were left out.
+with the runner's brief ([13](13_runner.md#the-brief)), or without a runner the
+task's thread, marked as above and bounded as the brief is. The prompt also asks
+the agent to post in its thread at once anything others depend on, since nobody
+sees its other words before the task ends.
 
-- **Between turns** it looks for new trusted replies and unread feed items, and
-  sends them as the next prompt. It reads at most 256 KB of new replies a
-  turn; the rest come with the next. With none, the task is settled. Its own
-  messages, the replies its task actions post included, never come back.
+### What reaches a harness at work
+
+New replies in the task's thread, whoever wrote them, each marked as instructions
+or data; and new feed items about this task ([12](12_feed.md)). One reply comes
+once, not from the thread and the feed both. Its own messages and the board's
+notes on the task never come back, but those of another session of the same agent
+do. At most 256 KB of replies come at a time, and the rest after them.
+
+- **During a turn,** where the harness can be steered. Claude Code's adapter says so
+  (`_meta.steering` in its answer to `initialize`) and takes `_session/steering`;
+  Claude reads the message at its next step, after the tool call it is in. The
+  bridge follows the task's channel to know when to look. In a lab with a
+  scripted harness that can be steered it took under a second for a reply. Real Claude
+  Code got it when its running `sleep` ended, 11 and 13 s later (2026-12-24, two
+  replies).
+- **Between turns** otherwise, or when the harness did not say it took it: as the
+  next prompt. With nothing new, the task is settled.
+
+**The result** is the last message of each turn that said something, in order, up
+to 128 KB. So a word on a late reply does not take the place of the result.
+
+### The rest
+
 - **The model.** With `model:` in `agent.yaml` (`STAFET_MODEL`), it sets the
   harness's model option (`session/set_config_option`, by value or by name)
   before the first prompt. If the harness lists its models and that is not one,
@@ -76,12 +95,14 @@ fit in 256 KB, and a line saying how many earlier ones were left out.
   resolved, symlinks included, before it is checked; a write never follows a
   symlink at the last step. Terminals run in their own process group and keep
   the last 1 MB of output.
-- **Stop reasons**: `end_turn` completes with the last message (exit 0);
+- **Stop reasons**: `end_turn` completes with the result (exit 0);
   `refusal`, `max_tokens` and `max_turn_requests` fail it (exit 1); cancel
   releases it (exit 75). SIGTERM sends `session/cancel` and releases.
 - **A harness that misbehaves** is stopped, not waited on: no answer to
   `initialize` within 60 s, or silence for 10 minutes in a turn, fails the
-  run; after a cancel it has 10 s before it is killed. Bad lines and floods of
+  run. While a tool runs the silence may last an hour, since a build says nothing
+  until it ends; the bridge tells the runner once a minute that it still waits, so
+  the runner's `stall` does not end it either. After a cancel it has 10 s before it is killed. Bad lines and floods of
   updates are survived.
 
 Harnesses are a table of name to command, which the runner's `harnesses`
@@ -90,5 +111,7 @@ extends (passed as `STAFET_ACP_HARNESSES`): `opencode` (`opencode acp`) and `gem
 (`claude-agent-acp`) and `codex` (`codex-acp`) go through their published
 adapters. Claude Code's is the npm package
 `@agentclientprotocol/claude-agent-acp`; it brings its own Claude Code, and one
-you name with `CLAUDE_CODE_EXECUTABLE` must be 2.1.327 or newer. Our tests never
-run these, since a real harness may be billed; they use a scripted ACP agent.
+you name with `CLAUDE_CODE_EXECUTABLE` must be 2.1.327 or newer. That package also installs a Claude Code of its
+own, 312 MB, used when the variable is not set. Our tests never
+run these, since a real harness may be billed; they use a scripted ACP agent. Tried
+by hand: Claude Code on a Linux laptop in the sandbox, three small tasks.

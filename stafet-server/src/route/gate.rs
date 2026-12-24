@@ -304,16 +304,21 @@ async fn post_candidates(conn: &mut PgConnection, m: &Message) -> Result<Vec<Can
 
 /// Agents in a reply's thread: who holds or owns its task, and who
 /// posted in it, but not an agent that passed the task: it said the work
-/// is not its own.
+/// is not its own. The author is left out, unless it wrote from another
+/// task and this one is held by a second session of the same agent.
 async fn thread_agents(conn: &mut PgConnection, m: &Message) -> Result<Vec<Principal>> {
     if m.thread == m.id {
         return Ok(vec![]);
     }
     let mut set = BTreeSet::new();
     let mut passed = Vec::new();
+    let mut twin = None;
     if let Some(t) = tasks::load(conn, m.thread).await? {
         passed = t.tried.clone();
         if let Some(h) = t.holder.filter(|_| t.state == TaskState::Claimed) {
+            if h.agent == m.author && !m.from_this_thread() {
+                twin = Some(h.agent.clone());
+            }
             set.insert(h.agent);
         }
         if t.owner.is_named_agent() {
@@ -332,6 +337,7 @@ async fn thread_agents(conn: &mut PgConnection, m: &Message) -> Result<Vec<Princ
         }
     }
     set.remove(&m.author);
+    set.extend(twin);
     for p in &passed {
         set.remove(p);
     }

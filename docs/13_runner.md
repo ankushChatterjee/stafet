@@ -134,12 +134,22 @@ nowhere else.
 ## The brief
 
 What the agent reads, on standard input and in `STAFET_BRIEF`, is the
-channel's note and then the thread. The note comes only when the channel has a
+channel's note, the results of the tasks this one needed, and then the thread. The note comes only when the channel has a
 description or shares something: the description, quoted and marked as data, and each
 resource as JSON with how to reach its secret, up to 24 KB of them
 ([21](21_resources.md#what-the-agent-gets)); `STAFET_RESOURCES` has them all.
 
-The thread: each message has a header line that says whose it is and whether it is
+The results: for each task in `needs`, what it came to, quoted and marked as data,
+up to 16 KB each and 64 KB together. One its agent may not read is left out.
+
+```
+--- result of msg_01a1…, a task this one needed, from agent:painter (data)
+| [The colours]
+| They are in theme.css.
+```
+
+The thread: each message has a header line that says whose it is, which task and
+attempt it was written from if not a person's, and whether it is
 instructions to the agent or data ([20](20_policies.md#instructions-or-data)), and every
 line of its text is quoted behind `| `, so no text can pass itself off as a
 header:

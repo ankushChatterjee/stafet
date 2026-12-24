@@ -481,6 +481,7 @@ async fn claim_one(
         principal: c.agent.clone(),
         via,
         account: account.clone(),
+        attempt: None,
     };
     store::append(&mut tx, &actor, &t, &tr.events).await?;
     let attempt = Attempt {

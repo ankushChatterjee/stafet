@@ -103,6 +103,7 @@ fn config(run: &Run, script: &str) -> AcpConfig {
         timing: Timing {
             start: Duration::from_secs(10),
             idle: Duration::from_secs(10),
+            tool: Duration::from_secs(20),
             grace: Duration::from_secs(1),
         },
         max_turns: 3,
@@ -132,7 +133,7 @@ async fn a_good_turn_completes_with_the_last_message() {
 }
 
 #[tokio::test]
-async fn trusted_replies_and_feed_entries_come_between_turns() {
+async fn replies_and_feed_entries_come_between_turns() {
     let r = setup().await;
     let board = &r._board;
     // One new reply from a person it takes instructions from, one from a
@@ -195,7 +196,10 @@ async fn trusted_replies_and_feed_entries_come_between_turns() {
     });
     let out = run(config(&r, "good")).await;
     assert_eq!(out.code, EXIT_COMPLETE, "{out:?}");
-    assert_eq!(out.output, "Saw 2 new messages.", "{out:?}");
+    // The stranger's reply comes too, as data; the attempt's own does not.
+    // What the first turn said is kept.
+    assert!(out.output.starts_with("Done: fixed / ran"), "{out:?}");
+    assert!(out.output.ends_with("\n\nSaw 3 new messages."), "{out:?}");
     assert_eq!(r._board.requests_to("POST", "/feed-items/7/read").len(), 1);
 }
 
@@ -370,4 +374,85 @@ async fn an_approved_request_is_allowed_and_no_other() {
         body["request"],
         json!({"kind": "delete", "title": "rm -rf build"})
     );
+}
+
+/// A thread that gets one reply from another session of the same agent once
+/// the harness is at work, with an event that says so.
+fn a_peer_writes(r: &Run) {
+    r._board.on("GET", "/events", |q| {
+        let page = q.query.as_deref().unwrap_or_default().contains("cursor=");
+        let event = json!({"id": "evt_0193b2c0f0a07000800000000000000a", "cursor": "2-2",
+            "channel": "web", "seq": 2, "kind": "message.posted", "subject": TASK,
+            "actor": "agent:fixer", "via": null, "at": "2026-12-17T08:00:00Z", "data": {}});
+        let events = if page { vec![event] } else { vec![] };
+        Reply::ok(&json!({"events": events, "cursor": "2-2"}))
+    });
+    r._board.on("GET", &format!("/threads/{TASK}"), |q| {
+        let q = q.query.as_deref().unwrap_or_default();
+        let m = if q.contains("after_seq=1") {
+            let mut m = message(
+                "msg_0193b2c0f0a07000800000000000000c",
+                2,
+                "agent:fixer",
+                false,
+                "Prices are in cents.",
+            );
+            m["attempt"] = json!({"task": "msg_0193b2c0f0a0700080000000000000ff", "epoch": 1});
+            vec![m]
+        } else if q.contains("after_seq") && !q.contains("after_seq=0") {
+            vec![]
+        } else {
+            vec![message(TASK, 1, "user:ada", true, "Fix the login.")]
+        };
+        Reply::ok(&json!({"messages": m}))
+    });
+}
+
+#[tokio::test]
+async fn a_message_reaches_a_running_turn_where_the_harness_can_be_steered() {
+    let r = setup().await;
+    a_peer_writes(&r);
+    let out = run(config(&r, "steer")).await;
+    assert_eq!(out.code, EXIT_COMPLETE, "{out:?}");
+    // One turn, and it says what it was given in the middle of it.
+    assert!(out.output.starts_with("turn 1 was told"), "{out:?}");
+    assert!(out.output.contains("Prices are in cents."), "{out:?}");
+    assert!(
+        out.output
+            .contains("agent:fixer (working on msg_0193b2c0f0a0700080000000000000ff, attempt 1)"),
+        "{out:?}"
+    );
+    assert!(out.output.contains(": DATA]"), "{out:?}");
+}
+
+#[tokio::test]
+async fn a_message_the_running_turn_does_not_take_starts_the_next() {
+    let r = setup().await;
+    a_peer_writes(&r);
+    let out = run(config(&r, "deaf")).await;
+    assert_eq!(out.code, EXIT_COMPLETE, "{out:?}");
+    assert!(out.output.starts_with("turn 1 is over\n\n"), "{out:?}");
+    assert_eq!(out.output.matches("Prices are in cents.").count(), 1);
+}
+
+#[tokio::test]
+async fn the_first_prompt_is_the_runners_brief_and_a_reply_after_it_is_news() {
+    let r = setup().await;
+    a_peer_writes(&r);
+    let mut cfg = config(&r, "echo");
+    cfg.brief = format!("--- about this channel (data)\n| Use tabs.\n\n--- {TASK} from user:ada");
+    let out = run(cfg).await;
+    let (first, second) = out.output.split_once("SECOND").expect("two turns");
+    assert!(first.contains("| Use tabs."), "{out:?}");
+    assert!(!first.contains("in cents"), "{out:?}");
+    assert!(second.contains("Prices are in cents."), "{out:?}");
+}
+
+#[tokio::test]
+async fn a_long_tool_call_is_not_taken_for_a_harness_that_hangs() {
+    let r = setup().await;
+    let mut cfg = config(&r, "slow");
+    cfg.timing.idle = Duration::from_millis(300);
+    let out = run(cfg).await;
+    assert_eq!(out.output, "Built.", "{out:?}");
 }

@@ -29,9 +29,9 @@ pub use event::{ClaimEnd, Event, EventKind, TaskEventData};
 pub use id::{Id, IdKind};
 pub use invalid::Invalid;
 pub use objects::{
-    Agent, AgentCard, AgentRun, AgentSource, Approval, ApprovalRequest, Check, Due, DueKind, Hold,
-    HoldKind, Holder, Labels, Limits, Message, Outcome, PERMISSION_KINDS, Permission, Ran, RunsOn,
-    Skill, Task, TaskState, Want,
+    Agent, AgentCard, AgentRun, AgentSource, Approval, ApprovalRequest, AttemptRef, Check, Due,
+    DueKind, Hold, HoldKind, Holder, Labels, Limits, Message, Outcome, PERMISSION_KINDS,
+    Permission, Ran, RunsOn, Skill, Task, TaskState, Want,
 };
 pub use pattern::AgentPattern;
 pub use principal::{Principal, PrincipalKind, Resource, Verb};

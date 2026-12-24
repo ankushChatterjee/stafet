@@ -33,6 +33,8 @@ pub struct Seen {
     fresh: bool,
     /// What a person has to approve, once the policy said `ask`.
     pub asked: Option<ApprovalRequest>,
+    /// Tool calls that have begun and not ended.
+    tools: std::collections::HashSet<String>,
 }
 
 impl Seen {
@@ -52,9 +54,37 @@ impl Seen {
         }
     }
 
-    /// A new turn's text replaces the last turn's.
+    /// A new turn begins: what the last one said was taken with [`Seen::said`].
     pub fn new_turn(&mut self) {
+        self.message.clear();
         self.fresh = true;
+        self.tools.clear();
+    }
+
+    /// The turn's last message, if it said anything.
+    pub fn said(&self) -> Option<String> {
+        let t = self.message.trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    }
+
+    fn tool(&mut self, u: &Value) {
+        self.fresh = true;
+        let Some(id) = u["toolCallId"].as_str() else {
+            return;
+        };
+        match u["status"].as_str() {
+            Some("completed" | "failed") => {
+                self.tools.remove(id);
+            }
+            Some("pending" | "in_progress") => {
+                self.tools.insert(id.to_owned());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn in_a_tool(&self) -> bool {
+        !self.tools.is_empty()
     }
 }
 
@@ -171,7 +201,7 @@ impl Handler for Calls {
                     seen.chunk(u["messageId"].as_str(), t);
                 }
             }
-            Some("tool_call" | "tool_call_update") => seen.fresh = true,
+            Some("tool_call" | "tool_call_update") => seen.tool(u),
             Some("config_option_update") => self.0.runs(current(&u["configOptions"])),
             _ => {}
         }

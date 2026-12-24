@@ -26,7 +26,7 @@ use crate::{
     credentials,
     error::{AWAY, Error, Result, patiently},
     isolation::Places,
-    prepare::{EnvParts, brief, channel_note, env},
+    prepare::{EnvParts, brief, channel_note, env, results},
     proxy::{Gate, Kept, Proxy, Serves},
     relay::Relay,
     renew::{Renewal, renew_loop},
@@ -250,12 +250,21 @@ impl Attempt {
             .log()
             .thread_tail(&self.task.id, BRIEF_BYTES)
             .await?;
+        let mut needed = vec![];
+        for id in &self.task.needs {
+            // One its agent may not read is left out: the task still runs.
+            match self.client.tasks().get(id).await {
+                Ok(t) => needed.push(t),
+                Err(e) => tracing::warn!(need = %id, error = %e, "no result for the brief"),
+            }
+        }
         let text = format!(
-            "{}{}",
+            "{}{}{}",
             self.channel
                 .as_ref()
                 .map(|c| channel_note(c, &got))
                 .unwrap_or_default(),
+            results(&needed),
             brief(&tail)
         );
         let brief_file = home.join("brief.md");

@@ -107,6 +107,14 @@ create table channel_closed (
 create index channel_closed_unsettled on channel_closed (closed_at) where not settled;
 ",
     },
+    Migration {
+        number: 7,
+        name: "which attempt wrote a message",
+        sql: "
+alter table messages add column by_task uuid;
+alter table messages add column by_epoch bigint;
+",
+    },
 ];
 
 impl Feature for Log {
