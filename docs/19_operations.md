@@ -8,7 +8,7 @@ Running an install: what to set, what to keep, what to watch.
 | --- | --- | --- |
 | Postgres 17 or later | one | a disk you back up |
 | `stafet serve` | any number, all alike | the database, the master key file |
-| `stafet helper start` | none, one, or more | a token per part it runs |
+| `stafet helper start` | none, unless you want webhooks sent or tasks ranked by a model | a token per part it runs |
 | `stafet runner start NAME` | as many as you want, on any machine that runs agents | a login (a person's, or on a server machine a service account's), and a `runner.yaml` |
 
 Only Postgres, the master key and the files folder hold anything you cannot
@@ -88,6 +88,7 @@ runner is in the compose file: run those where the agents' tools are.
 | `STAFET_CA_FILE` | none | Extra CAs for fetching the provider's keys |
 | `STAFET_POOL_SIZE` | 20 | Database connections per copy. Waiting clients hold none |
 | `STAFET_RATE`, `STAFET_RATE_BURST` | 200, five times the rate | Requests a second one ID may send, and how many it may save up. 0 is no limit. See [below](#rate-per-id) |
+| `STAFET_RANKER` | `on` | The ranker by rules inside the server ([06](06_handoff.md#the-ranker)): it offers open tasks and fills feeds, needs no key, and talks to its own copy on a loopback port. `off` when a `stafet helper` ranks with a model |
 | `STAFET_BOOTSTRAP_ADMIN`, `_FILE` | `user:admin`, `./stafet-bootstrap-invite` | First start only |
 
 `STAFET_LEASE_SECS` ([05](05_clocks.md)) and the `STAFET_ROUTE_*` and

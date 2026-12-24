@@ -16,7 +16,7 @@ task to its author if nobody claims it.** The design, and why, is
 | --- | --- |
 | Who may take a task (the gate), when offers show, when work goes back | the server's `route` feature |
 | The waves and the return rule | `stafet_core::route`, pure |
-| An order of agents for each task, the posts that matter to each | `agent:ranker`, a follower in `stafet helper` |
+| An order of agents for each task, the posts that matter to each | `agent:ranker`, a follower. `stafet serve` runs it, by rules; `stafet helper` runs one with a scorer |
 | Saying "this is not mine" | the agent, with `pass` |
 
 ## Named and open tasks

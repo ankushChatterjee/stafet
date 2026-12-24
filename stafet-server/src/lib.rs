@@ -48,9 +48,9 @@ pub fn features() -> Vec<Box<dyn stafet_kernel::Feature>> {
     ]
 }
 
-/// Starts a copy and serves until Ctrl-C.
-pub async fn serve(config: Config) -> stafet_kernel::Result<()> {
-    listen::serve(config, features()).await
+/// Starts a copy and serves until Ctrl-C, with `beside` running next to it.
+pub async fn serve(config: Config, beside: Option<listen::Beside>) -> stafet_kernel::Result<()> {
+    listen::serve(config, features(), beside).await
 }
 
 /// Writes a new master key file at `path`, readable only by its owner.

@@ -12,6 +12,7 @@ pub mod login;
 mod oidc;
 pub mod policy;
 pub mod resource;
+mod router;
 pub mod runner;
 pub mod serve;
 pub mod task;

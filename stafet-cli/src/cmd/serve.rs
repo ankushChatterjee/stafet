@@ -61,7 +61,9 @@ pub async fn serve(ctx: &Ctx, a: Serve) -> Result<()> {
         return check(ctx, &config).await;
     }
     logs("info");
-    stafet_server::serve(config)
+    let beside: Option<stafet_server::listen::Beside> = super::router::wanted()?
+        .then(|| Box::new(super::router::start) as stafet_server::listen::Beside);
+    stafet_server::serve(config, beside)
         .await
         .map_err(|e| Fail::error("serve", e.to_string()))
 }
@@ -251,6 +253,12 @@ async fn dev(ctx: &Ctx, listen: Option<SocketAddr>) -> Result<()> {
         .await
         .map_err(|e| Fail::error("start", format!("cannot start: {e}")))?;
     let invite = admin_invite(&app, &admin).await?;
+    if super::router::wanted()? {
+        let inner = stafet_server::listen::inner(&app)
+            .await
+            .map_err(|e| Fail::error("start", e.to_string()))?;
+        super::router::start(&app, inner);
+    }
     let store = tokio::spawn(stafet_server::vault::supervise(app.ctx().clone()));
     let served = tokio::spawn(app.serve(tcp));
     let url = format!("http://{listen}");

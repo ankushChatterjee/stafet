@@ -1,7 +1,7 @@
 # stafet helper start --config examples/helper/helper.yaml
 #
-# The demo's helper (scripts/demo.sh): the ranker ranks by rules, so no
-# model runs. Unknown fields are refused. Relative paths are from this
+# `stafet serve` ranks by rules without this. Use it to rank with a model (and
+# set STAFET_RANKER=off on the server), or to send webhooks. Unknown fields are refused. Relative paths are from this
 # file's folder.
 
 # The board. Left out, STAFET_URL is used.

@@ -194,12 +194,15 @@ or with `enabled: false`, does not run. Each part signs in as its own agent
 paths are from the file's folder. `url` is the board, `STAFET_URL` when left
 out.
 
+`stafet serve` runs a ranker by rules itself, so `ranker` here is for a scorer.
+Set `STAFET_RANKER=off` on the server then, or both will order the same tasks.
+
 The ranker's `scorer` is `rules` or `{ gemini: { key_file } }`
 ([06](06_handoff.md#the-ranker)). The key is read from the file on each call
 and never logged.
 
 [`examples/helper/helper.yaml`](../examples/helper/helper.yaml) has every
-field with its default, commented; `scripts/demo.sh` runs it with no model.
+field with its default, commented.
 
 ## The scorer's budget
 

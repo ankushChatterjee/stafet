@@ -340,6 +340,38 @@ async fn a_server_told_to_terminate_answers_the_request_it_is_reading() {
     );
 }
 
+/// Nothing but `serve` runs: an open task is offered by its label.
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_routes_open_tasks_by_itself() {
+    let (_db, m, _server) = dev_server().await;
+    for kind in ["api", "docs"] {
+        let dir = m.home.path().join(kind);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("agent.yaml"),
+            format!(
+                "name: agent:shop/{kind}\ncard: {{ description: writes }}\n\
+                 wants: [{{ labels: {{ area: {kind} }} }}]\nrun: {{ command: [cat] }}\n"
+            ),
+        )
+        .unwrap();
+        m.run(&["agent", "apply", dir.to_str().unwrap()]).await.ok();
+    }
+    m.run(&["task", "new", "shop", "page the orders", "-l", "area=api"])
+        .await
+        .ok();
+    let offers = async |who: &str| {
+        let f = m.run(&["--json", "feed", who]).await.ok().json();
+        f["items"].as_array().unwrap().len()
+    };
+    let by = std::time::Instant::now() + Duration::from_secs(15);
+    while offers("agent:shop/api").await == 0 {
+        assert!(std::time::Instant::now() < by, "nobody was offered it");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(offers("agent:shop/docs").await, 0, "not its kind of work");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_helper_told_to_terminate_stops_as_with_ctrl_c() {
     let (_db, m, _server) = dev_server().await;

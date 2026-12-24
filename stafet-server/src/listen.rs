@@ -122,9 +122,40 @@ pub fn raise_file_limit() {
     }
 }
 
+/// A plain listener on a free loopback port, serving `app`'s own API to the
+/// parts that run inside this process as clients (the ranker). Whoever else
+/// finds it still needs a token. It closes when the copy stops.
+pub async fn inner(app: &App) -> Result<SocketAddr> {
+    let err = |e: std::io::Error| Error::internal(format!("the inner listener: {e}"));
+    let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(err)?;
+    let addr = tcp.local_addr().map_err(err)?;
+    let mut down = app.ctx().shutdown_signal();
+    let make = app
+        .router()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move {
+        let served = axum::serve(tcp.tap_io(|_| {}), make)
+            .with_graceful_shutdown(async move { down.wait().await })
+            .await;
+        if let Err(e) = served {
+            tracing::error!(error = %e, "the inner listener stopped");
+        }
+    });
+    Ok(addr)
+}
+
+/// What a program runs beside its copy, once the copy has started.
+pub type Beside = Box<dyn FnOnce(&App, SocketAddr) + Send>;
+
 /// Starts a copy with `features` on the configured addresses and serves
-/// until Ctrl-C.
-pub async fn serve(config: Config, features: Vec<Box<dyn Feature>>) -> Result<()> {
+/// until Ctrl-C. `beside` is given the copy and its inner address.
+pub async fn serve(
+    config: Config,
+    features: Vec<Box<dyn Feature>>,
+    beside: Option<Beside>,
+) -> Result<()> {
     raise_file_limit();
     let cert = cert(&config)?;
     let bind = |addr: SocketAddr| async move {
@@ -177,6 +208,9 @@ pub async fn serve(config: Config, features: Vec<Box<dyn Feature>>) -> Result<()
             }
         });
         tracing::info!(%addr, "serving hook deliveries");
+    }
+    if let Some(b) = beside {
+        b(&app, inner(&app).await?);
     }
     let store = tokio::spawn(crate::vault::supervise(app.ctx().clone()));
     let addr = main

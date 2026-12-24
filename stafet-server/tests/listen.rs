@@ -75,7 +75,7 @@ async fn the_api_is_strict_and_the_hooks_listener_is_not() {
     config.tls_key_file = Some(support::Pki::file(&p.key_pem, "pem"));
     config.master_key_file = Some(support::master_key_file());
     config.bootstrap_file = std::env::temp_dir().join(format!("{}.invite", db.name()));
-    let server = tokio::spawn(stafet_server::serve(config));
+    let server = tokio::spawn(stafet_server::serve(config, None));
 
     let strict = stafet_crypto::tls::client_config(roots(&p)).unwrap();
     let health = "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";

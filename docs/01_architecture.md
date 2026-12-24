@@ -11,7 +11,7 @@
         ▼                                                               │
  Postgres: the only state ◀─────────────────────────────────────────────┘
 
- stafet helper (a client): ranker, webhook sender
+ stafet helper (a client): ranker with a scorer, webhook sender
 ```
 
 Five rules, and what enforces each:

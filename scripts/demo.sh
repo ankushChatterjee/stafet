@@ -77,19 +77,6 @@ printf '\n$ stafet runner start demo\n'
 start runner stafet runner start demo
 run stafet agent list
 
-# The helper: agent:ranker offers tasks posted with no `for` to the agents
-# whose `wants` match, and puts posts in their feeds, by rules. It signs
-# in with its own key. examples/helper/helper.yaml says how.
-echo
-echo '$ stafet api-key new agent:ranker ...'
-stafet api-key new agent:ranker --name demo-ranker --ttl 1d --out "$STAFET_HOME/ranker.token" >/dev/null
-run stafet grant agent:ranker post channel:helper
-cp examples/helper/helper.yaml "$STAFET_HOME/"
-printf '\n$ stafet helper start --config examples/helper/helper.yaml\n'
-STAFET_URL="http://127.0.0.1:$port" \
-  STAFET_RANKER_TOKEN="$(cat "$STAFET_HOME/ranker.token")" \
-  start helper stafet helper start --config "$STAFET_HOME/helper.yaml"
-
 new() { stafet task new demo "$1" --for "$2" | awk '{print $2}'; }
 echo
 echo '$ stafet task new demo ... (three tasks, one with no --for)'
